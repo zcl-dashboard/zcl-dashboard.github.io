@@ -411,7 +411,8 @@ async function fillLoginNames() {
 const isBoss = r => r === "supervisor" || r === "admin";
 const isAdmin = () => store.get("session")?.role === "admin";
 const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "viewer", "admin"] : ["operator", "clerk", "supervisor", "viewer"];
-const isWorker = r => r === "operator" || r === "clerk";
+const isWorker = r => r === "operator";            // only operators run work orders and timers
+const CLERK_TABS = ["orders", "live"];              // the data clerk assigns work and sees who is busy
 let newRole = "operator", serverUsers = [];
 async function saveUser() {
   const name = $("uName").value.trim().replace(/\s+/g, " "), pin = $("uPin").value.trim();
@@ -600,7 +601,7 @@ function paintMyOrders() {
       </div>
       <button class="big go" style="margin-top:12px;padding:16px" onclick="beginWork('${o.id}')">▶ Begin</button>
     </div>`;
-  }).join("") : `<p class="muted">No orders assigned to you right now. Ask your supervisor, then tap ↻ Refresh.</p>`;
+  }).join("") : `<p class="muted">No orders assigned to you right now. Ask the data clerk, then tap ↻ Refresh.</p>`;
 }
 
 function beginWork(orderId) {
@@ -807,7 +808,7 @@ async function renderOrders() {
       const keep = $("oOperator").value;
       const workers = u.users.filter(x => x.active && isWorker(x.role));
       $("oOperator").innerHTML = `<option value="">— pick an operator —</option>` +
-        workers.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${x.role === "clerk" ? " (clerk)" : ""}</option>`).join("");
+        workers.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join("");
       if (keep) $("oOperator").value = keep;
     }
     if (!o.ok) return $("ordList").innerHTML = `<p class="muted">${esc(o.error)}</p>`;
@@ -1404,11 +1405,15 @@ function route() {
   const s = store.get("session"), a = store.get("active");
   $("who").textContent = s ? s.name : "";
   if (!s) { fillLoginNames(); return show("login"); }
-  if (isBoss(s.role) || s.role === "viewer") {
+  if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk") {
     show("super");
     document.querySelectorAll(".admin-only").forEach(b => b.classList.toggle("hidden", s.role !== "admin"));
     // Viewers (office TV, managers) only get the dashboard
-    document.querySelectorAll("#supTabs button").forEach(b => { if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash"); });
+    document.querySelectorAll("#supTabs button").forEach(b => {
+      if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash");
+      else if (s.role === "clerk") b.classList.toggle("hidden", !CLERK_TABS.includes(b.dataset.tab));
+    });
+    if (s.role === "clerk" && !CLERK_TABS.includes(supTab)) supTab = "orders";
     if (s.role === "viewer" || wantTV) supTab = "dash";
     if (supTab === "records" && s.role !== "admin") supTab = "orders";
     setTab(supTab);
