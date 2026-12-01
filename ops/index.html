@@ -509,7 +509,7 @@ const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "viewer",
 const canManage = u => isAdmin() || u.role === "clerk" || u.role === "operator";
 const canRun = () => ["clerk", "admin"].includes(store.get("session")?.role);   // who runs the timers
 const isWorker = r => r === "operator";            // operators no longer sign in (kept for old phones)
-const CLERK_TABS = ["orders", "live", "machines"];  // the data clerk assigns work, sees who is busy and reports breakdowns
+const CLERK_TABS = ["orders", "live"];  // the clerk only starts/stops work and sees his own operators
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
 
 // The clerk can time several operators at once: running work orders are kept in "actives"
@@ -1020,7 +1020,7 @@ function paintOperatorPicker() {
   const fit = l => l.filter(u => fitsMachine(u, type));
   const tag = u => (OP_KINDS[u.kind] ? "" : " (type not set)") + (u.clerk ? "" : " (no crew yet)");
   if (me.role === "clerk") {
-    const crew = fit(crewPlusFree(me.name));
+    const crew = fit(crewOf(me.name));                 // a clerk only ever sees his own crew
     $("oOperator").innerHTML = crew.length ? `<option value="">— pick ${OP_KINDS[type] ? "a " + OP_KINDS[type] : "an operator"} —</option>` + crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${tag(x)}</option>`).join("")
       : `<option value="">${OP_KINDS[type] ? "No " + OP_KINDS[type] + "s" : "No operators"} assigned to you yet — ask the supervisor</option>`;
   } else {
@@ -1076,7 +1076,7 @@ async function saveCrew() {
 function opChooser(x) {
   const me = store.get("session");
   if (!canRun() || x.operator || !(x.status === "Assigned" || x.status === "Part done")) return "";
-  const crew = crewPlusFree(me.role === "clerk" ? me.name : x.clerk).filter(u => fitsMachine(u, x.equipment));
+  const crew = (me.role === "clerk" ? crewOf(me.name) : crewPlusFree(x.clerk)).filter(u => fitsMachine(u, x.equipment));
   return `<div style="margin-top:10px"><label style="margin-top:0">${OP_KINDS[x.equipment] || "Operator"} for this order</label>
     <select id="op-${x.id}">${crew.length ? `<option value="">— pick an operator —</option>` + crew.map(u => `<option value="${esc(u.name)}">${esc(u.name)}${OP_KINDS[u.kind] ? "" : " (type not set)"}${u.clerk ? "" : " (no crew yet)"}</option>`).join("")
       : `<option value="">No ${OP_KINDS[x.equipment] ? OP_KINDS[x.equipment] + "s" : "operators"} assigned yet — ask the supervisor</option>`}</select></div>`;
@@ -2008,7 +2008,12 @@ function renderSuper() {
     }).join("") : `<p class="muted">No containers in this period.</p>`;
 
   // Work orders running right now on any operator's phone
-  const live = fromSheet ? (report.live || []) : Object.values(getActives());
+  let live = fromSheet ? (report.live || []) : Object.values(getActives());
+  const me = store.get("session");
+  if (me.role === "clerk") {                       // a clerk's Live tab shows only his own operators
+    const mine = crewOf(me.name).map(u => u.name);
+    live = live.filter(a => a && mine.includes(a.operator));
+  }
   $("liveEmpty").classList.toggle("hidden", live.length > 0);
   document.querySelector('#supTabs [data-tab="live"]').textContent = live.length ? `● Live (${live.length})` : "● Live";
   $("liveList").innerHTML = live.length ? `<div class="card" style="border-color:var(--go)">
