@@ -1,0 +1,650 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZCL Transporter Invoices</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f1720">
+<style>
+  /* Same dark look as the Transporters and Ops apps */
+  :root {
+    color-scheme: dark;
+    --bg: #0f1720; --card: #18232f; --line: #263544; --text: #eef3f7; --muted: #8fa3b5;
+    --brand: #f2a516; --go: #22b36b; --warn: #e0a106; --stop: #e5484d; --info: #3b82f6;
+    /* Pipeline colours (each tile also carries its label) */
+    --st-await: #3d5a80; --st-recv: #2f6db3; --st-verify: #6c5dd3; --st-query: #b0417a;
+    --st-appr: #2e9e8f; --st-fin: #4f8f3a; --st-paid: #22b36b; --st-cancel: #5b6b77;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  header b { color: var(--brand); letter-spacing: .5px; } header small { color: var(--muted); }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  input, select, textarea { width: 100%; padding: 12px; font: inherit; font-size: 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand); border-color: transparent; }
+  input:disabled, select:disabled, textarea:disabled { opacity: .75; }
+  .chip { padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+  .chip.on { background: var(--brand); color: #111; border-color: var(--brand); font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn { padding: 12px 18px; border: 0; border-radius: 12px; font: inherit; font-weight: 700; cursor: pointer; color: #fff; background: var(--go); }
+  .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); font-weight: 500; }
+  .btn.danger { background: transparent; border: 1px solid var(--stop); color: var(--stop); font-weight: 500; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 14px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 14px; }
+  @media (max-width: 800px) { .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 640px) { .grid2, .grid3, .grid4 { grid-template-columns: minmax(0, 1fr); } }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .muted { color: var(--muted); } .small { font-size: 13px; }
+  .pill { display: inline-block; font-size: 12px; padding: 3px 9px; border-radius: 999px; white-space: nowrap; border: 1px solid currentColor; }
+  .err { color: var(--stop); font-size: 14px; min-height: 18px; margin-top: 8px; }
+  .hidden { display: none !important; }
+  .sub { background: var(--bg); border-radius: 10px; padding: 12px; margin-top: 10px; }
+  .line { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .line:last-child { border-bottom: 0; }
+  #toast { position: fixed; left: 16px; right: 16px; bottom: 20px; max-width: 460px; margin: 0 auto; background: #2a3a4a; padding: 14px 16px;
+    border-radius: 12px; text-align: center; font-size: 15px; box-shadow: 0 6px 20px rgba(0,0,0,.4); z-index: 9; }
+  .login { max-width: 400px; margin: 40px auto; }
+  h2 { font-size: 18px; margin: 0 0 4px; } h3 { font-size: 15px; margin: 0; }
+  .banner { background: #2a2410; border: 1px solid var(--brand); color: #f6d58a; border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; font-size: 14px; }
+
+  /* Clara-style status tiles: one per pipeline stage, tap to filter */
+  .ptiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px; margin-bottom: 14px; }
+  .pt { border: 2px solid transparent; border-radius: 10px; padding: 12px 8px; text-align: center; cursor: pointer; color: #fff; font: inherit; }
+  .pt b { display: block; font-size: 28px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .pt span { font-size: 13px; opacity: .95; }
+  .pt.on { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(242,165,22,.25); }
+  .pt.zero { opacity: .55; }
+  .money { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .money .card { margin: 0; } .money small { color: var(--muted); font-size: 12px; } .money b { display: block; font-size: 20px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+  .tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .tbl th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .tbl td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .tbl tr.click { cursor: pointer; } .tbl tr.click:hover td { background: rgba(255,255,255,.03); }
+  .tbl tr:last-child td { border-bottom: 0; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .scroll { overflow-x: auto; }
+  .due-over { color: var(--stop); } .due-soon { color: var(--warn); } .due-ok { color: var(--muted); }
+  @media (max-width: 640px) {
+    .tbl, .tbl tbody, .tbl tr, .tbl td { display: block; width: 100%; }
+    .tbl tr:first-child { display: none; }
+    .tbl tr { padding: 10px 0; border-bottom: 1px solid var(--line); } .tbl tr:last-child { border-bottom: 0; }
+    .tbl td { border: 0; padding: 2px 0; } .num { text-align: left; }
+    .tbl td[data-l]::before { content: attr(data-l) " · "; color: var(--muted); font-size: 12px; }
+  }
+
+  /* Invoice detail */
+  .steps { display: flex; gap: 4px; flex-wrap: wrap; margin: 12px 0 4px; }
+  .steps span { font-size: 12px; padding: 5px 9px; border-radius: 6px; background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+  .steps span.done { color: var(--text); border-color: var(--go); }
+  .steps span.now { background: var(--brand); color: #111; border-color: var(--brand); font-weight: 700; }
+  .check { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .check div { background: var(--bg); border-radius: 10px; padding: 12px; } .check small { color: var(--muted); font-size: 12px; }
+  .check b { display: block; font-size: 18px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .hist { font-size: 14px; } .hist .line { align-items: flex-start; }
+  @media print {
+    :root { --bg: #fff; --card: #fff; --line: #ccc; --text: #111; --muted: #555; }
+    body { background: #fff; } header, .tabs, .no-print, #toast, .banner { display: none !important; }
+    .card { border: 1px solid #ccc; break-inside: avoid; } main { max-width: none; padding: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div><b>ZCL</b> <small>Transporter Invoices</small> <small id="who"></small></div>
+  <div class="row hidden" id="topBtns">
+    <button class="chip" onclick="showPinChange(true)">Change PIN</button>
+    <button class="chip" onclick="signOut()">Sign out</button>
+  </div>
+</header>
+
+<main>
+  <div class="banner hidden" id="demoBanner">Preview with sample data — nothing is saved. It switches to the real Sheet once the script is deployed.</div>
+
+  <!-- SIGN IN -->
+  <section id="login" class="card login hidden">
+    <h2>Sign in</h2>
+    <label>Name</label><select id="lName"></select>
+    <label>PIN</label><input id="lPin" type="password" inputmode="numeric" maxlength="6">
+    <div class="err" id="lErr"></div>
+    <button class="btn" style="width:100%;margin-top:12px" onclick="signIn()">Sign in</button>
+  </section>
+
+  <!-- CHOOSE / CHANGE PIN -->
+  <section id="pinBox" class="card login hidden">
+    <h2>Choose your PIN</h2>
+    <p class="muted small" id="pinWhy">Pick a 4–6 digit PIN only you know.</p>
+    <label>New PIN</label><input id="p1" type="password" inputmode="numeric" maxlength="6">
+    <label>Type it again</label><input id="p2" type="password" inputmode="numeric" maxlength="6">
+    <div class="err" id="pErr"></div>
+    <div class="row" style="margin-top:12px"><button class="btn" onclick="savePin()">Save PIN</button>
+      <button class="btn ghost" id="pinCancel" onclick="showPinChange(false)">Cancel</button></div>
+  </section>
+
+  <!-- APP -->
+  <section id="app" class="hidden">
+    <nav class="tabs" id="tabs"></nav>
+
+    <!-- LIST (Clara "Prepared by client" style) -->
+    <div id="vList">
+      <div class="ptiles" id="ptiles"></div>
+      <div class="money" id="money"></div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <h2>Invoices</h2>
+          <div class="row">
+            <button class="chip" onclick="exportExcel()">⬇ Excel</button>
+            <button class="btn edit-only" onclick="openInv(null)">+ Log invoice</button>
+          </div>
+        </div>
+        <div class="grid4" style="margin-top:6px">
+          <div><label>Search</label><input id="q" placeholder="Invoice no., trip, container, transporter…" oninput="renderList()"></div>
+          <div><label>Transporter</label><select id="fTr" onchange="renderList()"></select></div>
+          <div><label>Invoice date from</label><input id="fFrom" type="date" onchange="renderList()"></div>
+          <div><label>To</label><input id="fTo" type="date" onchange="renderList()"></div>
+        </div>
+        <div class="row" style="justify-content:space-between;margin-top:10px">
+          <span class="muted small" id="fNote"></span>
+          <button class="chip" onclick="clearFilters()">Clear all</button>
+        </div>
+        <div class="scroll" id="list" style="margin-top:8px"></div>
+      </div>
+    </div>
+
+    <!-- DETAIL -->
+    <div id="vDetail" class="hidden">
+      <div class="row no-print" style="justify-content:space-between;margin-bottom:12px">
+        <button class="chip" onclick="setView('list')">← All invoices</button>
+        <button class="chip" id="printBtn" onclick="print()">🖨 Print / PDF</button>
+      </div>
+
+      <div class="card" id="statusCard">
+        <div class="row" style="justify-content:space-between"><h2 id="sTitle"></h2><span id="sPill"></span></div>
+        <div class="muted small" id="sSub"></div>
+        <div class="steps" id="sSteps"></div>
+        <div class="check" id="sCheck" style="margin-top:12px"></div>
+        <div id="sQuery"></div>
+        <div class="sub no-print" id="sActions">
+          <b>Move it on</b> <span class="muted small" id="sActHelp"></span>
+          <div class="chips" id="sBtns" style="margin-top:10px"></div>
+          <div id="sNoteBox" class="hidden">
+            <label id="sNoteLbl">Note</label><input id="sNote">
+            <div class="grid2 hidden" id="sPaidBox">
+              <div><label>Paid on</label><input id="sPaidDate" type="date"></div>
+              <div><label>Payment reference</label><input id="sPayRef" placeholder="e.g. TT / cheque / batch no."></div>
+            </div>
+            <div class="row" style="margin-top:10px"><button class="btn" id="sGo" onclick="confirmStatus()">Confirm</button>
+              <button class="btn ghost" onclick="cancelStatus()">Cancel</button></div>
+          </div>
+          <div class="err" id="sErr"></div>
+        </div>
+      </div>
+
+      <div class="card" id="formCard">
+        <h2 id="fTitle">Log an invoice</h2>
+        <p class="muted small" style="margin:0" id="fHelp">No invoice yet? Leave the number and amount blank and it is tracked as “Awaiting invoice”.</p>
+        <div class="grid2">
+          <div><label>Transporter *</label><input id="iTr" list="trList" autocomplete="off"><datalist id="trList"></datalist></div>
+          <div><label>Trip / container reference</label><input id="iRef" placeholder="e.g. MSKU1234567 / Trip 0412"></div>
+          <div><label>Invoice number</label><input id="iNo"></div>
+          <div><label>Invoice date</label><input id="iDate" type="date"></div>
+          <div><label>Corridor</label><select id="iCor"></select></div>
+          <div><label>Route</label><input id="iRoute" placeholder="e.g. Dar → Lusaka"></div>
+        </div>
+        <div class="grid4">
+          <div><label>Currency</label><select id="iCur"></select></div>
+          <div><label>Invoice amount</label><input id="iAmt" inputmode="decimal"></div>
+          <div><label>Agreed amount (rate / quote)</label><input id="iAgr" inputmode="decimal"></div>
+          <div><label>Payment terms (days)</label><input id="iTerms" inputmode="numeric" placeholder="30"></div>
+        </div>
+        <div class="grid2">
+          <div><label>Received date</label><input id="iRecv" type="date"></div>
+          <div><label>Link to invoice / POD (Drive, email)</label><input id="iLink" inputmode="url" placeholder="https://…"></div>
+        </div>
+        <label>Notes</label><textarea id="iNotes" rows="2"></textarea>
+        <div class="err" id="iErr"></div>
+        <div class="row"><button class="btn edit-only" id="iSave" onclick="saveInv()">Save invoice</button>
+          <button class="btn danger hidden" id="iRm" onclick="removeInv()">Remove</button></div>
+        <div class="sub hidden" id="rmBox"><label style="margin-top:0">Reason for removing (required)</label>
+          <input id="rmReason" placeholder="e.g. Logged twice / wrong transporter">
+          <p class="muted small" style="margin:6px 0 0">It disappears from the list but stays in the Sheet and the History tab.</p></div>
+      </div>
+
+      <div class="card"><h3 style="margin-bottom:6px">History</h3><div class="hist" id="hist"></div></div>
+    </div>
+
+    <!-- TEAM (admin) -->
+    <div id="vTeam" class="hidden">
+      <div class="card">
+        <h2>Add or change an account</h2>
+        <p class="muted small" style="margin:0">They'll be asked to choose their own PIN at first sign-in.</p>
+        <div class="grid2">
+          <div><label>Full name</label><input id="uName"></div>
+          <div><label>Temporary PIN (4–6 digits)</label><input id="uPin" inputmode="numeric" maxlength="6"></div>
+        </div>
+        <label>Role</label><div class="chips" id="uRole"></div>
+        <p class="muted small" id="roleHelp"></p>
+        <div class="err" id="uErr"></div>
+        <button class="btn" onclick="saveUser()">Save account</button>
+      </div>
+      <div class="card"><div id="uList"></div></div>
+    </div>
+  </section>
+</main>
+<div id="toast" class="hidden"></div>
+
+<script>
+// Set once the Invoices script is deployed (Deploy → Web app URL ending in /exec). Blank = preview with sample data.
+const API = "";
+
+const STATUSES = ["Awaiting invoice", "Received", "Under verification", "Query raised", "Approved", "Sent to finance", "Paid", "Cancelled"];
+const ST_COLOR = { "Awaiting invoice": "--st-await", "Received": "--st-recv", "Under verification": "--st-verify", "Query raised": "--st-query",
+  "Approved": "--st-appr", "Sent to finance": "--st-fin", "Paid": "--st-paid", "Cancelled": "--st-cancel" };
+const OPEN = s => !["Paid", "Cancelled"].includes(s);
+// Who may move an invoice INTO each status — same rule as the script, so buttons only show what will work
+const STATUS_ROLES = { "Awaiting invoice": ["dispatch", "procurement"], "Received": ["dispatch", "procurement", "finance"],
+  "Under verification": ["dispatch", "procurement", "finance"], "Query raised": ["dispatch", "procurement", "finance"],
+  "Approved": ["finance"], "Sent to finance": ["finance"], "Paid": ["finance"], "Cancelled": ["finance"] };
+// The usual next steps from each status
+const NEXT = { "Awaiting invoice": ["Received", "Cancelled"], "Received": ["Under verification", "Query raised"],
+  "Under verification": ["Approved", "Query raised"], "Query raised": ["Received", "Under verification", "Cancelled"],
+  "Approved": ["Sent to finance", "Query raised"], "Sent to finance": ["Paid", "Query raised"], "Paid": [], "Cancelled": [] };
+const CORRIDORS = ["Dar es Salaam ⇄ Zambia", "Walvis Bay ⇄ Zambia", "Local / other"];
+const CURRENCIES = ["USD", "TZS", "ZMW", "NAD"];
+const ROLE_HELP = { dispatch: "Dispatch — log invoices, verify them against the trip and raise queries.",
+  procurement: "Procurement — same as dispatch.",
+  finance: "Finance — everything dispatch can do, plus approve, send for payment, mark paid and cancel.",
+  management: "Management — view only.", admin: "Admin — everything, plus accounts and removing invoices." };
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} }
+};
+const KEY = "invSession";
+const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const opts = (list, cur, blank) => (blank !== undefined ? `<option value="">${blank}</option>` : "") +
+  list.map(v => `<option ${v === cur ? "selected" : ""}>${esc(v)}</option>`).join("");
+const dateStr = ms => ms ? new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "—";
+const dtStr = ms => ms ? new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
+const isoDate = ms => ms ? new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 10) : "";
+const money = (n, cur) => n === "" || n == null ? "—" : (cur ? cur + " " : "") + Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
+const today0 = () => new Date().setHours(0, 0, 0, 0);
+let toastT;
+function toast(m) { $("toast").textContent = m; $("toast").classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => $("toast").classList.add("hidden"), 3500); }
+let armed = null;
+function armOrConfirm(btn, label) {   // two taps for anything destructive
+  if (armed === btn) { armed = null; return true; }
+  armed = btn; const orig = btn.textContent; btn.textContent = label;
+  setTimeout(() => { if (armed === btn) armed = null; btn.textContent = orig; }, 4000);
+  return false;
+}
+async function api(action, extra = {}, who = store.get(KEY)) {
+  if (!API) return demoApi(action, extra, who);
+  const res = await fetch(API, { method: "POST", body: JSON.stringify({ action, name: who?.name, pin: who?.pin, ...extra }) });
+  return res.json();
+}
+
+/* ---------- Sign in & PIN ---------- */
+function show(id) { ["login", "pinBox", "app"].forEach(s => $(s).classList.toggle("hidden", s !== id)); }
+async function showLogin() {
+  show("login"); $("topBtns").classList.add("hidden"); $("who").textContent = "";
+  try {
+    const names = API ? (await (await fetch(API + "?action=names")).json()).names : DEMO.users.map(u => u.name);
+    $("lName").innerHTML = opts(names, "", "— pick your name —");
+    if (!API) $("lErr").innerHTML = `<span class="muted">Preview: pick any name, PIN 1234.</span>`;
+  } catch { $("lErr").textContent = "No connection."; }
+}
+async function signIn() {
+  const who = { name: $("lName").value, pin: $("lPin").value };
+  if (!who.name || !who.pin) return $("lErr").textContent = "Pick your name and enter your PIN.";
+  $("lErr").textContent = "Checking…";
+  try {
+    const r = await api("login", {}, who);
+    if (!r.ok) return $("lErr").textContent = "Wrong PIN.";
+    store.set(KEY, { ...who, role: r.role }); $("lPin").value = ""; $("lErr").textContent = "";
+    if (r.mustChange) return showPinChange(true, true);
+    start();
+  } catch { $("lErr").textContent = "No connection — try again."; }
+}
+function signOut() { store.del(KEY); location.reload(); }
+function showPinChange(on, forced = false) {
+  if (!on) return start();
+  show("pinBox"); $("p1").value = $("p2").value = ""; $("pErr").textContent = "";
+  $("pinCancel").classList.toggle("hidden", forced);
+  $("pinWhy").textContent = forced ? "You're using a temporary PIN. Choose your own 4–6 digit PIN to continue." : "Pick a new 4–6 digit PIN.";
+}
+async function savePin() {
+  const a = $("p1").value, b = $("p2").value;
+  if (!/^\d{4,6}$/.test(a)) return $("pErr").textContent = "PIN must be 4–6 digits.";
+  if (a !== b) return $("pErr").textContent = "The two PINs don't match.";
+  try {
+    const r = await api("changePin", { newPin: a });
+    if (!r.ok) return $("pErr").textContent = r.error;
+    store.set(KEY, { ...store.get(KEY), pin: a }); toast("PIN saved."); start();
+  } catch { $("pErr").textContent = "No connection — try again."; }
+}
+
+/* ---------- Data ---------- */
+let D = { invoices: [], history: [], transporters: [] }, view = "list", curId = null, tileF = "", transporterIds = {};
+const role = () => store.get(KEY)?.role;
+const canEdit = () => ["dispatch", "procurement", "finance", "admin"].includes(role());
+const canMove = s => role() === "admin" || (STATUS_ROLES[s] || []).includes(role());
+const invById = id => D.invoices.find(i => i.ID === id);
+async function load(silent) {
+  try {
+    const r = await api("data");
+    if (!r.ok) { if (/PIN/.test(r.error)) return signOut(); return toast(r.error); }
+    D = r; transporterIds = Object.fromEntries((D.transporters || []).map(t => [t.name, t.id])); render();
+  } catch { if (!silent) toast("No connection — showing the last data loaded."); }
+}
+
+// Due-date state for invoices that are still open
+function dueState(i) {
+  if (!OPEN(i.Status) || !i["Due date"]) return null;
+  const days = Math.floor((i["Due date"] - today0()) / 86400000);
+  if (days < 0) return { k: "over", days, label: `Overdue ${-days} day${days === -1 ? "" : "s"}` };
+  if (days <= 7) return { k: "soon", days, label: days === 0 ? "Due today" : `Due in ${days} day${days === 1 ? "" : "s"}` };
+  return { k: "ok", days, label: "Due " + dateStr(i["Due date"]) };
+}
+const statusPill = s => `<span class="pill" style="color:var(${ST_COLOR[s]});filter:brightness(1.5)">${esc(s)}</span>`;
+const variance = i => i.Amount === "" || i["Agreed amount"] === "" ? null : Number(i.Amount) - Number(i["Agreed amount"]);
+
+/* ---------- Views ---------- */
+function setView(v) { view = v; render(); scrollTo(0, 0); }
+function render() {
+  const s = store.get(KEY);
+  $("demoBanner").classList.toggle("hidden", !!API);
+  const tabs = [["list", "🧾 Invoices"]];
+  if (s.role === "admin") tabs.push(["team", "👥 Team"]);
+  const active = view === "detail" ? "list" : view;
+  $("tabs").innerHTML = tabs.map(([k, l]) => `<button class="chip ${k === active ? "on" : ""}" onclick="setView('${k}')">${l}</button>`).join("");
+  ["vList", "vDetail", "vTeam"].forEach(id => $(id).classList.add("hidden"));
+  if (view === "list") { $("vList").classList.remove("hidden"); renderList(); }
+  if (view === "detail") { $("vDetail").classList.remove("hidden"); renderDetail(); }
+  if (view === "team") { $("vTeam").classList.remove("hidden"); renderTeam(); }
+  document.querySelectorAll(".edit-only").forEach(e => e.classList.toggle("hidden", !canEdit()));
+}
+
+/* ----- List with Clara-style tiles ----- */
+const TILES = [
+  ["over", "Overdue", "--stop", i => dueState(i)?.k === "over"],
+  ["soon", "Due ≤ 7 days", "--warn", i => dueState(i)?.k === "soon"],
+  ...STATUSES.filter(s => s !== "Cancelled").map(s => [s, s, ST_COLOR[s], i => i.Status === s])
+];
+function filtered(ignoreTile) {
+  const q = $("q").value.trim().toLowerCase(), tr = $("fTr").value, from = $("fFrom").value, to = $("fTo").value;
+  const tf = TILES.find(t => t[0] === tileF);
+  return D.invoices.filter(i => {
+    if (!ignoreTile && tf && !tf[3](i)) return false;
+    if (!ignoreTile && !tf && i.Status === "Cancelled") return false;   // cancelled hidden unless asked for
+    if (tr && i.Transporter !== tr) return false;
+    if (from && (!i["Invoice date"] || isoDate(i["Invoice date"]) < from)) return false;
+    if (to && (!i["Invoice date"] || isoDate(i["Invoice date"]) > to)) return false;
+    if (!q) return true;
+    return [i.ID, i.Transporter, i["Invoice number"], i["Trip / container ref"], i.Route, i.Notes, i.Query].join(" ").toLowerCase().includes(q);
+  });
+}
+function renderList() {
+  const trs = [...new Set(D.invoices.map(i => i.Transporter))].sort(), keep = $("fTr").value;
+  $("fTr").innerHTML = opts(trs, keep, "All transporters");
+  const base = filtered(true);
+  $("ptiles").innerHTML = TILES.map(([k, label, col, f]) => { const n = base.filter(f).length;
+    return `<button class="pt ${tileF === k ? "on" : ""} ${n ? "" : "zero"}" style="background:var(${col})" onclick="tileF=tileF==='${k}'?'':'${k}';renderList()"><b>${n}</b><span>${label}</span></button>`; }).join("");
+  // Outstanding money (approved / sent to finance, not yet paid) per currency
+  const sum = (list) => { const g = {}; list.forEach(i => { if (i.Amount !== "") g[i.Currency || "USD"] = (g[i.Currency || "USD"] || 0) + Number(i.Amount); });
+    return Object.entries(g).map(([c, v]) => money(v, c)).join(" · ") || "—"; };
+  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime();
+  $("money").innerHTML = `<div class="card"><small>Approved, waiting for payment</small><b>${sum(base.filter(i => ["Approved", "Sent to finance"].includes(i.Status)))}</b></div>
+    <div class="card"><small>In the pipeline (received → verification → query)</small><b>${sum(base.filter(i => ["Received", "Under verification", "Query raised"].includes(i.Status)))}</b></div>
+    <div class="card"><small>Paid this month</small><b>${sum(base.filter(i => i.Status === "Paid" && i["Paid date"] >= monthStart))}</b></div>`;
+  const list = filtered().sort((a, b) => (dueState(a)?.days ?? 1e9) - (dueState(b)?.days ?? 1e9) || (b.Created || 0) - (a.Created || 0));
+  $("fNote").textContent = `${list.length} invoice${list.length === 1 ? "" : "s"}` + (tileF ? ` · ${TILES.find(t => t[0] === tileF)[1]}` : "");
+  $("list").innerHTML = list.length ? `<table class="tbl"><tr><th>Transporter</th><th>Invoice</th><th>Trip / container</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr>
+    ${list.map(i => { const d = dueState(i), v = variance(i);
+      return `<tr class="click" onclick="openInv('${i.ID}')"><td><b>${esc(i.Transporter)}</b><br><small class="muted">${esc(i.Route || i.Corridor || "")}</small></td>
+        <td data-l="Invoice">${i["Invoice number"] ? esc(i["Invoice number"]) : "<span class='muted'>not yet received</span>"}<br><small class="muted">${dateStr(i["Invoice date"])}</small></td>
+        <td data-l="Trip">${esc(i["Trip / container ref"] || "—")}</td>
+        <td data-l="Amount" class="num">${money(i.Amount, i.Currency)}${v ? `<br><small class="${v > 0 ? "due-over" : "due-ok"}">${v > 0 ? "+" : ""}${money(v)} vs agreed</small>` : ""}</td>
+        <td data-l="Due" class="${d ? "due-" + d.k : "muted"}">${d ? d.label : (i.Status === "Paid" ? "Paid " + dateStr(i["Paid date"]) : "—")}</td>
+        <td>${statusPill(i.Status)}${i.Status === "Query raised" && i.Query ? `<br><small class="muted">${esc(i.Query)}</small>` : ""}</td></tr>`; }).join("")}</table>`
+    : `<p class="muted">${D.invoices.length ? "No invoices match." : "No invoices yet." + (canEdit() ? " Tap “+ Log invoice” to add the first one." : "")}</p>`;
+}
+function clearFilters() { tileF = ""; ["q", "fFrom", "fTo"].forEach(i => $(i).value = ""); $("fTr").value = ""; renderList(); }
+
+/* ----- Detail ----- */
+function openInv(id) { curId = id; pending = null; setView("detail"); }
+function renderDetail() {
+  const i = curId ? invById(curId) : null, ro = !canEdit() || (i && !OPEN(i.Status) && role() !== "admin");
+  $("statusCard").classList.toggle("hidden", !i); $("printBtn").classList.toggle("hidden", !i);
+  $("fTitle").textContent = i ? "Invoice details" : "Log an invoice";
+  $("fHelp").classList.toggle("hidden", !!i);
+  $("trList").innerHTML = (D.transporters || []).map(t => `<option value="${esc(t.name)}">`).join("");
+  $("iTr").value = i?.Transporter || ""; $("iRef").value = i?.["Trip / container ref"] || ""; $("iNo").value = i?.["Invoice number"] || "";
+  $("iDate").value = isoDate(i?.["Invoice date"]); $("iCor").innerHTML = opts(CORRIDORS, i?.Corridor || "", "—");
+  $("iRoute").value = i?.Route || ""; $("iCur").innerHTML = opts(CURRENCIES, i?.Currency || "USD");
+  $("iAmt").value = i?.Amount ?? ""; $("iAgr").value = i?.["Agreed amount"] ?? ""; $("iTerms").value = i?.["Payment terms (days)"] ?? "";
+  $("iRecv").value = isoDate(i?.["Received date"]); $("iLink").value = i?.["Document link"] || ""; $("iNotes").value = i?.Notes || "";
+  $("iErr").textContent = ""; $("rmBox").classList.add("hidden"); $("rmReason").value = "";
+  document.querySelectorAll("#formCard input, #formCard select, #formCard textarea").forEach(e => e.disabled = ro);
+  $("iSave").classList.toggle("hidden", ro);
+  $("iRm").classList.toggle("hidden", !(i && role() === "admin"));
+  $("hist").innerHTML = "";
+  if (!i) return;
+
+  $("sTitle").textContent = `${i.Transporter}${i["Invoice number"] ? " · " + i["Invoice number"] : ""}`;
+  $("sPill").innerHTML = statusPill(i.Status);
+  const d = dueState(i);
+  $("sSub").innerHTML = [esc(i.ID), i["Trip / container ref"] ? "Trip " + esc(i["Trip / container ref"]) : "", esc(i.Route || i.Corridor || ""),
+    d ? `<span class="due-${d.k}">${d.label}</span>` : ""].filter(Boolean).join(" · ");
+  // Pipeline steps
+  const path = STATUSES.filter(s => s !== "Cancelled"), at = path.indexOf(i.Status === "Query raised" ? "Under verification" : i.Status);
+  $("sSteps").innerHTML = i.Status === "Cancelled" ? `<span class="now">Cancelled</span>` :
+    path.filter(s => s !== "Query raised").map((s, n) => `<span class="${s === i.Status ? "now" : (path.indexOf(s) < at ? "done" : "")}">${s}</span>`).join("") +
+    (i.Status === "Query raised" ? `<span class="now">Query raised</span>` : "");
+  // The check against the agreed rate
+  const v = variance(i);
+  $("sCheck").innerHTML = `<div><small>Invoice amount</small><b>${money(i.Amount, i.Currency)}</b></div>
+    <div><small>Agreed (rate / quote)</small><b>${money(i["Agreed amount"], i.Currency)}</b></div>
+    <div><small>Difference</small><b class="${v > 0 ? "due-over" : ""}">${v === null ? "—" : (v === 0 ? "Matches" : (v > 0 ? "+" : "") + money(v, i.Currency))}</b></div>
+    <div><small>Due date</small><b>${dateStr(i["Due date"])}</b></div>
+    ${i.Status === "Paid" ? `<div><small>Paid</small><b>${dateStr(i["Paid date"])}</b>${i["Payment ref"] ? `<small>Ref ${esc(i["Payment ref"])}</small>` : ""}</div>` : ""}
+    ${i["Document link"] ? `<div><small>Documents</small><b><a href="${esc(i["Document link"])}" target="_blank" rel="noopener" style="color:var(--brand)">Open ↗</a></b></div>` : ""}`;
+  $("sQuery").innerHTML = i.Status === "Query raised" && i.Query ? `<div class="sub" style="border:1px solid var(--st-query)"><small class="muted">Open query</small><div>${esc(i.Query)}</div></div>` : "";
+  // Status buttons: only the usual next steps this role is allowed to make
+  const moves = (NEXT[i.Status] || []).filter(canMove);
+  $("sActions").classList.toggle("hidden", !moves.length && role() !== "admin");
+  const all = role() === "admin" ? STATUSES.filter(s => s !== i.Status) : moves;
+  $("sActHelp").textContent = role() === "admin" ? "· admin can set any status" : "";
+  $("sBtns").innerHTML = all.map(s => `<button class="chip" onclick="pickStatus('${s}')" style="border-color:var(${ST_COLOR[s]})">→ ${s}</button>`).join("");
+  paintPending();
+  // History
+  const h = D.history.filter(x => x.ID === i.ID).sort((a, b) => b.When - a.When);
+  $("hist").innerHTML = h.length ? h.map(x => `<div class="line"><div><b>${esc(x.Action === "Status" ? `${x.From} → ${x.To}` : x.Action)}</b>
+      ${x.Note ? `<br><span class="muted">${esc(x.Note)}</span>` : ""}</div><div class="muted small" style="text-align:right;white-space:nowrap">${esc(x.Who)}<br>${dtStr(x.When)}</div></div>`).join("")
+    : `<p class="muted small">No history yet.</p>`;
+}
+let pending = null;
+function pickStatus(s) { pending = s; $("sNote").value = ""; $("sPayRef").value = ""; $("sPaidDate").value = isoDate(Date.now()); $("sErr").textContent = ""; paintPending(); }
+function cancelStatus() { pending = null; paintPending(); }
+function paintPending() {
+  $("sNoteBox").classList.toggle("hidden", !pending);
+  if (!pending) return;
+  const need = ["Query raised", "Cancelled"].includes(pending);
+  $("sNoteLbl").textContent = pending === "Query raised" ? "What's the query? (required — e.g. amount above agreed rate, POD missing)"
+    : pending === "Cancelled" ? "Reason for cancelling (required)" : "Note (optional)";
+  $("sPaidBox").classList.toggle("hidden", pending !== "Paid");
+  $("sGo").textContent = `Mark “${pending}”`;
+  if (need) $("sNote").focus();
+}
+async function confirmStatus() {
+  const note = $("sNote").value.trim();
+  if (["Query raised", "Cancelled"].includes(pending) && note.length < 3) return $("sErr").textContent = "Add the note first.";
+  $("sErr").textContent = "Saving…";
+  try {
+    const r = await api("setStatus", { id: curId, status: pending, note, extra: { paidDate: $("sPaidDate").value, paymentRef: $("sPayRef").value.trim() } });
+    if (!r.ok) return $("sErr").textContent = r.error;
+    $("sErr").textContent = ""; toast(`Marked “${pending}”.`); pending = null; await load();
+  } catch { $("sErr").textContent = "No connection — nothing was saved."; }
+}
+async function saveInv() {
+  const inv = { ID: curId || "", Transporter: $("iTr").value.trim(), "Transporter ID": transporterIds[$("iTr").value.trim()] || "",
+    "Trip / container ref": $("iRef").value.trim(), "Invoice number": $("iNo").value.trim(), "Invoice date": $("iDate").value,
+    Corridor: $("iCor").value, Route: $("iRoute").value.trim(), Currency: $("iCur").value, Amount: $("iAmt").value.trim(),
+    "Agreed amount": $("iAgr").value.trim(), "Payment terms (days)": $("iTerms").value.trim() || "30",
+    "Received date": $("iRecv").value, "Document link": $("iLink").value.trim(), Notes: $("iNotes").value };
+  if (inv.Transporter.length < 2) return $("iErr").textContent = "Pick the transporter.";
+  for (const k of ["Amount", "Agreed amount", "Payment terms (days)"])
+    if (inv[k] && isNaN(Number(inv[k].replace(/[, ]/g, "")))) return $("iErr").textContent = `${k} must be a number.`;
+  if (inv["Document link"] && !/^https?:\/\//i.test(inv["Document link"])) return $("iErr").textContent = "The link should start with https://";
+  $("iErr").textContent = "Saving…";
+  try {
+    const r = await api("saveInvoice", { inv });
+    if (!r.ok) return $("iErr").textContent = r.error;
+    toast(curId ? "Invoice saved." : "Invoice logged."); curId = r.id; await load(); setView("detail");
+  } catch { $("iErr").textContent = "No connection — nothing was saved."; }
+}
+async function removeInv() {
+  if ($("rmBox").classList.contains("hidden")) { $("rmBox").classList.remove("hidden"); return $("rmReason").focus(); }
+  const reason = $("rmReason").value.trim();
+  if (reason.length < 3) return toast("Type a reason for removing it first.");
+  if (!armOrConfirm($("iRm"), "Tap again to remove")) return;
+  try {
+    const r = await api("removeInvoice", { id: curId, reason });
+    if (!r.ok) return toast(r.error);
+    toast("Invoice removed."); curId = null; await load(); setView("list");
+  } catch { toast("No connection — nothing was removed."); }
+}
+
+/* ----- Team (admin) ----- */
+let users = [], newRole = "dispatch";
+async function renderTeam() {
+  $("uRole").innerHTML = Object.keys(ROLE_HELP).map(r => `<button class="chip ${r === newRole ? "on" : ""}" onclick="newRole='${r}';renderTeamRoles()">${r}</button>`).join("");
+  $("roleHelp").textContent = ROLE_HELP[newRole];
+  try {
+    const r = await api("listUsers"); if (!r.ok) return $("uList").innerHTML = `<p class="muted">${esc(r.error)}</p>`;
+    users = r.users;
+  } catch { return $("uList").innerHTML = `<p class="muted">No connection.</p>`; }
+  $("uList").innerHTML = Object.keys(ROLE_HELP).map(rl => {
+    const l = users.filter(u => u.role === rl);
+    return `<p class="muted small" style="margin:12px 0 4px;text-transform:uppercase;letter-spacing:.08em;color:var(--brand)">${rl} · ${l.filter(u => u.active).length} active</p>` +
+      (l.length ? l.map(u => { const i = users.indexOf(u); return `<div class="line" style="${u.active ? "" : "opacity:.5"}"><span>${esc(u.name)}${u.active ? "" : " · deactivated"}</span>
+        <div class="row"><button class="chip" onclick="editUser(${i})">Reset PIN / role</button>
+        <button class="chip" onclick="toggleUser(${i})">${u.active ? "Deactivate" : "Activate"}</button></div></div>`; }).join("")
+        : `<p class="muted small" style="margin:2px 0">None yet.</p>`);
+  }).join("");
+}
+function renderTeamRoles() { $("uRole").querySelectorAll(".chip").forEach(b => b.classList.toggle("on", b.textContent === newRole)); $("roleHelp").textContent = ROLE_HELP[newRole]; }
+function editUser(i) { const n = users[i].name; $("uName").value = n; $("uPin").value = ""; newRole = users[i].role; renderTeamRoles(); $("uPin").focus(); toast(`Give ${n} a temporary PIN and/or new role, then Save.`); }
+async function saveUser() {
+  const user = { name: $("uName").value, pin: $("uPin").value.trim(), role: newRole };
+  if (user.name.trim().length < 3) return $("uErr").textContent = "Enter the full name.";
+  if (user.pin && !/^\d{4,6}$/.test(user.pin)) return $("uErr").textContent = "PIN must be 4–6 digits.";
+  try {
+    const r = await api("saveUser", { user });
+    if (!r.ok) return $("uErr").textContent = r.error;
+    $("uErr").textContent = ""; $("uName").value = $("uPin").value = "";
+    toast(r.updated ? "Account updated." : `${user.name} can now sign in with the temporary PIN.`); renderTeam();
+  } catch { $("uErr").textContent = "No connection."; }
+}
+async function toggleUser(i) {
+  try { const r = await api("toggleUser", { target: users[i].name }); if (!r.ok) toast(r.error); renderTeam(); } catch { toast("No connection."); }
+}
+
+/* ----- Excel export of what's on screen ----- */
+function loadXLSX() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((ok, fail) => { const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"; s.onload = ok; s.onerror = fail; document.head.appendChild(s); });
+}
+async function exportExcel() {
+  try { await loadXLSX(); } catch { return toast("Couldn't load the Excel tool."); }
+  const dt = ms => ms ? new Date(ms) : "";
+  const rows = filtered().map(i => ({ ID: i.ID, Transporter: i.Transporter, "Invoice number": i["Invoice number"], "Invoice date": dt(i["Invoice date"]),
+    "Received date": dt(i["Received date"]), "Trip / container ref": i["Trip / container ref"], Corridor: i.Corridor, Route: i.Route,
+    Currency: i.Currency, Amount: i.Amount, "Agreed amount": i["Agreed amount"], Difference: variance(i) ?? "",
+    "Payment terms (days)": i["Payment terms (days)"], "Due date": dt(i["Due date"]), Status: i.Status, "Due status": dueState(i)?.label || "",
+    Query: i.Query, "Paid date": dt(i["Paid date"]), "Payment ref": i["Payment ref"], Notes: i.Notes }));
+  const ws = XLSX.utils.json_to_sheet(rows, { cellDates: true }), wb = XLSX.utils.book_new();
+  ws["!cols"] = Object.keys(rows[0] || { a: 1 }).map(k => ({ wch: Math.max(10, k.length + 2) }));
+  XLSX.utils.book_append_sheet(wb, ws, "Invoices");
+  XLSX.writeFile(wb, `ZCL transporter invoices ${isoDate(Date.now())}.xlsx`);
+}
+
+/* ---------- Preview mode (no script yet): sample data, kept in memory only ---------- */
+const DEMO = (() => {
+  const day = 86400000, t0 = today0(), mk = (o) => ({ "Agreed amount": "", "Payment terms (days)": 30, Corridor: "Dar es Salaam ⇄ Zambia",
+    Currency: "USD", Query: "", "Document link": "", Notes: "", "Paid date": "", "Payment ref": "", Created: t0, "Created by": "Demo", ...o,
+    "Due date": o["Invoice date"] ? o["Invoice date"] + 30 * day : "" });
+  const invoices = [
+    mk({ ID: "INV-D1", Transporter: "Simba Haulage Ltd", "Invoice number": "SH-2211", "Invoice date": t0 - 40 * day, "Received date": t0 - 38 * day, "Trip / container ref": "MSKU7781230", Route: "Dar → Lusaka", Amount: 3200, "Agreed amount": 3200, Status: "Sent to finance" }),
+    mk({ ID: "INV-D2", Transporter: "Tunduma Express", "Invoice number": "TE/0458", "Invoice date": t0 - 25 * day, "Received date": t0 - 24 * day, "Trip / container ref": "TGHU4410921", Route: "Dar → Ndola", Amount: 3650, "Agreed amount": 3400, Status: "Query raised", Query: "Amount is USD 250 above the agreed rate; POD not attached." }),
+    mk({ ID: "INV-D3", Transporter: "Copperbelt Carriers", "Invoice number": "CC-1093", "Invoice date": t0 - 10 * day, "Received date": t0 - 9 * day, "Trip / container ref": "Trip 0412", Route: "Dar → Kitwe", Amount: 3800, "Agreed amount": 3800, Status: "Under verification" }),
+    mk({ ID: "INV-D4", Transporter: "Namib Freight", "Invoice number": "NF-77", "Invoice date": t0 - 5 * day, "Received date": t0 - 4 * day, "Trip / container ref": "CAIU5531208", Corridor: "Walvis Bay ⇄ Zambia", Route: "Walvis Bay → Lusaka", Amount: 4100, "Agreed amount": 4100, Status: "Received" }),
+    mk({ ID: "INV-D5", Transporter: "Simba Haulage Ltd", "Invoice number": "SH-2190", "Invoice date": t0 - 50 * day, "Received date": t0 - 49 * day, "Trip / container ref": "MSKU7700112", Route: "Dar → Lusaka", Amount: 3200, "Agreed amount": 3200, Status: "Paid", "Paid date": t0 - 2 * day, "Payment ref": "TT-55821" }),
+    mk({ ID: "INV-D6", Transporter: "Tunduma Express", "Invoice number": "", "Invoice date": "", "Trip / container ref": "TGHU4419003", Route: "Dar → Lusaka", Amount: "", Status: "Awaiting invoice" }),
+    mk({ ID: "INV-D7", Transporter: "Copperbelt Carriers", "Invoice number": "CC-1071", "Invoice date": t0 - 27 * day, "Received date": t0 - 26 * day, "Trip / container ref": "Trip 0398", Route: "Dar → Kitwe", Amount: 3800, "Agreed amount": 3800, Status: "Approved" })
+  ];
+  const history = invoices.map(i => ({ When: t0 - 3 * day, ID: i.ID, Who: "Demo", Action: "Logged", From: "", To: i.Status, Note: "" }));
+  const users = [{ name: "Kenny Rodgers", role: "admin", active: true }, { name: "Dispatch Officer", role: "dispatch", active: true },
+    { name: "Finance Officer", role: "finance", active: true }, { name: "Manager", role: "management", active: true }];
+  return { invoices, history, users };
+})();
+function demoApi(action, b, who) {
+  const me = DEMO.users.find(u => u.name === who?.name);
+  if (!me || who.pin !== "1234") return { ok: false, error: "Wrong name or PIN." };
+  const now = Date.now(), log = (id, a, f, t, n) => DEMO.history.push({ When: now, ID: id, Who: me.name, Action: a, From: f || "", To: t || "", Note: n || "" });
+  const transporters = [...new Set(DEMO.invoices.map(i => i.Transporter))].map(n => ({ id: "", name: n }));
+  const ms = v => v ? new Date(v + "T00:00").getTime() : "";
+  switch (action) {
+    case "login": return { ok: true, role: me.role };
+    case "changePin": return { ok: true };
+    case "data": return { ok: true, role: me.role, invoices: DEMO.invoices, history: DEMO.history, transporters };
+    case "saveInvoice": {
+      const x = b.inv, n = v => v === "" ? "" : Number(String(v).replace(/[, ]/g, ""));
+      const f = { ...x, Amount: n(x.Amount), "Agreed amount": n(x["Agreed amount"]), "Payment terms (days)": n(x["Payment terms (days)"]),
+        "Invoice date": ms(x["Invoice date"]), "Received date": ms(x["Received date"]), Updated: now };
+      f["Due date"] = f["Invoice date"] && f["Payment terms (days)"] !== "" ? f["Invoice date"] + f["Payment terms (days)"] * 86400000 : "";
+      if (x.ID) { const i = invById(x.ID); Object.assign(i, f); log(x.ID, "Edited");
+        if (i.Status === "Awaiting invoice" && f["Invoice number"]) { log(x.ID, "Status", i.Status, "Received", "Invoice details added"); i.Status = "Received"; }
+        return { ok: true, id: x.ID }; }
+      const id = "INV-D" + (DEMO.invoices.length + 1), st = f["Invoice number"] || f.Amount !== "" ? "Received" : "Awaiting invoice";
+      DEMO.invoices.push({ ...f, ID: id, Status: st, Created: now, "Created by": me.name, Query: "" }); log(id, "Logged", "", st); return { ok: true, id };
+    }
+    case "setStatus": {
+      const i = invById(b.id);
+      if (me.role !== "admin" && !(STATUS_ROLES[b.status] || []).includes(me.role)) return { ok: false, error: `Your role can't mark invoices “${b.status}”.` };
+      if (b.status === "Approved" && (i.Amount === "" || !i["Invoice number"])) return { ok: false, error: "Add the invoice number and amount before approving." };
+      log(i.ID, "Status", i.Status, b.status, b.note); i.Status = b.status;
+      if (b.status === "Query raised") i.Query = b.note;
+      if (b.status === "Paid") { i["Paid date"] = ms(b.extra.paidDate) || now; i["Payment ref"] = b.extra.paymentRef; }
+      return { ok: true };
+    }
+    case "removeInvoice": DEMO.invoices.splice(DEMO.invoices.indexOf(invById(b.id)), 1); return { ok: true };
+    case "listUsers": return me.role === "admin" ? { ok: true, users: DEMO.users } : { ok: false, error: "Admin only." };
+    case "saveUser": { const u = DEMO.users.find(x => x.name === b.user.name); if (u) { u.role = b.user.role; return { ok: true, updated: true }; }
+      DEMO.users.push({ name: b.user.name, role: b.user.role, active: true }); return { ok: true }; }
+    case "toggleUser": { const u = DEMO.users.find(x => x.name === b.target); u.active = !u.active; return { ok: true }; }
+  }
+  return { ok: false, error: "Unknown action." };
+}
+
+/* ---------- Start ---------- */
+function start() {
+  const s = store.get(KEY);
+  if (!s) return showLogin();
+  show("app"); $("topBtns").classList.remove("hidden"); $("who").textContent = "· " + s.name + " (" + s.role + ")";
+  render(); load();
+}
+start();
+// Background refresh only on the list, so nothing being typed gets wiped
+setInterval(() => { if (API && store.get(KEY) && !document.hidden && view === "list") load(true); }, 120000);
+</script>
+</body>
+</html>
