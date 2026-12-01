@@ -394,3 +394,10 @@ function toggleUser_(me, name) {
   sh_("Users").getRange(u._row, 4).setValue(!(u.Active === true));
   return { ok: true };
 }
+
+/* ---------- Check (run from the editor) ---------- */
+// Logs how many transporters the script can read from the register
+function checkRegister() {
+  const t = transporters_().filter(x => x.id);
+  Logger.log(`Register: ${t.length} transporters (${t.filter(x => x.status === "Approved").length} Approved)`);
+}
