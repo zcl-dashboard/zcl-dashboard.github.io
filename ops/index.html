@@ -394,6 +394,15 @@
       <button class="big go hidden" id="impGo" onclick="runImport()">Import</button>
     </div>
     <div class="card" data-tabs="team">
+      <b>👷 Crews</b><br>
+      <small class="muted">Pick a clerk, tick the operators who work under them, then Save.</small>
+      <label>Clerk</label>
+      <select id="crewClerk" onchange="paintCrew()"></select>
+      <div id="crewList"></div>
+      <div class="err" id="crewErr"></div>
+      <button class="big go" id="crewSave" onclick="saveCrew()">Save crew</button>
+    </div>
+    <div class="card" data-tabs="team">
       <b>Add or change an account</b>
       <label>Full name</label>
       <input id="uName" placeholder="e.g. John Mwakalinga">
@@ -561,7 +570,7 @@ async function renderUsers() {
   try {
     const r = await api("listUsers");
     if (!r.ok) return $("userList").innerHTML = `<p class="muted">${r.error}</p>`;
-    serverUsers = r.users; pickRole(newRole);
+    serverUsers = r.users; pickRole(newRole); paintCrewClerks();
   } catch { return $("userList").innerHTML = `<p class="muted">No connection — accounts can't load.</p>`; }
   const row = u => { const i = serverUsers.indexOf(u); return `
     <div class="job" style="align-items:center">
@@ -992,33 +1001,74 @@ async function renderOrders() {
 // ---- Clerk & operator pickers ----
 // A clerk's crew = active operators the supervisor put under him (👥 Team → operator → Works under clerk)
 const crewOf = clerk => serverUsers.filter(u => u.active && u.role === "operator" && u.clerk === clerk);
+const freeOps = () => serverUsers.filter(u => u.active && u.role === "operator" && !u.clerk);
+const crewPlusFree = clerk => [...crewOf(clerk), ...freeOps()];
 function paintOperatorPicker() {
   const me = store.get("session"), keep = $("oOperator").value;
   const mc = store.get("machines", []).find(x => x.name === $("oEquip").value);
   const type = mc ? mc.type : $("oEquip").value;
   const fit = l => l.filter(u => fitsMachine(u, type));
-  const tag = u => OP_KINDS[u.kind] ? "" : " (type not set)";
+  const tag = u => (OP_KINDS[u.kind] ? "" : " (type not set)") + (u.clerk ? "" : " (no crew yet)");
   if (me.role === "clerk") {
-    const crew = fit(crewOf(me.name));
+    const crew = fit(crewPlusFree(me.name));
     $("oOperator").innerHTML = crew.length ? `<option value="">— pick ${OP_KINDS[type] ? "a " + OP_KINDS[type] : "an operator"} —</option>` + crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${tag(x)}</option>`).join("")
       : `<option value="">${OP_KINDS[type] ? "No " + OP_KINDS[type] + "s" : "No operators"} assigned to you yet — ask the supervisor</option>`;
   } else {
     // Supervisor: the clerk picks the operator later, or the supervisor can pick one from that clerk's crew now
     const clerk = $("oClerk").value;
-    const crew = fit(clerk ? crewOf(clerk) : serverUsers.filter(u => u.active && u.role === "operator"));
+    const crew = fit(clerk ? crewPlusFree(clerk) : serverUsers.filter(u => u.active && u.role === "operator"));
     $("oOperator").innerHTML = (clerk ? `<option value="">— let ${esc(clerk)} choose —</option>` : `<option value="">— pick a clerk first, or an operator —</option>`) +
       crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${tag(x)}${!clerk && x.clerk ? " · " + esc(x.clerk) : ""}</option>`).join("") +
-      (clerk && !crew.length ? `<option value="" disabled>${esc(clerk)} has no operators yet — add them in 👥 Team</option>` : "");
+      (clerk && !crew.length ? `<option value="" disabled>No ${OP_KINDS[type] ? OP_KINDS[type] + "s" : "operators"} available — set crews in 👥 Team</option>` : "");
   }
   if (keep && [...$("oOperator").options].some(o => o.value === keep)) $("oOperator").value = keep;
 }
+// ---- Crews: tick the operators who work under a clerk ----
+function paintCrewClerks() {
+  const keep = $("crewClerk").value, clerks = serverUsers.filter(u => u.active && u.role === "clerk");
+  $("crewClerk").innerHTML = clerks.length ? `<option value="">— pick a clerk —</option>` +
+    clerks.map(u => `<option value="${esc(u.name)}">${esc(u.name)} · ${crewOf(u.name).length} operator${crewOf(u.name).length === 1 ? "" : "s"}</option>`).join("")
+    : `<option value="">No clerks yet — add one below</option>`;
+  if (keep) $("crewClerk").value = keep;
+  paintCrew();
+}
+function paintCrew() {
+  const clerk = $("crewClerk").value;
+  $("crewSave").classList.toggle("hidden", !clerk);
+  if (!clerk) return $("crewList").innerHTML = "";
+  const ops = serverUsers.filter(u => u.active && u.role === "operator");
+  const group = (title, list) => list.length ? `<div class="role-h">${title}</div>` + list.map(u => `
+    <label style="display:flex;gap:10px;align-items:center;margin:6px 0;font-size:15px;color:var(--text)">
+      <input type="checkbox" class="crewBox" value="${esc(u.name)}" ${u.clerk === clerk ? "checked" : ""} style="width:20px;height:20px">
+      <span>${esc(u.name)} <small class="muted">${u.clerk && u.clerk !== clerk ? "· now under " + esc(u.clerk) : u.clerk ? "" : "· no crew yet"}</small></span>
+    </label>`).join("") : "";
+  $("crewList").innerHTML = group("RS operators", ops.filter(u => u.kind === "Reach stacker")) +
+    group("Forklift operators", ops.filter(u => u.kind === "Forklift")) +
+    group("Type not set", ops.filter(u => !OP_KINDS[u.kind])) || `<p class="muted">No operators yet.</p>`;
+}
+async function saveCrew() {
+  const clerk = $("crewClerk").value;
+  const ticked = [...document.querySelectorAll(".crewBox:checked")].map(b => b.value);
+  const untick = crewOf(clerk).map(u => u.name).filter(n => !ticked.includes(n));
+  const moving = ticked.filter(n => { const u = serverUsers.find(x => x.name === n); return u.clerk && u.clerk !== clerk; });
+  if (moving.length && !armOrConfirm($("crewSave"), `${moving.length} will move from another clerk — tap again`)) return;
+  $("crewErr").textContent = "Saving…";
+  try {
+    const r = await api("setCrew", { clerk, operators: ticked, removed: untick });
+    if (!r.ok) return $("crewErr").textContent = r.error;
+    $("crewErr").textContent = ""; $("crewSave").textContent = "Save crew";
+    toast(`${clerk}'s crew saved — ${ticked.length} operator${ticked.length === 1 ? "" : "s"}.`);
+    renderUsers();
+  } catch { $("crewErr").textContent = "No connection — try again."; }
+}
+
 // Operator chooser shown on an order that has a clerk but no operator yet
 function opChooser(x) {
   const me = store.get("session");
   if (!canRun() || x.operator || !(x.status === "Assigned" || x.status === "Part done")) return "";
-  const crew = crewOf(me.role === "clerk" ? me.name : x.clerk).filter(u => fitsMachine(u, x.equipment));
+  const crew = crewPlusFree(me.role === "clerk" ? me.name : x.clerk).filter(u => fitsMachine(u, x.equipment));
   return `<div style="margin-top:10px"><label style="margin-top:0">${OP_KINDS[x.equipment] || "Operator"} for this order</label>
-    <select id="op-${x.id}">${crew.length ? `<option value="">— pick an operator —</option>` + crew.map(u => `<option value="${esc(u.name)}">${esc(u.name)}${OP_KINDS[u.kind] ? "" : " (type not set)"}</option>`).join("")
+    <select id="op-${x.id}">${crew.length ? `<option value="">— pick an operator —</option>` + crew.map(u => `<option value="${esc(u.name)}">${esc(u.name)}${OP_KINDS[u.kind] ? "" : " (type not set)"}${u.clerk ? "" : " (no crew yet)"}</option>`).join("")
       : `<option value="">No ${OP_KINDS[x.equipment] ? OP_KINDS[x.equipment] + "s" : "operators"} assigned yet — ask the supervisor</option>`}</select></div>`;
 }
 
