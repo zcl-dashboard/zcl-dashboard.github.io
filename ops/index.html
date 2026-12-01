@@ -238,10 +238,10 @@
         <label>Clerk</label>
         <select id="oClerk" onchange="paintOperatorPicker()"></select>
       </div>
+      <label>Machine</label>
+      <select id="oEquip" onchange="paintOperatorPicker()"></select>
       <label>Operator</label>
       <select id="oOperator"></select>
-      <label>Machine</label>
-      <select id="oEquip"></select>
       <label>Truck / wagon ref (optional)</label>
       <input id="oTruck" placeholder="e.g. T123 ABC">
 
@@ -391,6 +391,8 @@
         <input id="uPin" inputmode="numeric" maxlength="6" placeholder="e.g. 4821">
       </div>
       <div id="clerkBox" class="hidden">
+        <label>Operator type</label>
+        <div class="chips" id="kindChips"></div>
         <label>Works under clerk</label>
         <select id="uClerk"></select>
         <small class="muted">Operators don't sign in — their clerk records their work.</small>
@@ -492,8 +494,16 @@ function backToDesk() { localStorage.removeItem("open"); route(); }
   if (old) { const all = getActives(); all[old.id] = old; store.set("actives", all); localStorage.removeItem("active"); }
 })();
 let newRole = "operator", serverUsers = [];
+// Operator type = the machine type they drive. Stored as the machine type so it matches the Machines list.
+const OP_KINDS = { "Forklift": "Forklift operator", "Reach stacker": "RS operator" };
+const opLabel = u => OP_KINDS[u.kind] || "operator (type not set)";
+const kindOf = label => Object.keys(OP_KINDS).find(k => OP_KINDS[k] === label) || "";
+let newKind = "Forklift";
+function pickKind(label) { newKind = kindOf(label); chips($("kindChips"), Object.values(OP_KINDS), OP_KINDS[newKind], pickKind); }
+// Operators that may drive a machine of this type (untyped operators still show, marked, so nobody is locked out)
+const fitsMachine = (u, type) => !OP_KINDS[type] || !u.kind || u.kind === type;
 function pickRole(v) {
-  newRole = v;
+  newRole = v; pickKind(OP_KINDS[newKind]);
   chips($("roleChips"), roleList(), newRole, pickRole);
   $("pinBox").classList.toggle("hidden", v === "operator");
   $("clerkBox").classList.toggle("hidden", v !== "operator");
@@ -510,7 +520,7 @@ async function saveUser() {
   if (existing && !armOrConfirm($("uSave"), `Tap again to update ${existing.name}`)) return;
   $("uErr").textContent = "Saving…";
   try {
-    const r = await api("saveUser", { user: { name, pin: newRole === "operator" ? "" : pin, role: newRole, clerk: newRole === "operator" ? clerk : "" } });
+    const r = await api("saveUser", { user: { name, pin: newRole === "operator" ? "" : pin, role: newRole, clerk: newRole === "operator" ? clerk : "", kind: newRole === "operator" ? newKind : "" } });
     if (!r.ok) return $("uErr").textContent = r.error;
     $("uErr").textContent = ""; $("uSave").textContent = "+ Save account"; $("uName").value = ""; $("uPin").value = "";
     toast(r.updated ? `${name} updated.` : newRole === "operator" ? `${name} added${clerk ? " to " + clerk + "'s crew" : ""}.` : `${name} can now sign in.`);
@@ -519,7 +529,7 @@ async function saveUser() {
 }
 function editUser(i) {
   const u = serverUsers[i];
-  $("uName").value = u.name; $("uPin").value = ""; pickRole(u.role); $("uClerk").value = u.clerk || "";
+  $("uName").value = u.name; $("uPin").value = ""; if (u.kind) newKind = u.kind; pickRole(u.role); $("uClerk").value = u.clerk || "";
   if (u.role !== "operator") $("uPin").focus();
   toast(u.role === "operator" ? `Change ${u.name}'s clerk or role, then Save.` : `Set a new PIN and/or role for ${u.name}, then Save.`);
 }
@@ -542,7 +552,7 @@ async function renderUsers() {
   const row = u => { const i = serverUsers.indexOf(u); return `
     <div class="job" style="align-items:center">
       <div style="${u.active ? "" : "opacity:.45"}">${u.name}<br>
-        <small class="muted">${u.active ? "active" : "deactivated"}${u.role === "operator" ? " · " + (u.clerk ? "under " + esc(u.clerk) : "⚠ no clerk yet") : ""}${u.role === "clerk" ? " · crew: " + (crewOf(u.name).map(x => esc(x.name)).join(", ") || "none yet") : ""}</small></div>
+        <small class="muted">${u.active ? "active" : "deactivated"}${u.role === "operator" ? " · " + opLabel(u) + " · " + (u.clerk ? "under " + esc(u.clerk) : "⚠ no clerk yet") : ""}${u.role === "clerk" ? " · crew: " + (crewOf(u.name).map(x => esc(x.name)).join(", ") || "none yet") : ""}</small></div>
       <div style="display:flex;gap:6px">
         ${canManage(u) ? `<button class="chip" onclick="editUser(${i})">Edit</button>
         <button class="chip" onclick="toggleUser(${i})">${u.active ? "Deactivate" : "Activate"}</button>` : `<small class="muted">admin only</small>`}
@@ -949,16 +959,20 @@ async function renderOrders() {
 const crewOf = clerk => serverUsers.filter(u => u.active && u.role === "operator" && u.clerk === clerk);
 function paintOperatorPicker() {
   const me = store.get("session"), keep = $("oOperator").value;
+  const mc = store.get("machines", []).find(x => x.name === $("oEquip").value);
+  const type = mc ? mc.type : $("oEquip").value;
+  const fit = l => l.filter(u => fitsMachine(u, type));
+  const tag = u => OP_KINDS[u.kind] ? "" : " (type not set)";
   if (me.role === "clerk") {
-    const crew = crewOf(me.name);
-    $("oOperator").innerHTML = crew.length ? `<option value="">— pick an operator —</option>` + crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join("")
-      : `<option value="">No operators assigned to you yet — ask the supervisor</option>`;
+    const crew = fit(crewOf(me.name));
+    $("oOperator").innerHTML = crew.length ? `<option value="">— pick ${OP_KINDS[type] ? "a " + OP_KINDS[type] : "an operator"} —</option>` + crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${tag(x)}</option>`).join("")
+      : `<option value="">${OP_KINDS[type] ? "No " + OP_KINDS[type] + "s" : "No operators"} assigned to you yet — ask the supervisor</option>`;
   } else {
     // Supervisor: the clerk picks the operator later, or the supervisor can pick one from that clerk's crew now
     const clerk = $("oClerk").value;
-    const crew = clerk ? crewOf(clerk) : serverUsers.filter(u => u.active && u.role === "operator");
+    const crew = fit(clerk ? crewOf(clerk) : serverUsers.filter(u => u.active && u.role === "operator"));
     $("oOperator").innerHTML = (clerk ? `<option value="">— let ${esc(clerk)} choose —</option>` : `<option value="">— pick a clerk first, or an operator —</option>`) +
-      crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${!clerk && x.clerk ? " · " + esc(x.clerk) : ""}</option>`).join("") +
+      crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${tag(x)}${!clerk && x.clerk ? " · " + esc(x.clerk) : ""}</option>`).join("") +
       (clerk && !crew.length ? `<option value="" disabled>${esc(clerk)} has no operators yet — add them in 👥 Team</option>` : "");
   }
   if (keep && [...$("oOperator").options].some(o => o.value === keep)) $("oOperator").value = keep;
@@ -967,10 +981,10 @@ function paintOperatorPicker() {
 function opChooser(x) {
   const me = store.get("session");
   if (!canRun() || x.operator || !(x.status === "Assigned" || x.status === "Part done")) return "";
-  const crew = crewOf(me.role === "clerk" ? me.name : x.clerk);
-  return `<div style="margin-top:10px"><label style="margin-top:0">Operator for this order</label>
-    <select id="op-${x.id}">${crew.length ? `<option value="">— pick an operator —</option>` + crew.map(u => `<option value="${esc(u.name)}">${esc(u.name)}</option>`).join("")
-      : `<option value="">No operators assigned yet — ask the supervisor</option>`}</select></div>`;
+  const crew = crewOf(me.role === "clerk" ? me.name : x.clerk).filter(u => fitsMachine(u, x.equipment));
+  return `<div style="margin-top:10px"><label style="margin-top:0">${OP_KINDS[x.equipment] || "Operator"} for this order</label>
+    <select id="op-${x.id}">${crew.length ? `<option value="">— pick an operator —</option>` + crew.map(u => `<option value="${esc(u.name)}">${esc(u.name)}${OP_KINDS[u.kind] ? "" : " (type not set)"}</option>`).join("")
+      : `<option value="">No ${OP_KINDS[x.equipment] ? OP_KINDS[x.equipment] + "s" : "operators"} assigned yet — ask the supervisor</option>`}</select></div>`;
 }
 
 // ---- Machines: which forklifts / reach stackers can be used right now ----
@@ -1146,6 +1160,7 @@ const K = {
   name: ["name", "fullname", "names", "clerkname", "operatorname", "operator", "driver", "drivername", "employee", "employeename"],
   pin: ["pin", "pincode", "pinnumber"], clerk: ["clerk", "worksunder", "worksunderclerk", "dataclerk", "assignedclerk", "clerkincharge"],
   role: ["role", "position", "designation", "title", "jobtitle"],
+  optype: ["type", "operatortype", "operates", "machinetype", "licence", "license", "skill"],
   machine: ["machine", "machinename", "fleetno", "fleetnumber", "fleet", "machineno", "equipmentno", "regno", "registration", "name"],
   type: ["type", "machinetype", "category", "equipmenttype", "equipment", "kind"], status: ["status", "availability", "condition"]
 };
@@ -1170,7 +1185,7 @@ async function downloadTemplate() {
   const wb = XLSX.utils.book_new();
   const add = (name, rows, w) => { const ws = XLSX.utils.aoa_to_sheet(rows); ws["!cols"] = w.map(x => ({ wch: x })); XLSX.utils.book_append_sheet(wb, ws, name); };
   add("Clerks", [["Name", "PIN"], ["George Mtegha", "4821"]], [28, 10]);
-  add("Operators", [["Name", "Clerk"], ["John Mwakalinga", "George Mtegha"]], [28, 28]);
+  add("Operators", [["Name", "Type", "Clerk"], ["John Mwakalinga", "Forklift operator", "George Mtegha"], ["Ali Said", "RS operator", "George Mtegha"]], [28, 20, 28]);
   add("Machines", [["Machine", "Type", "Status"], ["Forklift 01", "Forklift", "Available"], ["RS-02", "Reach stacker", "Breakdown"]], [20, 18, 14]);
   XLSX.writeFile(wb, "ZCL ops - people and machines.xlsx");
 }
@@ -1201,10 +1216,12 @@ async function readImport(file) {
           return;
         }
         const name = cell(r, K.name).replace(/\s+/g, " "); if (!name) return;
-        let role = kind;
-        if (kind === "role") { const x = nk(cell(r, K.role)); role = /clerk/.test(x) ? "clerk" : /operat|driver/.test(x) ? "operator" : ""; }
+        let role = kind, posText = "";
+        if (kind === "role") { posText = cell(r, K.role); const x = nk(posText); role = /clerk/.test(x) ? "clerk" : /operat|driver/.test(x) ? "operator" : ""; }
+        const t = nk(cell(r, K.optype) || posText);
+        const opKind = /reach|^rs|rsoperat|stacker/.test(t) ? "Reach stacker" : /fork|^fl/.test(t) ? "Forklift" : "";
         if (role === "clerk") clerks.set(name.toLowerCase(), { name, pin: cell(r, K.pin).replace(/\D/g, ""), at });
-        else if (role === "operator") operators.set(name.toLowerCase(), { name, clerk: cell(r, K.clerk).replace(/\s+/g, " "), at });
+        else if (role === "operator") operators.set(name.toLowerCase(), { name, clerk: cell(r, K.clerk).replace(/\s+/g, " "), kind: opKind, at });
         else notes.push(`${at}: role "${cell(r, K.role)}" skipped — only clerks and operators are imported.`);
       });
     });
@@ -1239,7 +1256,7 @@ async function readImport(file) {
     impData = out;
     const ok = l => l.filter(x => !x.err);
     const n = ok(out.clerks).length + ok(out.operators).length + ok(out.machines).length;
-    const line = x => `<div class="job" style="font-size:14px"><span>${esc(x.name)}${x.clerk ? ` <small class="muted">→ ${esc(x.clerk)}</small>` : ""}${x.type ? ` <small class="muted">${esc(x.type)}${x.status ? " · " + x.status : ""}</small>` : ""}${x.pin ? ` <small class="muted">PIN set</small>` : ""}
+    const line = x => `<div class="job" style="font-size:14px"><span>${esc(x.name)}${x.kind ? ` <small class="muted">${OP_KINDS[x.kind]}</small>` : ""}${x.clerk ? ` <small class="muted">→ ${esc(x.clerk)}</small>` : ""}${x.type ? ` <small class="muted">${esc(x.type)}${x.status ? " · " + x.status : ""}</small>` : ""}${x.pin ? ` <small class="muted">PIN set</small>` : ""}
         ${x.err || x.warn ? `<br><small style="color:${x.err ? "var(--stop)" : "var(--brand)"}">⚠ ${esc(x.err || x.warn)} <span class="muted">(${esc(x.at)})</span></small>` : ""}</span>
         <small class="muted">${x.err ? "skipped" : x.act === "new" ? "✚ new" : "↻ update"}</small></div>`;
     const group = (title, l) => l.length ? `<div class="role-h">${title} · ${ok(l).length} to import${l.length > ok(l).length ? ` · ${l.length - ok(l).length} skipped` : ""}</div>${l.map(line).join("")}` : "";
@@ -1256,7 +1273,7 @@ async function runImport() {
   const ok = l => l.filter(x => !x.err);
   const payload = {
     clerks: ok(impData.clerks).map(({ name, pin }) => ({ name, pin })),
-    operators: ok(impData.operators).map(({ name, clerk }) => ({ name, clerk })),
+    operators: ok(impData.operators).map(({ name, clerk, kind }) => ({ name, clerk, kind })),
     machines: ok(impData.machines).map(({ name, type, status }) => ({ name, type, status }))
   };
   $("impErr").textContent = "Importing…"; $("impGo").classList.add("hidden");
