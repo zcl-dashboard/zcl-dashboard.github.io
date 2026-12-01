@@ -41,7 +41,7 @@
   .job:last-child { border-bottom: 0; }
   .pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--muted); }
   .pill.sync { background: #3b2d0c; color: var(--brand); }
-  .hidden { display: none !important; }
+  .hidden, .boss-hide { display: none !important; }   /* boss-hide: supervisor-only cards, separate from tab switching */
   .tabs { position: sticky; top: 0; z-index: 5; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px;
     background: var(--bg); padding: 6px 0 12px; }
   .tabs button { padding: 10px 2px; font-size: 12px; border-radius: 10px; border: 1px solid var(--line);
@@ -51,6 +51,8 @@
   .st.Assigned { background: #13304d; color: #8cc4ff; } .st.In { background: #10351f; color: var(--go); }
   .st.Part { background: #3b2d0c; color: var(--brand); } .st.Done { background: var(--line); color: var(--text); }
   .st.Cancelled { opacity: .5; }
+  .st.Available { background: #10351f; color: var(--go); } .st.Inuse { background: #13304d; color: #8cc4ff; }
+  .st.Breakdown { background: #3a1214; color: var(--stop); } .st.Service { background: #3b2d0c; color: var(--brand); }
   .plan { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left;
     padding: 14px; margin-top: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 16px; }
   .rec-ed { background: var(--bg); border-radius: 10px; padding: 12px; margin-top: 10px; }
@@ -213,6 +215,7 @@
       <button data-tab="live" onclick="setTab('live')">● Live</button>
       <button data-tab="dash" onclick="setTab('dash')">📈 Dashboard</button>
       <button data-tab="ops" onclick="setTab('ops')">🏆 Ranking</button>
+      <button data-tab="machines" onclick="setTab('machines')">🚜 Machines</button>
       <button data-tab="team" onclick="setTab('team')">👥 Team</button>
       <button data-tab="records" onclick="setTab('records')" class="admin-only hidden">🛠 Records</button>
     </nav>
@@ -233,7 +236,7 @@
       </details>
       <label>Operator</label>
       <select id="oOperator"></select>
-      <label>Equipment</label>
+      <label>Machine</label>
       <select id="oEquip"></select>
       <label>Truck / wagon ref (optional)</label>
       <input id="oTruck" placeholder="e.g. T123 ABC">
@@ -327,6 +330,26 @@
         <b>Change history</b> <button class="chip" onclick="renderAudit()">↻ Load</button>
       </div>
       <div id="auditList"><p class="muted">Tap Load to see the latest 100 changes.</p></div>
+    </div>
+
+    <!-- MACHINES -->
+    <div class="card" data-tabs="machines">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <b>Machine availability</b> <button class="chip" onclick="renderMachines()">↻ Refresh</button>
+      </div>
+      <small class="muted" id="mSummary"></small>
+      <label>Note for a status change (optional)</label>
+      <input id="mNote" placeholder="e.g. hydraulic leak, waiting for spare part">
+      <div id="mList"></div>
+    </div>
+    <div class="card boss-only" data-tabs="machines">
+      <b>Add a machine</b>
+      <label>Machine name / fleet no.</label>
+      <input id="mName" placeholder="e.g. Forklift 1 or RS-02">
+      <label>Type</label>
+      <select id="mType"></select>
+      <div class="err" id="mErr"></div>
+      <button class="big go" onclick="addMachine()">+ Add machine</button>
     </div>
 
     <!-- TEAM -->
@@ -424,7 +447,7 @@ const isBoss = r => r === "supervisor" || r === "admin";
 const isAdmin = () => store.get("session")?.role === "admin";
 const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "viewer", "admin"] : ["operator", "clerk", "supervisor", "viewer"];
 const isWorker = r => r === "operator";            // operators no longer sign in (kept for old phones)
-const CLERK_TABS = ["orders", "live"];              // the data clerk assigns work and sees who is busy
+const CLERK_TABS = ["orders", "live", "machines"];  // the data clerk assigns work, sees who is busy and reports breakdowns
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
 
 // The clerk can time several operators at once: running work orders are kept in "actives"
@@ -647,6 +670,13 @@ function beginWork(orderId) {
   if (!o) return toast("Order not found — tap ↻ Refresh.");
   const busy = Object.values(getActives()).find(a => a.operator === o.operator);
   if (busy) return toast(`${o.operator} is already on a running work order — finish it first.`);
+  if (o.machine) {
+    const m = store.get("machines", []).find(x => x.name === o.machine);
+    if (m && (m.status === "Breakdown" || m.status === "Service"))
+      return toast(`${o.machine} is on ${m.status.toLowerCase()} — set it Available in 🚜 Machines first.`);
+    const other = Object.values(getActives()).find(a => a.machine === o.machine);
+    if (other) return toast(`${o.machine} is already working with ${other.operator}.`);
+  }
   const s = store.get("session");
   // Idle gap = time since this operator's last finished work order today (blank for the first one)
   const today = new Date().toDateString();
@@ -658,7 +688,7 @@ function beginWork(orderId) {
     idleBefore: lastEnd ? +((Date.now() - lastEnd) / 60000).toFixed(1) : "",
     orderId: o.id, customer: o.customer, assignedAt: o.assigned,
     task: taskSummary(o.containers.filter(c => !c.done)),
-    equipment: o.equipment, truck: o.truck,
+    equipment: o.equipment, machine: o.machine || "", truck: o.truck,
     start: Date.now(),
     plan: o.containers.filter(c => !c.done),   // the supervisor's list still to do
     containers: [],   // finished containers, each with its own start/end
@@ -666,6 +696,7 @@ function beginWork(orderId) {
   });
   o.status = "In progress"; store.set("deskOrders", store.get("deskOrders", []));
   api("startOrder", { id: o.id }).catch(() => {});   // everyone sees "In progress"
+  if (o.machine) { const ms = store.get("machines", []); const m = ms.find(x => x.name === o.machine); if (m) { m.status = "In use"; store.set("machines", ms); } }
   route(); pushLive(o.operator, getActive());
 }
 
@@ -769,7 +800,7 @@ function renderNewJob() {
   loadMyOrders();
 }
 function renderRunning(a) {
-  $("runInfo").innerHTML = `<b style="font-size:20px;color:var(--text)">${esc(a.operator)}</b><br>${esc(a.customer || a.task)} · ${esc(a.equipment)}${a.truck ? " · " + esc(a.truck) : ""}`;
+  $("runInfo").innerHTML = `<b style="font-size:20px;color:var(--text)">${esc(a.operator)}</b><br>${esc(a.customer || a.task)} · ${esc(a.machine || a.equipment)}${a.truck ? " · " + esc(a.truck) : ""}`;
   const plan = a.plan || [];
   const doneNos = a.containers.map(c => c.no);
   const left = plan.map((c, i) => ({ ...c, i })).filter(c => !doneNos.includes(c.no));
@@ -828,7 +859,7 @@ const taskSummary = list => {
 async function renderOrders() {
   chips($("oSizeChips"), SIZES, oSize, v => oSize = v);
   chips($("oTaskChips"), TASKS, oTask, v => oTask = v);
-  if (!$("oEquip").options.length) $("oEquip").innerHTML = EQUIPMENT.map(e => `<option>${e}</option>`).join("");
+  paintMachinePicker(); loadMachines().then(paintMachinePicker);
   renderDraft();
   $("ordList").innerHTML = `<p class="muted">Loading…</p>`;
   try {
@@ -868,13 +899,68 @@ async function renderOrders() {
           <div><b>${esc(x.customer)}</b><br><small class="muted">${esc(x.operator)} · ${done}/${x.containers.length} containers · ${wait}</small></div>
           <div style="text-align:right"><span class="st ${x.status.split(" ")[0]}">${x.status}</span>${startBtn(x)}</div>
         </summary>
-        <div style="font-size:14px;margin-top:8px" class="muted">${x.id} · ${esc(x.equipment)}${x.truck ? " · " + esc(x.truck) : ""} · assigned ${clock(x.assigned)} by ${esc(x.assignedBy)}</div>
+        <div style="font-size:14px;margin-top:8px" class="muted">${x.id} · ${esc(x.machine ? x.machine + " (" + x.equipment + ")" : x.equipment)}${x.truck ? " · " + esc(x.truck) : ""} · assigned ${clock(x.assigned)} by ${esc(x.assignedBy)}</div>
         ${x.containers.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:6px">
           <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         ${x.status === "Assigned" ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
       </details>`;
     }).join("") : `<p class="muted">No orders yet.</p>`;
   } catch { $("ordList").innerHTML = `<p class="muted">No connection — orders can't load.</p>`; }
+}
+
+// ---- Machines: which forklifts / reach stackers can be used right now ----
+// Available → In use (set by ▶ Start) → Available again on Finish, or Breakdown if the job's delay
+// was "Equipment breakdown". Clerks and supervisors can also set Breakdown / Service / Available by hand.
+const M_STATUS = ["Available", "In use", "Breakdown", "Service"];
+const mClass = st => st.replace(" ", "");
+async function loadMachines() {
+  try { const r = await api("machines"); if (r.ok) store.set("machines", r.machines); } catch {}
+  return store.get("machines", []);
+}
+async function renderMachines() {
+  if (!$("mType").options.length) $("mType").innerHTML = EQUIPMENT.filter(e => e !== "Manual" && e !== "Other").map(e => `<option>${e}</option>`).join("");
+  const list = await loadMachines();
+  const count = st => list.filter(m => m.status === st).length;
+  $("mSummary").textContent = list.length ? M_STATUS.map(st => `${count(st)} ${st.toLowerCase()}`).join(" · ") : "";
+  $("mList").innerHTML = list.length ? list.map((m, i) => `<div class="job" style="display:block">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+        <div><b>${esc(m.name)}</b> <small class="muted">${esc(m.type)}</small><br>
+          <small class="muted">${m.note ? esc(m.note) + " · " : ""}${m.updated ? "since " + new Date(m.updated).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) + (m.by ? " · " + esc(m.by) : "") : ""}</small></div>
+        <span class="st ${mClass(m.status)}">${m.status}</span>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+        ${["Available", "Breakdown", "Service"].filter(st => st !== m.status).map(st =>
+          `<button class="chip" onclick="setMachine(${i}, '${st}')">${st === "Available" ? "✓ Available" : st === "Breakdown" ? "⚠ Breakdown" : "🔧 Service"}</button>`).join("")}
+      </div></div>`).join("")
+    : `<p class="muted">No machines listed yet. ${isBoss(store.get("session").role) ? "Add them below." : "Ask the supervisor to add them."}</p>`;
+}
+async function setMachine(i, status) {
+  const m = store.get("machines", [])[i];
+  try {
+    const r = await api("saveMachine", { machine: { name: m.name, status, note: status === "Available" ? "" : $("mNote").value.trim() } });
+    if (!r.ok) return toast(r.error);
+    $("mNote").value = ""; toast(`${m.name} is now ${status.toLowerCase()}.`); renderMachines();
+  } catch { toast("No connection — try again."); }
+}
+async function addMachine() {
+  const name = $("mName").value.trim();
+  if (name.length < 2) return $("mErr").textContent = "Enter the machine name, e.g. Forklift 1.";
+  if (store.get("machines", []).some(m => m.name.toLowerCase() === name.toLowerCase())) return $("mErr").textContent = "That machine is already listed.";
+  $("mErr").textContent = "Saving…";
+  try {
+    const r = await api("saveMachine", { machine: { name, type: $("mType").value, status: "Available" } });
+    if (!r.ok) return $("mErr").textContent = r.error;
+    $("mErr").textContent = ""; $("mName").value = ""; toast(`${name} added.`); renderMachines();
+  } catch { $("mErr").textContent = "No connection — try again."; }
+}
+// Order form: pick a listed machine (broken-down / in-service ones can't be picked).
+// Until machines are listed, the old equipment-type list is shown so nothing stops working.
+function paintMachinePicker() {
+  const list = store.get("machines", []), keep = $("oEquip").value;
+  $("oEquip").innerHTML = list.length
+    ? `<option value="">— pick a machine —</option>` + list.map(m => `<option value="${esc(m.name)}" ${m.status === "Breakdown" || m.status === "Service" ? "disabled" : ""}>${esc(m.name)} · ${esc(m.type)} — ${m.status}</option>`).join("")
+    : EQUIPMENT.map(e => `<option>${e}</option>`).join("");
+  if (keep && [...$("oEquip").options].some(o => o.value === keep && !o.disabled)) $("oEquip").value = keep;
 }
 
 // ▶ Start on an order: the clerk starts the operator's timer from here
@@ -925,9 +1011,11 @@ function renderDraft() {
 }
 
 async function assignOrder() {
+  const machines = store.get("machines", []), m = machines.find(x => x.name === $("oEquip").value);
   const order = { customer: $("oCustomer").value, operator: $("oOperator").value,
-    equipment: $("oEquip").value, truck: $("oTruck").value.trim(), containers: draft };
+    equipment: m ? m.type : $("oEquip").value, machine: m ? m.name : "", truck: $("oTruck").value.trim(), containers: draft };
   if (!order.customer) return $("oErr").textContent = "Pick a customer.";
+  if (machines.length && !m) return $("oErr").textContent = "Pick a machine.";
   if (!order.operator) return $("oErr").textContent = "Pick who does the work.";
   if (!draft.length) return $("oErr").textContent = "Add at least one container.";
   $("oErr").textContent = "Assigning…";
@@ -1346,6 +1434,7 @@ function setTab(t) {
   if (t === "records") recPeople = [];   // reload names when opening Records
   if (t === "team") renderUsers();
   else if (t === "orders") renderOrders();
+  else if (t === "machines") renderMachines();
   else refreshSuper();  // fresh data each time a tab opens; also decides the trend card
 }
 
@@ -1473,6 +1562,7 @@ function route() {
   if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk") {
     show("super");
     document.querySelectorAll(".admin-only").forEach(b => b.classList.toggle("hidden", s.role !== "admin"));
+    document.querySelectorAll(".boss-only").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role)));
     // Viewers (office TV, managers) only get the dashboard
     document.querySelectorAll("#supTabs button").forEach(b => {
       if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash");
