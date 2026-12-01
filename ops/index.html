@@ -293,7 +293,7 @@
     </div>
 
     <!-- Period picker: shared by Dashboard and Operators -->
-    <div class="card no-tv" data-tabs="dash ops records">
+    <div class="card no-tv" data-tabs="dash ops records machines">
       <label style="margin-top:0">Period</label>
       <div class="chips" id="periodChips"></div>
       <label>Pick any date in the period</label>
@@ -330,6 +330,8 @@
       <div class="card full"><b>Delay reasons</b><div class="sub">Work orders with a delay reported</div>
         <div class="chart" id="delayWrap"><canvas id="cDelay"></canvas></div><div id="tDelay"></div></div>
     </div>
+    <div class="card" data-tabs="dash"><b>🚜 Forklifts &amp; reach stackers</b> <small class="muted">— full report in the Machines tab</small>
+      <div id="dashMach"></div></div>
     <div class="dgrid no-tv" data-tabs="dash">
       <div class="card"><b>Averages by customer</b><div id="custTable"></div></div>
       <div class="card"><b>Averages by task &amp; size</b><div id="avgTable"></div></div>
@@ -363,8 +365,14 @@
 
     <!-- MACHINES -->
     <div class="card" data-tabs="machines">
+      <b>📊 Availability report</b><br>
+      <small class="muted">For the period above: how long each machine was operational (in use on a job), available (idle, ready)
+        and not operational (breakdown or service). Tap a machine for its records.</small>
+      <div id="mRep"></div>
+    </div>
+    <div class="card" data-tabs="machines">
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <b>Machine availability</b> <button class="chip" onclick="renderMachines()">↻ Refresh</button>
+        <b>Machine status now</b> <button class="chip" onclick="renderMachines()">↻ Refresh</button>
       </div>
       <small class="muted" id="mSummary"></small>
       <label>Note for a status change (optional)</label>
@@ -1127,6 +1135,55 @@ function paintMachinePicker() {
   if (keep && [...$("oEquip").options].some(o => o.value === keep && !o.disabled)) $("oEquip").value = keep;
 }
 
+// ---- Machine availability report (from the Sheet's MachineLog) ----
+let mRep = null, mRepKey = "";
+function loadMachineReport(from, to) {
+  const key = from + "-" + to;
+  if (mRepKey === key && mRep) return paintMachineReport();
+  if (mRepKey === key) return;
+  mRepKey = key; mRep = null; paintMachineReport();
+  api("machineReport", { from, to })
+    .then(r => { if (mRepKey === key) { mRep = r.ok ? r : { error: r.error }; paintMachineReport(); } })
+    .catch(() => { if (mRepKey === key) { mRep = { error: "No connection — can't load the machine report." }; mRepKey = ""; paintMachineReport(); } });
+}
+const M_COL = { "In use": "var(--go)", "Available": "var(--wait)", "Breakdown": "var(--stop)", "Service": "var(--brand)" };
+const M_LABEL = { "In use": "Operational", "Available": "Available", "Breakdown": "Breakdown", "Service": "Service" };
+function mSplit(t) {
+  const op = t["In use"] || 0, av = t.Available || 0, brk = t.Breakdown || 0, svc = t.Service || 0, total = op + av + brk + svc;
+  return { op, av, brk, svc, down: brk + svc, total, availPct: total ? Math.round((op + av) / total * 100) : 0, usePct: total ? Math.round(op / total * 100) : 0 };
+}
+const mBar = t => { const x = mSplit(t); return `<div style="display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--line);margin:6px 0 4px">` +
+  Object.keys(M_COL).map(k => t[k] ? `<div title="${M_LABEL[k]} ${dur(t[k])}" style="width:${t[k] / (x.total || 1) * 100}%;background:${M_COL[k]}"></div>` : "").join("") + `</div>`; };
+const mLine = t => { const x = mSplit(t); return `<small class="muted">Operational <b style="color:var(--text)">${dur(x.op)}</b> · Available <b style="color:var(--text)">${dur(x.av)}</b> ·
+  Not operational <b style="color:var(--text)">${dur(x.down)}</b>${x.down ? ` (breakdown ${dur(x.brk)}, service ${dur(x.svc)})` : ""}<br>${x.availPct}% available · ${x.usePct}% in use</small>`; };
+function paintMachineReport() {
+  const boxes = [$("mRep"), $("dashMach")];
+  if (!mRep) return boxes.forEach(b => b.innerHTML = `<p class="muted">Loading…</p>`);
+  if (mRep.error) return boxes.forEach(b => b.innerHTML = `<p class="muted">${esc(mRep.error)}</p>`);
+  const list = mRep.machines.slice().sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  if (!list.length) return boxes.forEach(b => b.innerHTML = `<p class="muted">No machines listed yet.</p>`);
+  const key = `<div class="tl-key" style="margin-top:8px">${Object.keys(M_COL).map(k => `<span><i style="background:${M_COL[k]}"></i>${M_LABEL[k]}</span>`).join("")}</div>`;
+  const sum = ms => ms.reduce((t, m) => { Object.keys(M_COL).forEach(k => t[k] = (t[k] || 0) + (m.ms[k] || 0)); return t; }, {});
+  const fleet = [...new Set(list.map(m => m.type))].map(type => {
+    const ms = list.filter(m => m.type === type), t = sum(ms);
+    return `<div class="job" style="display:block"><b>${esc(type === "Reach stacker" ? "Reach stackers" : type + "s")}</b> <small class="muted">· ${ms.length} machine${ms.length === 1 ? "" : "s"} ·
+      ${ms.filter(m => m.status === "Breakdown" || m.status === "Service").length} down now</small>${mBar(t)}${mLine(t)}</div>`;
+  }).join("");
+  const when = t => new Date(t).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const each = list.map(m => `<details class="job" style="display:block">
+      <summary style="cursor:pointer;list-style:none"><div style="display:flex;justify-content:space-between;gap:8px">
+        <b>${esc(m.name)}</b><span class="st ${mClass(m.status)}">${m.status}</span></div>${mBar(m.ms)}${mLine(m.ms)}</summary>
+      <div class="role-h" style="margin-top:10px">Records</div>
+      ${m.log.length ? m.log.map(e => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-top:6px">
+        <span>${when(e.t)} → <b>${M_LABEL[e.status] || esc(e.status)}</b>${e.note ? ` <span class="muted">· ${esc(e.note)}</span>` : ""}</span>
+        <span class="muted">${esc(e.by)}</span></div>`).join("") : `<p class="muted" style="margin:4px 0">No status changes in this period — ${M_LABEL[m.status] || m.status} throughout.</p>`}
+    </details>`).join("");
+  const worst = list.filter(m => mSplit(m.ms).down).sort((a, b) => mSplit(b.ms).down - mSplit(a.ms).down).slice(0, 5);
+  $("mRep").innerHTML = key + fleet + `<div class="role-h">Each machine</div>` + each;
+  $("dashMach").innerHTML = key + fleet + (worst.length ? `<div class="role-h">Most time not operational</div>` +
+    worst.map(m => `<div class="job"><span>${esc(m.name)}</span><b>${dur(mSplit(m.ms).down)}</b></div>`).join("") : "");
+}
+
 // ▶ Start on an order: the clerk starts the operator's timer from here
 function startBtn(x) {
   if (!canRun()) return "";
@@ -1543,6 +1600,16 @@ async function downloadReport() {
     add("By task & size", XLSX.utils.json_to_sheet(byTask), [16, 8, 12, 10, 10, 10]);
     add("Work orders", XLSX.utils.json_to_sheet(woRows), [14, 12, 20, 20, 18, 14, 12, 18, 18, 9, 11, 20, 18]);
     add("Containers", XLSX.utils.json_to_sheet(ctrRows), [14, 20, 20, 15, 7, 13, 18, 18, 9, 15]);
+    if (mRep && !mRep.error && mRep.machines.length) {
+      const h = v => Math.round((v || 0) / 360000) / 10;
+      add("Machines", XLSX.utils.json_to_sheet(mRep.machines.map(m => { const x = mSplit(m.ms); return {
+        Machine: m.name, Type: m.type, "Status now": m.status, "Operational (h)": h(x.op), "Available (h)": h(x.av),
+        "Breakdown (h)": h(x.brk), "Service (h)": h(x.svc), "Not operational (h)": h(x.down), "Available %": x.availPct, "In use %": x.usePct }; })),
+        [14, 14, 12, 15, 13, 13, 11, 18, 12, 10]);
+      add("Machine log", XLSX.utils.json_to_sheet(mRep.machines.flatMap(m => m.log.map(e => ({
+        When: new Date(e.t), Machine: m.name, Status: M_LABEL[e.status] || e.status, Note: e.note, By: e.by })))
+        .sort((a, b) => a.When - b.When)), [18, 14, 14, 30, 18]);
+    }
     const tag = new Date(from).toLocaleDateString("en-CA") + (period === "Day" ? "" : "_" + period.toLowerCase());
     XLSX.writeFile(wb, `ZCL-Ops-Report_${tag}.xlsx`, { cellDates: true });
     toast("Report downloaded.");
@@ -1857,7 +1924,7 @@ function setTab(t) {
   if (t === "records") recPeople = [];   // reload names when opening Records
   if (t === "team") renderUsers();
   else if (t === "orders") renderOrders();
-  else if (t === "machines") renderMachines();
+  else if (t === "machines") { renderMachines(); renderSuper(); }
   else refreshSuper();  // fresh data each time a tab opens; also decides the trend card
 }
 
@@ -1871,6 +1938,7 @@ function renderSuper() {
     : period === "Week" ? `${nice(from)} – ${nice(to - 1)}`
     : new Date(from).toLocaleDateString([], { month: "long", year: "numeric" });
   const onDay = t => t >= from && t < to;   // "in the selected period"
+  loadMachineReport(from, to);               // machine availability for the same period
 
   // Fetch this period from the Sheet (all operators, all phones); redraw when it arrives
   const key = from + "-" + to;
