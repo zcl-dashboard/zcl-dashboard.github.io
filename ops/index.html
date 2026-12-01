@@ -1179,6 +1179,83 @@ function machineStatus(st) {
   if (/use|busy/.test(x)) return "In use";
   return "Available";
 }
+// ---- Reads a sheet by its contents, not just its layout ----
+// Works with: headings on any row (title rows above are fine), section rows like "CLERKS" / "RS OPERATORS" /
+// "MACHINES", a Position/Role column, or no headings at all (rows are recognised by what's in them).
+const ROLE_W = /clerk|operat|driver|supervisor|manager|accountant|admin|officer|cashier|security|mechanic|technician|director|assistant/i;
+const TYPE_W = /fork\s*-?\s*lift|reach\s*-?\s*stacker|\bstacker\b|\bcrane\b|^rs\b|^fl\b|top\s*loader|empty\s*handler/i;
+const STATUS_W = /^(available|in use|busy|breakdown|broken( down)?|faulty|down|service|servicing|maintenance|under (repair|maintenance)|repair|ok|good|working|not working|active)$/i;
+const IGNORE_H = ["sn", "sno", "no", "num", "number", "id", "staffid", "employeeid", "checkno", "empno", "remarks", "comment", "comments", "notes", "phone", "mobile", "tel", "email"];
+const isPerson = v => /^[A-Za-z][A-Za-z.'\- ]*$/.test(v) && v.replace(/[^A-Za-z]/g, "").length >= 3 && !ROLE_W.test(v) && !TYPE_W.test(v) && !STATUS_W.test(v);
+const isCode = v => /\d/.test(v) && v.length <= 24 && !/^\d{1,3}$/.test(v) && !/^\d{4,6}$/.test(v);
+const opKindOf = t => /reach|^rs\b|rs\s*operat|stacker/i.test(t) ? "Reach stacker" : /fork|^fl\b|floor/i.test(t) ? "Forklift" : "";
+function sectionOf(text) {
+  const x = text.toLowerCase();
+  if (/clerk/.test(x)) return { sec: "clerk" };
+  if (/operat|driver/.test(x)) return { sec: "operator", kind: opKindOf(x) };
+  if (/machine|equipment|fleet|plant|forklifts|reach\s*stackers|cranes/.test(x)) return { sec: "machine" };
+  return null;
+}
+function headerMap(row) {
+  const map = {}; let hits = 0, filled = 0;
+  row.forEach((c, i) => {
+    const h = nk(c); if (!h) return; filled++;
+    const field = IGNORE_H.includes(h) ? "skip" : K.pin.includes(h) ? "pin" : K.clerk.includes(h) ? "clerk" : K.role.includes(h) ? "role"
+      : K.status.includes(h) ? "status" : ["machine", "machinename", "fleetno", "fleetnumber", "fleet", "machineno", "equipmentno", "regno", "registration", "plantno", "unit", "unitno"].includes(h) ? "machine"
+      : K.optype.includes(h) || K.type.includes(h) ? "type" : K.name.includes(h) ? "name" : "";
+    if (field) { hits++; if (field === "skip") (map.skips ||= []).push(i); else if (!(field in map)) map[field] = i; }
+  });
+  return hits && hits >= Math.ceil(filled / 2) && (map.name !== undefined || map.machine !== undefined) ? map : null;
+}
+function parseSheet(aoa, sn, out) {
+  const rows = aoa.map(r => r.map(c => String(c ?? "").trim().replace(/\s+/g, " ")));
+  let ctx = sectionOf(sn) || { sec: "" }, map = null, unread = 0;
+  rows.forEach((r, i) => {
+    const at = `${sn} row ${i + 1}`, cells = r.filter(Boolean);
+    if (!cells.length) return;
+    const hm = headerMap(r);
+    if (hm) { map = hm; return; }
+    // A row with one piece of text is a section heading (or a title — ignored)
+    if (cells.length === 1) {
+      const s = sectionOf(cells[0]);
+      if (s) { ctx = s; map = null; return; }                       // e.g. "RS OPERATORS"
+      if (!isCode(cells[0]) && !(ctx.sec && isPerson(cells[0]))) return;   // a title like "ZCL Staff List"
+    }
+    const col = f => map && map[f] !== undefined ? r[map[f]] : "";
+    // Read the row: mapped columns first, then recognise the rest by content
+    let name = col("name"), code = col("machine"), role = col("role"), pin = col("pin").replace(/\D/g, ""),
+        type = col("type"), status = col("status"), clerk = col("clerk");
+    // Columns not already read — skipping S/N, check numbers, phone etc. so an ID is never taken as a PIN
+    const used = map ? Object.entries(map).flatMap(([f, k]) => f === "skips" ? k : [k]) : [];
+    const free = r.filter((c, j) => c && !used.includes(j));
+    free.forEach(c => {
+      if (!role && ROLE_W.test(c)) role = c;                 // "Data Clerk", "RS Operator"
+      else if (!type && TYPE_W.test(c) && !/\d/.test(c)) type = c;
+      else if (!status && STATUS_W.test(c)) status = c;
+      else if (!pin && /^\d{4,6}$/.test(c)) pin = c;
+      else if (!code && isCode(c)) code = c;
+      else if (!name && isPerson(c)) name = c;
+    });
+    const others = r.filter(c => c && isPerson(c) && c !== name);
+    // Decide what this row is
+    let what = role ? (/clerk/i.test(role) ? "clerk" : /operat|driver/i.test(role) ? "operator" : "other") : ctx.sec;
+    if (!what) what = code || (type && !name) ? "machine" : "";
+    if (what === "machine" || (!what && code)) {
+      const mName = code || (TYPE_W.test(name) ? name : "") || name;
+      if (!mName) return;
+      const mType = machineType(type || (TYPE_W.test(mName) ? mName.replace(/[\d\-#./ ]+$/, "") : ""));
+      out.machines.set(mName.toLowerCase(), { name: mName, type: mType, status: machineStatus(status), at });
+      return;
+    }
+    if (!name) { unread++; return; }
+    if (what === "clerk") out.clerks.set(name.toLowerCase(), { name, pin, at });
+    else if (what === "operator") out.operators.set(name.toLowerCase(), { name, clerk, cands: others, kind: opKindOf(type || role) || ctx.kind || "", at });
+    else if (what === "other") out.notes.push(`${at}: ${name} (${role}) skipped — only clerks and operators are imported.`);
+    else out.notes.push(`${at}: ${name} skipped — no role found (add a Position/Role column, or put them under a CLERKS or OPERATORS heading).`);
+  });
+  if (unread) out.notes.push(`${sn}: ${unread} row${unread > 1 ? "s" : ""} had no name and were ignored.`);
+}
+
 let impData = null;
 async function downloadTemplate() {
   try { await loadXLSX(); } catch (e) { return toast(e.message); }
@@ -1200,30 +1277,14 @@ async function readImport(file) {
     const wb = XLSX.read(await file.arrayBuffer());
     const clerks = new Map(), operators = new Map(), machines = new Map(), notes = [];
     wb.SheetNames.forEach(sn => {
-      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { defval: "", raw: false });
-      if (!rows.length) return;
-      const heads = Object.keys(rows[0]).map(nk), sheet = nk(sn);
-      const byRole = heads.some(h => K.role.includes(h));
-      let kind = /clerk/.test(sheet) ? "clerk" : /operator|driver/.test(sheet) ? "operator"
-        : /machine|equipment|fleet|forklift|stacker/.test(sheet) ? "machine"
-        : byRole ? "role" : heads.some(h => ["type", "machinetype", "fleetno", "machine"].includes(h)) ? "machine" : "";
-      if (!kind) return notes.push(`Sheet "${sn}" skipped — couldn't tell if it's clerks, operators or machines.`);
-      rows.forEach((r, i) => {
-        const at = `${sn} row ${i + 2}`;
-        if (kind === "machine") {
-          const name = cell(r, K.machine); if (!name) return;
-          machines.set(name.toLowerCase(), { name, type: machineType(cell(r, K.type)), status: machineStatus(cell(r, K.status)), at });
-          return;
-        }
-        const name = cell(r, K.name).replace(/\s+/g, " "); if (!name) return;
-        let role = kind, posText = "";
-        if (kind === "role") { posText = cell(r, K.role); const x = nk(posText); role = /clerk/.test(x) ? "clerk" : /operat|driver/.test(x) ? "operator" : ""; }
-        const t = nk(cell(r, K.optype) || posText);
-        const opKind = /reach|^rs|rsoperat|stacker/.test(t) ? "Reach stacker" : /fork|^fl/.test(t) ? "Forklift" : "";
-        if (role === "clerk") clerks.set(name.toLowerCase(), { name, pin: cell(r, K.pin).replace(/\D/g, ""), at });
-        else if (role === "operator") operators.set(name.toLowerCase(), { name, clerk: cell(r, K.clerk).replace(/\s+/g, " "), kind: opKind, at });
-        else notes.push(`${at}: role "${cell(r, K.role)}" skipped — only clerks and operators are imported.`);
-      });
+      const aoa = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: "", raw: false, blankrows: false });
+      parseSheet(aoa, sn, { clerks, operators, machines, notes });
+    });
+    // Operators' clerk: any other text on the row that matches a clerk (in the file or already in the system)
+    const allClerks = [...serverUsers.filter(u => u.role === "clerk").map(u => u.name), ...[...clerks.values()].map(c => c.name)];
+    operators.forEach(o => {
+      if (!o.clerk && o.cands) o.clerk = o.cands.find(c => allClerks.some(n => n.toLowerCase() === c.toLowerCase())) || "";
+      delete o.cands;
     });
     // Check every row against what's already in the system
     const find = n => serverUsers.find(u => u.name.toLowerCase() === n.toLowerCase());
