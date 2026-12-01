@@ -182,7 +182,7 @@
   <div class="card" id="ctrReady">
     <b>Tap the next container to start it</b>
     <div id="planList"></div>
-    <details style="margin-top:12px">
+    <details id="extraCtr" style="margin-top:12px">
       <summary class="muted" style="cursor:pointer">Container not on the list?</summary>
       <label>Container number</label>
       <input id="container" placeholder="e.g. MSCU1234567" autocapitalize="characters">
@@ -806,6 +806,7 @@ function startPlanned(i) {
 }
 // Typed in by the operator (container not on the list)
 function startContainer() {
+  if (store.get("session")?.role === "clerk") return;   // not allowed for clerks
   const no = $("container").value.trim().toUpperCase();
   if (!no) { $("ctrErr").textContent = "Enter the container number."; return; }
   if (beginContainer(no, size, task)) $("container").value = "";
@@ -898,6 +899,8 @@ function renderNewJob() {
   loadMyOrders();
 }
 function renderRunning(a) {
+  // Clerks may only work the containers the supervisor put on the order
+  $("extraCtr").classList.toggle("hidden", store.get("session")?.role === "clerk");
   $("runInfo").innerHTML = `<b style="font-size:20px;color:var(--text)">${esc(a.operator)}</b><br>${esc(a.customer || a.task)} · ${esc(a.machine || a.equipment)}${a.truck ? " · " + esc(a.truck) : ""}`;
   const plan = a.plan || [];
   const doneNos = a.containers.map(c => c.no);
