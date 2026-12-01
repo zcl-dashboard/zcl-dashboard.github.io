@@ -6,8 +6,8 @@
  * date, moving through a status pipeline until it is paid.
  *
  * SET UP (once):
- *  1. Create a new Google Sheet called "ZCL Transporter Invoices".
- *  2. Extensions → Apps Script. Delete what's there, paste this whole file, Save.
+ *  1. Create a new Google Sheet called "ZCL Transporter Invoices" and put its ID in SHEET_ID.
+ *  2. Paste this whole file into an Apps Script project (bound to the Sheet, or standalone), Save.
  *  3. (Optional) put the Transporters Sheet ID in TRANSPORTERS_SHEET_ID below so
  *     the transporter list comes from the register. Leave it blank to type names.
  *  4. Run the function "setup" once (Run ▶) and allow access.
@@ -19,6 +19,8 @@
  */
 
 const ADMIN_NAME = "Kenny Rodgers";
+// The invoices Google Sheet (the script can also be bound to it, then this is not needed)
+const SHEET_ID = "1RUdfNP243EH72PCk8nWRC_AG1rcgUX5iifDbt-Q_vTQ";
 // The ID is the long part of the Transporters Sheet URL: /spreadsheets/d/<THIS PART>/edit
 const TRANSPORTERS_SHEET_ID = "";
 
@@ -46,7 +48,7 @@ const DATE_COLS = ["Invoice date", "Received date", "Due date", "Paid date", "Cr
 
 /* ---------- Setup ---------- */
 function setup() {
-  const ss = SpreadsheetApp.getActive();
+  const ss = ss_();
   const mk = (name, cols) => {
     const sh = ss.getSheetByName(name) || ss.insertSheet(name);
     if (sh.getLastRow() === 0) { sh.appendRow(cols); sh.setFrozenRows(1); sh.getRange(1, 1, 1, cols.length).setFontWeight("bold"); }
@@ -92,9 +94,10 @@ function doPost(e) {
 }
 
 /* ---------- Helpers ---------- */
+function ss_() { return SpreadsheetApp.getActive() || SpreadsheetApp.openById(SHEET_ID); }
 function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function deny_() { return { ok: false, error: "You don't have permission for that." }; }
-function sh_(n) { return SpreadsheetApp.getActive().getSheetByName(n); }
+function sh_(n) { return ss_().getSheetByName(n); }
 function hash_(name, pin) {
   const raw = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, "zcl-inv|" + String(name).trim().toLowerCase() + "|" + pin);
   return raw.map(b => ("0" + (b & 255).toString(16)).slice(-2)).join("");
