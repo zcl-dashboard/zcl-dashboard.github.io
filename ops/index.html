@@ -259,6 +259,18 @@
       <div class="err" id="oErr"></div>
       <button class="big go" id="oSave" onclick="assignOrder()">Assign order</button>
     </div>
+    <div class="card boss-only" data-tabs="orders">
+      <details>
+        <summary style="cursor:pointer"><b>🗂 Customers</b> <small class="muted" id="custCount"></small></summary>
+        <small class="muted">Removing hides a customer from the order form. Nothing is erased: old orders keep the name,
+          and every removal is written to the Audit tab with who, when and why.</small>
+        <label>Reason (required)</label>
+        <input id="custReason" placeholder="e.g. test data, duplicate, no longer a client">
+        <div id="custList"></div>
+        <div class="err" id="custErr"></div>
+        <button class="big ghost" id="custAll" style="border-color:var(--stop);color:var(--stop)" onclick="removeCustomers(null)">Remove all customers</button>
+      </details>
+    </div>
     <div class="card" data-tabs="orders">
       <div style="display:flex;justify-content:space-between;align-items:center">
         <b>Orders</b> <button class="chip" onclick="renderOrders()">↻ Refresh</button>
@@ -880,6 +892,7 @@ async function renderOrders() {
         ? `<option value="">— pick a customer —</option>` + c.customers.map(n => `<option>${esc(n)}</option>`).join("")
         : `<option value="">No customers yet — add one below</option>`;
       if (keep) $("oCustomer").value = keep;
+      paintCustomerList(c.customers);
     } else {
       $("oCustomer").innerHTML = `<option value="">⚠ Can't load customers: ${esc(c.error)}</option>`;
     }
@@ -1021,6 +1034,31 @@ function paintRunning() {
         <button class="chip" onclick="openWork('${a.id}')">Open</button></div></div>`).join("");
 }
 setInterval(() => document.querySelectorAll(".runT").forEach(el => el.textContent = fmt(Date.now() - +el.dataset.t)), 1000);
+
+// ---- Supervisor: remove customers (soft delete + audit trail in the Sheet) ----
+function paintCustomerList(list) {
+  $("custCount").textContent = `· ${list.length}`;
+  $("custAll").classList.toggle("hidden", list.length < 2);
+  $("custList").innerHTML = list.length ? list.map((n, i) => `<div class="job" style="align-items:center">
+      <span>${esc(n)}</span><button class="chip" id="cr-${i}" data-name="${esc(n)}" onclick="removeCustomers(this)">✕ Remove</button></div>`).join("")
+    : `<p class="muted">No customers.</p>`;
+}
+// btn = one customer's button, or null for "Remove all". Two taps to confirm.
+async function removeCustomers(btn) {
+  const reason = $("custReason").value.trim();
+  if (reason.length < 3) return $("custErr").textContent = "Write the reason first — it goes into the audit trail.";
+  const all = !btn, b = btn || $("custAll");
+  const names = all ? [...$("custList").querySelectorAll("[data-name]")].map(x => x.dataset.name) : [btn.dataset.name];
+  if (!armOrConfirm(b, all ? `Tap again to remove all ${names.length}` : "Tap again to remove")) return;
+  $("custErr").textContent = "Removing…";
+  try {
+    const r = await api("removeCustomers", { names, reason });
+    if (!r.ok) return $("custErr").textContent = r.error;
+    $("custErr").textContent = ""; $("custReason").value = "";
+    toast(`${r.removed} customer${r.removed === 1 ? "" : "s"} removed — logged in the audit trail.`);
+    renderOrders();
+  } catch { $("custErr").textContent = "No connection — try again."; }
+}
 
 async function addCustomer() {
   const name = $("custName").value.trim();
