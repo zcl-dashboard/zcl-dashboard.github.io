@@ -1193,6 +1193,9 @@ const nk = h => String(h || "").toLowerCase().replace(/[^a-z]/g, "");
 const cell = (row, keys) => { for (const k in row) if (keys.includes(nk(k))) { const v = String(row[k]).trim(); if (v) return v; } return ""; };
 const K = {
   name: ["name", "fullname", "names", "clerkname", "operatorname", "operator", "driver", "drivername", "employee", "employeename"],
+  first: ["firstname", "fname", "first", "givenname", "forename", "forenames", "jina", "jinalakwanza"],
+  middle: ["middlename", "middle", "mname", "secondname", "jinalapili"],
+  last: ["lastname", "surname", "sname", "lname", "familyname", "othernames", "othername", "last", "jinalaukoo", "ubini"],
   pin: ["pin", "pincode", "pinnumber"], clerk: ["clerk", "worksunder", "worksunderclerk", "dataclerk", "assignedclerk", "clerkincharge"],
   role: ["role", "position", "designation", "title", "jobtitle"],
   optype: ["type", "operatortype", "operates", "machinetype", "licence", "license", "skill"],
@@ -1236,11 +1239,12 @@ function headerMap(row) {
   row.forEach((c, i) => {
     const h = nk(c); if (!h) return; filled++;
     const field = IGNORE_H.includes(h) ? "skip" : K.pin.includes(h) ? "pin" : K.clerk.includes(h) ? "clerk" : K.role.includes(h) ? "role"
+      : K.first.includes(h) ? "first" : K.middle.includes(h) ? "middle" : K.last.includes(h) ? "last"
       : K.status.includes(h) ? "status" : ["machine", "machinename", "fleetno", "fleetnumber", "fleet", "machineno", "equipmentno", "regno", "registration", "plantno", "unit", "unitno"].includes(h) ? "machine"
       : K.optype.includes(h) || K.type.includes(h) ? "type" : K.name.includes(h) ? "name" : "";
     if (field) { hits++; if (field === "skip") (map.skips ||= []).push(i); else if (!(field in map)) map[field] = i; }
   });
-  return hits && hits >= Math.ceil(filled / 2) && (map.name !== undefined || map.machine !== undefined) ? map : null;
+  return hits && hits >= Math.ceil(filled / 2) && (map.name !== undefined || map.first !== undefined || map.machine !== undefined) ? map : null;
 }
 function parseSheet(aoa, sn, out) {
   const rows = aoa.map(r => r.map(c => String(c ?? "").trim().replace(/\s+/g, " ")));
@@ -1258,20 +1262,32 @@ function parseSheet(aoa, sn, out) {
     }
     const col = f => map && map[f] !== undefined ? r[map[f]] : "";
     // Read the row: mapped columns first, then recognise the rest by content
-    let name = col("name"), code = col("machine"), role = col("role"), pin = col("pin").replace(/\D/g, ""),
+    // Name = a full-name column, or first + second/middle + last/surname columns joined
+    let name = col("name") || [col("first"), col("middle"), col("last")].filter(Boolean).join(" "), code = col("machine"), role = col("role"), pin = col("pin").replace(/\D/g, ""),
         type = col("type"), status = col("status"), clerk = col("clerk");
     // Columns not already read — skipping S/N, check numbers, phone etc. so an ID is never taken as a PIN
     const used = map ? Object.entries(map).flatMap(([f, k]) => f === "skips" ? k : [k]) : [];
     const free = r.filter((c, j) => c && !used.includes(j));
-    free.forEach(c => {
+    const parts = [];
+    free.forEach((c, k) => {
+      if (parts.includes(k)) return;                    // already joined into the name
       if (!role && ROLE_W.test(c)) role = c;                 // "Data Clerk", "RS Operator"
       else if (!type && TYPE_W.test(c) && !/\d/.test(c)) type = c;
       else if (!status && STATUS_W.test(c)) status = c;
       else if (!pin && /^\d{4,6}$/.test(c)) pin = c;
       else if (!code && isCode(c)) code = c;
-      else if (!name && isPerson(c)) name = c;
+      else if (!name && isPerson(c)) {
+        name = c;
+        // No headings: "Peter" | "Kimaro" in neighbouring cells is one person
+        for (let n = k + 1; n < free.length && !/\s/.test(name.split(" ").pop()) && name.split(" ").length < 3; n++) {
+          const next = free[n];
+          if (!isPerson(next) || /\s/.test(next) || /\s/.test(c) && n === k + 1) break;
+          name += " " + next; parts.push(n);
+        }
+      }
     });
-    const others = r.filter(c => c && isPerson(c) && c !== name);
+    if (name && name === name.toUpperCase() && /[A-Z]/.test(name)) name = name.toLowerCase().replace(/\b\w/g, ch => ch.toUpperCase());   // PETER KIMARO → Peter Kimaro
+    const others = r.filter(c => c && isPerson(c) && !name.toLowerCase().split(" ").includes(c.toLowerCase()) && c.toLowerCase() !== name.toLowerCase());
     // Decide what this row is
     let what = role ? (/clerk/i.test(role) ? "clerk" : /operat|driver/i.test(role) ? "operator" : "other") : ctx.sec;
     if (!what) what = code || (type && !name) ? "machine" : "";
@@ -1291,6 +1307,13 @@ function parseSheet(aoa, sn, out) {
   if (unread) out.notes.push(`${sn}: ${unread} row${unread > 1 ? "s" : ""} had no name and were ignored.`);
 }
 
+// "Neema J. Mrosso" = "Neema Mrosso" = "NEEMA MROSSO": same first and last name, middle names/initials ignored
+function sameName(a, b) {
+  const w = x => x.toLowerCase().replace(/[^a-z ]/g, " ").split(/\s+/).filter(t => t.length > 1);
+  const A = w(a), B = w(b);
+  if (!A.length || !B.length) return false;
+  return A.join(" ") === B.join(" ") || A.length > 1 && B.length > 1 && A[0] === B[0] && A[A.length - 1] === B[B.length - 1];
+}
 let impData = null;
 async function downloadTemplate() {
   try { await loadXLSX(); } catch (e) { return toast(e.message); }
@@ -1318,7 +1341,7 @@ async function readImport(file) {
     // Operators' clerk: any other text on the row that matches a clerk (in the file or already in the system)
     const allClerks = [...serverUsers.filter(u => u.role === "clerk").map(u => u.name), ...[...clerks.values()].map(c => c.name)];
     operators.forEach(o => {
-      if (!o.clerk && o.cands) o.clerk = o.cands.find(c => allClerks.some(n => n.toLowerCase() === c.toLowerCase())) || "";
+      if (!o.clerk && o.cands) o.clerk = o.cands.find(c => allClerks.some(n => sameName(n, c))) || "";
       delete o.cands;
     });
     // Check every row against what's already in the system
@@ -1339,7 +1362,7 @@ async function readImport(file) {
       let warn = "";
       if (o.clerk) {
         const real = [...serverUsers.filter(u => u.role === "clerk").map(u => u.name), ...[...clerks.values()].map(c => c.name)]
-          .find(n => n.toLowerCase() === o.clerk.toLowerCase());
+          .find(n => sameName(n, o.clerk));
         if (real) o.clerk = real; else { warn = `clerk "${o.clerk}" not found — added without a clerk`; o.clerk = ""; }
       }
       out.operators.push({ ...o, act: ex ? "update" : "new", warn });
