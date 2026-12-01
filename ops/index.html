@@ -1229,6 +1229,7 @@ const isCode = v => /\d/.test(v) && v.length <= 24 && !/^\d{1,3}$/.test(v) && !/
 const opKindOf = t => /reach|^rs\b|rs\s*operat|stacker/i.test(t) ? "Reach stacker" : /fork|^fl\b|floor/i.test(t) ? "Forklift" : "";
 function sectionOf(text) {
   const x = text.toLowerCase();
+  if (/supervis/.test(x)) return { sec: "supervisor" };
   if (/clerk/.test(x)) return { sec: "clerk" };
   if (/operat|driver/.test(x)) return { sec: "operator", kind: opKindOf(x) };
   if (/machine|equipment|fleet|plant|forklifts|reach\s*stackers|cranes/.test(x)) return { sec: "machine" };
@@ -1289,7 +1290,7 @@ function parseSheet(aoa, sn, out) {
     if (name && name === name.toUpperCase() && /[A-Z]/.test(name)) name = name.toLowerCase().replace(/\b\w/g, ch => ch.toUpperCase());   // PETER KIMARO → Peter Kimaro
     const others = r.filter(c => c && isPerson(c) && !name.toLowerCase().split(" ").includes(c.toLowerCase()) && c.toLowerCase() !== name.toLowerCase());
     // Decide what this row is
-    let what = role ? (/clerk/i.test(role) ? "clerk" : /operat|driver/i.test(role) ? "operator" : "other") : ctx.sec;
+    let what = role ? (/supervis/i.test(role) ? "supervisor" : /clerk/i.test(role) ? "clerk" : /operat|driver/i.test(role) ? "operator" : "other") : ctx.sec;
     if (!what) what = code || (type && !name) ? "machine" : "";
     if (what === "machine" || (!what && code)) {
       const mName = code || (TYPE_W.test(name) ? name : "") || name;
@@ -1300,6 +1301,7 @@ function parseSheet(aoa, sn, out) {
     }
     if (!name) { unread++; return; }
     if (what === "clerk") out.clerks.set(name.toLowerCase(), { name, pin, at });
+    else if (what === "supervisor") out.sups.set(name.toLowerCase(), { name, pin, at });
     else if (what === "operator") out.operators.set(name.toLowerCase(), { name, clerk, cands: others, kind: opKindOf(type || role) || ctx.kind || "", at });
     else if (what === "other") out.notes.push(`${at}: ${name} (${role}) skipped — only clerks and operators are imported.`);
     else out.notes.push(`${at}: ${name} skipped — no role found (add a Position/Role column, or put them under a CLERKS or OPERATORS heading).`);
@@ -1333,10 +1335,10 @@ async function readImport(file) {
     if (!serverUsers.length) { const u = await api("listUsers"); if (u.ok) serverUsers = u.users; }
     const machinesNow = await loadMachines();
     const wb = XLSX.read(await file.arrayBuffer());
-    const clerks = new Map(), operators = new Map(), machines = new Map(), notes = [];
+    const clerks = new Map(), operators = new Map(), machines = new Map(), sups = new Map(), notes = [];
     wb.SheetNames.forEach(sn => {
       const aoa = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: "", raw: false, blankrows: false });
-      parseSheet(aoa, sn, { clerks, operators, machines, notes });
+      parseSheet(aoa, sn, { clerks, operators, machines, sups, notes });
     });
     // Operators' clerk: any other text on the row that matches a clerk (in the file or already in the system)
     const allClerks = [...serverUsers.filter(u => u.role === "clerk").map(u => u.name), ...[...clerks.values()].map(c => c.name)];
@@ -1347,7 +1349,16 @@ async function readImport(file) {
     // Check every row against what's already in the system
     const find = n => serverUsers.find(u => u.name.toLowerCase() === n.toLowerCase());
     const clerkNames = new Set([...serverUsers.filter(u => u.role === "clerk").map(u => u.name.toLowerCase()), ...clerks.keys()]);
-    const out = { clerks: [], operators: [], machines: [] };
+    const out = { sups: [], clerks: [], operators: [], machines: [] };
+    // Supervisors: admin only
+    sups.forEach(c => {
+      const ex = find(c.name);
+      if (!isAdmin()) return out.sups.push({ ...c, err: "only an admin can add supervisors" });
+      if (ex && ex.role === "admin") return out.sups.push({ ...c, err: "is an admin" });
+      if (c.pin && !/^\d{4,6}$/.test(c.pin)) return out.sups.push({ ...c, err: "PIN must be 4–6 digits" });
+      if (!c.pin && !(ex && ex.role === "supervisor")) c.defPin = true;
+      out.sups.push({ ...c, act: ex ? "update" : "new" });
+    });
     clerks.forEach(c => {
       const ex = find(c.name);
       if (ex && ex.role !== "clerk" && ex.role !== "operator") return out.clerks.push({ ...c, err: `already a ${ex.role} — only an admin can change that` });
@@ -1374,14 +1385,14 @@ async function readImport(file) {
     });
     impData = out;
     const ok = l => l.filter(x => !x.err);
-    const n = ok(out.clerks).length + ok(out.operators).length + ok(out.machines).length;
+    const n = ok(out.sups).length + ok(out.clerks).length + ok(out.operators).length + ok(out.machines).length;
     const line = x => `<div class="job" style="font-size:14px"><span>${esc(x.name)}${x.kind ? ` <small class="muted">${OP_KINDS[x.kind]}</small>` : ""}${x.clerk ? ` <small class="muted">→ ${esc(x.clerk)}</small>` : ""}${x.type ? ` <small class="muted">${esc(x.type)}${x.status ? " · " + x.status : ""}</small>` : ""}${x.pin ? ` <small class="muted">PIN set</small>` : x.defPin ? ` <small class="muted">PIN 1234 (changed at first sign-in)</small>` : ""}
         ${x.err || x.warn ? `<br><small style="color:${x.err ? "var(--stop)" : "var(--brand)"}">⚠ ${esc(x.err || x.warn)} <span class="muted">(${esc(x.at)})</span></small>` : ""}</span>
         <small class="muted">${x.err ? "skipped" : x.act === "new" ? "✚ new" : "↻ update"}</small></div>`;
     const group = (title, l) => l.length ? `<div class="role-h">${title} · ${ok(l).length} to import${l.length > ok(l).length ? ` · ${l.length - ok(l).length} skipped` : ""}</div>${l.map(line).join("")}` : "";
-    $("impPreview").innerHTML = group("Clerks", out.clerks) + group("Operators", out.operators) + group("Machines", out.machines) +
+    $("impPreview").innerHTML = group("Supervisors", out.sups) + group("Clerks", out.clerks) + group("Operators", out.operators) + group("Machines", out.machines) +
       (notes.length ? `<div style="margin-top:8px">${notes.map(x => `<small class="muted">${esc(x)}</small>`).join("<br>")}</div>` : "") +
-      (!out.clerks.length && !out.operators.length && !out.machines.length ? `<p class="muted">Nothing found to import. Try the template.</p>` : "");
+      (!out.sups.length && !out.clerks.length && !out.operators.length && !out.machines.length ? `<p class="muted">Nothing found to import. Try the template.</p>` : "");
     $("impErr").textContent = "";
     $("impGo").textContent = `Import ${n} item${n === 1 ? "" : "s"}`;
     $("impGo").classList.toggle("hidden", !n);
@@ -1391,6 +1402,7 @@ async function runImport() {
   if (!impData) return;
   const ok = l => l.filter(x => !x.err);
   const payload = {
+    supervisors: ok(impData.sups).map(({ name, pin }) => ({ name, pin })),
     clerks: ok(impData.clerks).map(({ name, pin }) => ({ name, pin })),
     operators: ok(impData.operators).map(({ name, clerk, kind }) => ({ name, clerk, kind })),
     machines: ok(impData.machines).map(({ name, type, status }) => ({ name, type, status }))
@@ -1400,7 +1412,7 @@ async function runImport() {
     const r = await api("importSetup", payload);
     if (!r.ok) { $("impGo").classList.remove("hidden"); return $("impErr").textContent = r.error; }
     $("impErr").textContent = ""; $("impPreview").innerHTML = ""; $("impFile").value = ""; impData = null;
-    toast(`Imported: ${r.clerks} clerks, ${r.operators} operators, ${r.machines} machines.${r.skipped.length ? " " + r.skipped.length + " skipped." : ""}`);
+    toast(`Imported: ${r.supervisors ? r.supervisors + " supervisors, " : ""}${r.clerks} clerks, ${r.operators} operators, ${r.machines} machines.${r.skipped.length ? " " + r.skipped.length + " skipped." : ""}`);
     if (r.skipped.length) $("impErr").textContent = "Skipped: " + r.skipped.join("; ");
     renderUsers(); loadMachines();
   } catch { $("impGo").classList.remove("hidden"); $("impErr").textContent = "No connection — try again."; }
