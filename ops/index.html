@@ -125,6 +125,19 @@
     <button class="big go" onclick="login()">Sign in</button>
   </section>
 
+  <!-- CHANGE PIN (first sign-in, or after a supervisor/admin set the PIN) -->
+  <section id="changePin" class="card hidden">
+    <h2 style="margin:0 0 4px">Choose your own PIN</h2>
+    <p class="muted" style="margin:0">Your PIN was set by someone else. Pick a new one only you know.</p>
+    <label>New PIN (4–6 digits)</label>
+    <input id="newPin1" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
+    <label>Type it again</label>
+    <input id="newPin2" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
+    <div class="err" id="cpErr"></div>
+    <button class="big go" onclick="changePin()">Save my PIN</button>
+    <button class="big ghost" onclick="cancelChangePin()">Cancel and sign out</button>
+  </section>
+
   <!-- NEW JOB -->
   <section id="newJob" class="hidden">
     <div class="card hidden" id="autoOut" style="border-color:var(--brand);text-align:center">
@@ -387,7 +400,7 @@
       <label>Role</label>
       <div class="chips" id="roleChips"></div>
       <div id="pinBox">
-        <label>PIN (4–6 digits)</label>
+        <label>PIN (4–6 digits) — leave blank for 1234</label>
         <input id="uPin" inputmode="numeric" maxlength="6" placeholder="e.g. 4821">
       </div>
       <div id="clerkBox" class="hidden">
@@ -445,7 +458,7 @@ function chips(el, list, current, onPick) {
   });
 }
 function show(id) {
-  ["login", "newJob", "running", "super"].forEach(s => $(s).classList.toggle("hidden", s !== id));
+  ["login", "changePin", "newJob", "running", "super"].forEach(s => $(s).classList.toggle("hidden", s !== id));
 }
 function fmt(ms) {
   const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60;
@@ -515,7 +528,7 @@ function pickRole(v) {
 async function saveUser() {
   const name = $("uName").value.trim().replace(/\s+/g, " "), pin = $("uPin").value.trim(), clerk = $("uClerk").value;
   if (name.length < 3) return $("uErr").textContent = "Enter the full name.";
-  if (newRole !== "operator" && !/^\d{4,6}$/.test(pin)) return $("uErr").textContent = "PIN must be 4–6 digits.";
+  if (newRole !== "operator" && pin && !/^\d{4,6}$/.test(pin)) return $("uErr").textContent = "PIN must be 4–6 digits (or leave it blank for 1234).";
   const existing = serverUsers.find(u => u.name.toLowerCase() === name.toLowerCase());
   if (existing && !armOrConfirm($("uSave"), `Tap again to update ${existing.name}`)) return;
   $("uErr").textContent = "Saving…";
@@ -523,7 +536,8 @@ async function saveUser() {
     const r = await api("saveUser", { user: { name, pin: newRole === "operator" ? "" : pin, role: newRole, clerk: newRole === "operator" ? clerk : "", kind: newRole === "operator" ? newKind : "" } });
     if (!r.ok) return $("uErr").textContent = r.error;
     $("uErr").textContent = ""; $("uSave").textContent = "+ Save account"; $("uName").value = ""; $("uPin").value = "";
-    toast(r.updated ? `${name} updated.` : newRole === "operator" ? `${name} added${clerk ? " to " + clerk + "'s crew" : ""}.` : `${name} can now sign in.`);
+    toast(r.updated ? `${name} updated${pin ? " — they'll choose a new PIN at next sign-in" : ""}.` : newRole === "operator" ? `${name} added${clerk ? " to " + clerk + "'s crew" : ""}.`
+      : `${name} can sign in with PIN ${pin ? "you set" : "1234"} — they'll be asked to change it.`);
     renderUsers();
   } catch { $("uErr").textContent = "No connection — try again."; }
 }
@@ -579,24 +593,45 @@ async function login() {
   if (!name || !pin) return $("loginErr").textContent = "Pick your name and enter your PIN.";
   $("loginErr").textContent = "Checking…";
   const known = store.get("known", {});
-  let role;
+  let role, mustChange = false;
   try {
     const r = await api("login", {}, { name, pin });
-    if (!r.ok) return $("loginErr").textContent = "Wrong PIN. Try again.";
-    role = r.role;
-    known[name] = { hash: await sha(pin), role }; store.set("known", known);
+    if (!r.ok) return $("loginErr").textContent = r.error && !/Wrong/.test(r.error) ? r.error : "Wrong PIN. Try again.";
+    role = r.role; mustChange = !!r.mustChange;
+    known[name] = { hash: await sha(pin), role, mustChange }; store.set("known", known);
   } catch {
     const h = await sha(pin);
     if (!h || !known[name] || known[name].hash !== h)
       return $("loginErr").textContent = "No connection, and this phone can't verify you offline yet.";
+    if (known[name].mustChange) return $("loginErr").textContent = "You need signal to set your own PIN the first time.";
     role = known[name].role;
     toast("Signed in offline — your work will upload when signal returns.");
   }
-  store.set("session", { name, pin, role, loginAt: Date.now() });
+  store.set("session", { name, pin, role, mustChange, loginAt: Date.now() });
   const creds = store.get("creds", {}); creds[name] = pin; store.set("creds", creds);
   $("opPin").value = ""; $("loginErr").textContent = "";
   route(); sync();
 }
+// ---- First sign-in: the user replaces the PIN someone else gave them ----
+async function changePin() {
+  const a = $("newPin1").value.trim(), b = $("newPin2").value.trim(), s = store.get("session");
+  if (!/^\d{4,6}$/.test(a)) return $("cpErr").textContent = "PIN must be 4–6 digits.";
+  if (a !== b) return $("cpErr").textContent = "The two PINs don't match.";
+  if (a === "1234" || a === s.pin) return $("cpErr").textContent = "Pick a different PIN from the one you were given.";
+  if (/^(\d)\1+$/.test(a)) return $("cpErr").textContent = "Too easy to guess — avoid one digit repeated.";
+  $("cpErr").textContent = "Saving…";
+  try {
+    const r = await api("changePin", { newPin: a });
+    if (!r.ok) return $("cpErr").textContent = r.error;
+    s.pin = a; s.mustChange = false; store.set("session", s);
+    const creds = store.get("creds", {}); creds[s.name] = a; store.set("creds", creds);
+    const known = store.get("known", {}); known[s.name] = { hash: await sha(a), role: s.role, mustChange: false }; store.set("known", known);
+    $("newPin1").value = $("newPin2").value = ""; $("cpErr").textContent = "";
+    toast("PIN changed — use your new PIN from now on."); route();
+  } catch { $("cpErr").textContent = "No connection — try again."; }
+}
+function cancelChangePin() { localStorage.removeItem("session"); $("newPin1").value = $("newPin2").value = ""; route(); }
+
 function logout() {
   const running = Object.keys(getActives()).length;
   if (running) return toast(`Finish the ${running} running work order${running > 1 ? "s" : ""} first.`);
@@ -1294,7 +1329,7 @@ async function readImport(file) {
       const ex = find(c.name);
       if (ex && ex.role !== "clerk" && ex.role !== "operator") return out.clerks.push({ ...c, err: `already a ${ex.role} — only an admin can change that` });
       if (c.pin && !/^\d{4,6}$/.test(c.pin)) return out.clerks.push({ ...c, err: "PIN must be 4–6 digits" });
-      if (!c.pin && !(ex && ex.role === "clerk")) return out.clerks.push({ ...c, err: "new clerk needs a PIN" });
+      if (!c.pin && !(ex && ex.role === "clerk")) c.defPin = true;      // new clerk without a PIN → 1234, changed at first sign-in
       out.clerks.push({ ...c, act: ex ? "update" : "new" });
     });
     operators.forEach(o => {
@@ -1317,7 +1352,7 @@ async function readImport(file) {
     impData = out;
     const ok = l => l.filter(x => !x.err);
     const n = ok(out.clerks).length + ok(out.operators).length + ok(out.machines).length;
-    const line = x => `<div class="job" style="font-size:14px"><span>${esc(x.name)}${x.kind ? ` <small class="muted">${OP_KINDS[x.kind]}</small>` : ""}${x.clerk ? ` <small class="muted">→ ${esc(x.clerk)}</small>` : ""}${x.type ? ` <small class="muted">${esc(x.type)}${x.status ? " · " + x.status : ""}</small>` : ""}${x.pin ? ` <small class="muted">PIN set</small>` : ""}
+    const line = x => `<div class="job" style="font-size:14px"><span>${esc(x.name)}${x.kind ? ` <small class="muted">${OP_KINDS[x.kind]}</small>` : ""}${x.clerk ? ` <small class="muted">→ ${esc(x.clerk)}</small>` : ""}${x.type ? ` <small class="muted">${esc(x.type)}${x.status ? " · " + x.status : ""}</small>` : ""}${x.pin ? ` <small class="muted">PIN set</small>` : x.defPin ? ` <small class="muted">PIN 1234 (changed at first sign-in)</small>` : ""}
         ${x.err || x.warn ? `<br><small style="color:${x.err ? "var(--stop)" : "var(--brand)"}">⚠ ${esc(x.err || x.warn)} <span class="muted">(${esc(x.at)})</span></small>` : ""}</span>
         <small class="muted">${x.err ? "skipped" : x.act === "new" ? "✚ new" : "↻ update"}</small></div>`;
     const group = (title, l) => l.length ? `<div class="role-h">${title} · ${ok(l).length} to import${l.length > ok(l).length ? ` · ${l.length - ok(l).length} skipped` : ""}</div>${l.map(line).join("")}` : "";
@@ -1861,6 +1896,7 @@ function route() {
   const s = store.get("session"), a = getActive();
   $("who").textContent = s ? s.name : "";
   if (!s) { fillLoginNames(); return show("login"); }
+  if (s.mustChange) { show("changePin"); return $("newPin1").focus(); }
   if (isDesk(s.role) && a) { show("running"); return renderRunning(a); }
   if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk") {
     show("super");
