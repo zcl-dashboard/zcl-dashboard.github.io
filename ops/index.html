@@ -370,6 +370,17 @@
 
     <!-- TEAM -->
     <div class="card" data-tabs="team">
+      <b>📥 Import from Excel</b><br>
+      <small class="muted">Clerks, operators and machines in one go. Use the template, or your own sheet with similar
+        column names. Nothing is saved until you check the preview and tap Import.</small>
+      <button class="chip" style="margin-top:10px" onclick="downloadTemplate()">⬇ Download template</button>
+      <label>Excel file (.xlsx / .xls / .csv)</label>
+      <input type="file" id="impFile" accept=".xlsx,.xls,.csv" onchange="readImport(this.files[0])">
+      <div id="impPreview"></div>
+      <div class="err" id="impErr"></div>
+      <button class="big go hidden" id="impGo" onclick="runImport()">Import</button>
+    </div>
+    <div class="card" data-tabs="team">
       <b>Add or change an account</b>
       <label>Full name</label>
       <input id="uName" placeholder="e.g. John Mwakalinga">
@@ -1127,6 +1138,138 @@ function loadXLSX() {
     document.head.appendChild(sc);
   });
 }
+// ---- Import clerks, operators and machines from Excel ----
+// Columns are matched loosely (case, spaces and symbols ignored) so the ops team's own sheets work too.
+const nk = h => String(h || "").toLowerCase().replace(/[^a-z]/g, "");
+const cell = (row, keys) => { for (const k in row) if (keys.includes(nk(k))) { const v = String(row[k]).trim(); if (v) return v; } return ""; };
+const K = {
+  name: ["name", "fullname", "names", "clerkname", "operatorname", "operator", "driver", "drivername", "employee", "employeename"],
+  pin: ["pin", "pincode", "pinnumber"], clerk: ["clerk", "worksunder", "worksunderclerk", "dataclerk", "assignedclerk", "clerkincharge"],
+  role: ["role", "position", "designation", "title", "jobtitle"],
+  machine: ["machine", "machinename", "fleetno", "fleetnumber", "fleet", "machineno", "equipmentno", "regno", "registration", "name"],
+  type: ["type", "machinetype", "category", "equipmenttype", "equipment", "kind"], status: ["status", "availability", "condition"]
+};
+function machineType(t) {
+  const x = nk(t);
+  if (/reach|^rs$|stacker/.test(x)) return "Reach stacker";
+  if (/fork|^fl$/.test(x)) return "Forklift";
+  if (/crane/.test(x)) return "Crane";
+  return t ? t.replace(/\b\w/g, c => c.toUpperCase()) : "";
+}
+function machineStatus(st) {
+  const x = nk(st);
+  if (!x) return "";
+  if (/break|down|faulty|broken/.test(x)) return "Breakdown";
+  if (/serv|maint|repair/.test(x)) return "Service";
+  if (/use|busy/.test(x)) return "In use";
+  return "Available";
+}
+let impData = null;
+async function downloadTemplate() {
+  try { await loadXLSX(); } catch (e) { return toast(e.message); }
+  const wb = XLSX.utils.book_new();
+  const add = (name, rows, w) => { const ws = XLSX.utils.aoa_to_sheet(rows); ws["!cols"] = w.map(x => ({ wch: x })); XLSX.utils.book_append_sheet(wb, ws, name); };
+  add("Clerks", [["Name", "PIN"], ["George Mtegha", "4821"]], [28, 10]);
+  add("Operators", [["Name", "Clerk"], ["John Mwakalinga", "George Mtegha"]], [28, 28]);
+  add("Machines", [["Machine", "Type", "Status"], ["Forklift 01", "Forklift", "Available"], ["RS-02", "Reach stacker", "Breakdown"]], [20, 18, 14]);
+  XLSX.writeFile(wb, "ZCL ops - people and machines.xlsx");
+}
+async function readImport(file) {
+  impData = null; $("impGo").classList.add("hidden"); $("impPreview").innerHTML = ""; $("impErr").textContent = "";
+  if (!file) return;
+  $("impErr").textContent = "Reading…";
+  try {
+    await loadXLSX();
+    if (!serverUsers.length) { const u = await api("listUsers"); if (u.ok) serverUsers = u.users; }
+    const machinesNow = await loadMachines();
+    const wb = XLSX.read(await file.arrayBuffer());
+    const clerks = new Map(), operators = new Map(), machines = new Map(), notes = [];
+    wb.SheetNames.forEach(sn => {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { defval: "", raw: false });
+      if (!rows.length) return;
+      const heads = Object.keys(rows[0]).map(nk), sheet = nk(sn);
+      const byRole = heads.some(h => K.role.includes(h));
+      let kind = /clerk/.test(sheet) ? "clerk" : /operator|driver/.test(sheet) ? "operator"
+        : /machine|equipment|fleet|forklift|stacker/.test(sheet) ? "machine"
+        : byRole ? "role" : heads.some(h => ["type", "machinetype", "fleetno", "machine"].includes(h)) ? "machine" : "";
+      if (!kind) return notes.push(`Sheet "${sn}" skipped — couldn't tell if it's clerks, operators or machines.`);
+      rows.forEach((r, i) => {
+        const at = `${sn} row ${i + 2}`;
+        if (kind === "machine") {
+          const name = cell(r, K.machine); if (!name) return;
+          machines.set(name.toLowerCase(), { name, type: machineType(cell(r, K.type)), status: machineStatus(cell(r, K.status)), at });
+          return;
+        }
+        const name = cell(r, K.name).replace(/\s+/g, " "); if (!name) return;
+        let role = kind;
+        if (kind === "role") { const x = nk(cell(r, K.role)); role = /clerk/.test(x) ? "clerk" : /operat|driver/.test(x) ? "operator" : ""; }
+        if (role === "clerk") clerks.set(name.toLowerCase(), { name, pin: cell(r, K.pin).replace(/\D/g, ""), at });
+        else if (role === "operator") operators.set(name.toLowerCase(), { name, clerk: cell(r, K.clerk).replace(/\s+/g, " "), at });
+        else notes.push(`${at}: role "${cell(r, K.role)}" skipped — only clerks and operators are imported.`);
+      });
+    });
+    // Check every row against what's already in the system
+    const find = n => serverUsers.find(u => u.name.toLowerCase() === n.toLowerCase());
+    const clerkNames = new Set([...serverUsers.filter(u => u.role === "clerk").map(u => u.name.toLowerCase()), ...clerks.keys()]);
+    const out = { clerks: [], operators: [], machines: [] };
+    clerks.forEach(c => {
+      const ex = find(c.name);
+      if (ex && ex.role !== "clerk" && ex.role !== "operator") return out.clerks.push({ ...c, err: `already a ${ex.role} — only an admin can change that` });
+      if (c.pin && !/^\d{4,6}$/.test(c.pin)) return out.clerks.push({ ...c, err: "PIN must be 4–6 digits" });
+      if (!c.pin && !(ex && ex.role === "clerk")) return out.clerks.push({ ...c, err: "new clerk needs a PIN" });
+      out.clerks.push({ ...c, act: ex ? "update" : "new" });
+    });
+    operators.forEach(o => {
+      const ex = find(o.name);
+      if (ex && ex.role !== "clerk" && ex.role !== "operator") return out.operators.push({ ...o, err: `already a ${ex.role} — only an admin can change that` });
+      if (clerks.has(o.name.toLowerCase())) return out.operators.push({ ...o, err: "also listed as a clerk" });
+      let warn = "";
+      if (o.clerk) {
+        const real = [...serverUsers.filter(u => u.role === "clerk").map(u => u.name), ...[...clerks.values()].map(c => c.name)]
+          .find(n => n.toLowerCase() === o.clerk.toLowerCase());
+        if (real) o.clerk = real; else { warn = `clerk "${o.clerk}" not found — added without a clerk`; o.clerk = ""; }
+      }
+      out.operators.push({ ...o, act: ex ? "update" : "new", warn });
+    });
+    machines.forEach(m => {
+      const ex = machinesNow.find(x => x.name.toLowerCase() === m.name.toLowerCase());
+      if (!ex && !m.type) return out.machines.push({ ...m, err: "type missing (Forklift, Reach stacker…)" });
+      out.machines.push({ ...m, name: ex ? ex.name : m.name, act: ex ? "update" : "new" });
+    });
+    impData = out;
+    const ok = l => l.filter(x => !x.err);
+    const n = ok(out.clerks).length + ok(out.operators).length + ok(out.machines).length;
+    const line = x => `<div class="job" style="font-size:14px"><span>${esc(x.name)}${x.clerk ? ` <small class="muted">→ ${esc(x.clerk)}</small>` : ""}${x.type ? ` <small class="muted">${esc(x.type)}${x.status ? " · " + x.status : ""}</small>` : ""}${x.pin ? ` <small class="muted">PIN set</small>` : ""}
+        ${x.err || x.warn ? `<br><small style="color:${x.err ? "var(--stop)" : "var(--brand)"}">⚠ ${esc(x.err || x.warn)} <span class="muted">(${esc(x.at)})</span></small>` : ""}</span>
+        <small class="muted">${x.err ? "skipped" : x.act === "new" ? "✚ new" : "↻ update"}</small></div>`;
+    const group = (title, l) => l.length ? `<div class="role-h">${title} · ${ok(l).length} to import${l.length > ok(l).length ? ` · ${l.length - ok(l).length} skipped` : ""}</div>${l.map(line).join("")}` : "";
+    $("impPreview").innerHTML = group("Clerks", out.clerks) + group("Operators", out.operators) + group("Machines", out.machines) +
+      (notes.length ? `<div style="margin-top:8px">${notes.map(x => `<small class="muted">${esc(x)}</small>`).join("<br>")}</div>` : "") +
+      (!out.clerks.length && !out.operators.length && !out.machines.length ? `<p class="muted">Nothing found to import. Try the template.</p>` : "");
+    $("impErr").textContent = "";
+    $("impGo").textContent = `Import ${n} item${n === 1 ? "" : "s"}`;
+    $("impGo").classList.toggle("hidden", !n);
+  } catch (e) { $("impErr").textContent = "Couldn't read that file: " + e.message; }
+}
+async function runImport() {
+  if (!impData) return;
+  const ok = l => l.filter(x => !x.err);
+  const payload = {
+    clerks: ok(impData.clerks).map(({ name, pin }) => ({ name, pin })),
+    operators: ok(impData.operators).map(({ name, clerk }) => ({ name, clerk })),
+    machines: ok(impData.machines).map(({ name, type, status }) => ({ name, type, status }))
+  };
+  $("impErr").textContent = "Importing…"; $("impGo").classList.add("hidden");
+  try {
+    const r = await api("importSetup", payload);
+    if (!r.ok) { $("impGo").classList.remove("hidden"); return $("impErr").textContent = r.error; }
+    $("impErr").textContent = ""; $("impPreview").innerHTML = ""; $("impFile").value = ""; impData = null;
+    toast(`Imported: ${r.clerks} clerks, ${r.operators} operators, ${r.machines} machines.${r.skipped.length ? " " + r.skipped.length + " skipped." : ""}`);
+    if (r.skipped.length) $("impErr").textContent = "Skipped: " + r.skipped.join("; ");
+    renderUsers(); loadMachines();
+  } catch { $("impGo").classList.remove("hidden"); $("impErr").textContent = "No connection — try again."; }
+}
+
 async function downloadReport() {
   const btn = $("dlBtn"), label = btn.textContent;
   if (!report || report.error) return toast("Report not loaded yet — tap ↻ Refresh, then try again.");
