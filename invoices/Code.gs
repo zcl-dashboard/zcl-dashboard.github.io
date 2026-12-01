@@ -161,7 +161,8 @@ function transporters_() {
       const sh = SpreadsheetApp.openById(TRANSPORTERS_SHEET_ID).getSheetByName("Transporters");
       const v = sh.getDataRange().getValues(), h = v.shift();
       const iId = h.indexOf("ID"), iCo = h.indexOf("Company"), iSt = h.indexOf("Status"), iRm = h.indexOf("Removed");
-      return v.filter(r => r[iCo] && (iRm < 0 || r[iRm] !== true)).map(r => ({ id: iId < 0 ? "" : r[iId], name: r[iCo], status: iSt < 0 ? "" : r[iSt] }));
+      // The register marks a removed transporter with text ("Removed … by …"), so any value there means removed
+      return v.filter(r => r[iCo] && (iRm < 0 || r[iRm] === "" || r[iRm] === false)).map(r => ({ id: iId < 0 ? "" : r[iId], name: r[iCo], status: iSt < 0 ? "" : r[iSt] }));
     } catch (e) { /* fall through to local names */ }
   }
   const seen = {};

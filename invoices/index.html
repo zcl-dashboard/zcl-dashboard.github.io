@@ -347,6 +347,7 @@ async function savePin() {
 }
 
 /* ---------- Data ---------- */
+let openTr = new URLSearchParams(location.search).get("tr") || "";   // ?tr=Company opens filtered to that transporter
 let D = { invoices: [], history: [], transporters: [] }, view = "list", curId = null, tileF = "", transporterIds = {};
 const role = () => store.get(KEY)?.role;
 const canEdit = () => ["dispatch", "procurement", "finance", "admin"].includes(role());
@@ -409,7 +410,8 @@ function filtered(ignoreTile) {
   });
 }
 function renderList() {
-  const trs = [...new Set(D.invoices.map(i => i.Transporter))].sort(), keep = $("fTr").value;
+  const trs = [...new Set(D.invoices.map(i => i.Transporter))].sort(), keep = $("fTr").value || openTr;
+  if (openTr && trs.includes(openTr)) openTr = "";   // used once, from a Transporters profile link
   $("fTr").innerHTML = opts(trs, keep, "All transporters");
   const base = filtered(true);
   $("ptiles").innerHTML = TILES.map(([k, label, col, f]) => { const n = base.filter(f).length;

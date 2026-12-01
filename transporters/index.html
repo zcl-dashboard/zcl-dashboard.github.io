@@ -201,6 +201,8 @@
         <div id="pNotes"></div>
       </div>
       <div class="card"><h3 style="margin-bottom:10px">At a glance</h3><div class="stats" id="pStats"></div></div>
+      <div class="card hidden" id="pInvCard"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h3>Invoices</h3>
+        <a class="act no-print" id="pInvLink" href="../invoices/">🧾 Open in Transporter Invoices →</a></div><div class="stats" id="pInv"></div></div>
       <div class="card"><h3 style="margin-bottom:6px">Fleet</h3><div class="scroll" id="pTrucks"></div></div>
       <div class="card"><h3 style="margin-bottom:6px">Documents</h3><div class="scroll" id="pDocs"></div></div>
       <p class="muted small" id="pMeta"></p>
@@ -386,7 +388,7 @@ async function savePin() {
 }
 
 /* ---------- Data ---------- */
-let D = { transporters: [], trucks: [], docs: [] }, view = "list", curId = null, statusF = "All";
+let D = { transporters: [], trucks: [], docs: [], invoices: {} }, view = "list", curId = null, statusF = "All";
 const role = () => store.get(KEY)?.role;
 const canEdit = () => ["dispatch", "procurement", "admin"].includes(role());
 async function load(silent) {
@@ -421,6 +423,16 @@ function worstDoc(id) {
   const st = docsOf(id).map(docState).sort((a, b) => a.rank - b.rank)[0];
   return st ? (st.k === "ok" ? `<span class="pill d-ok">Docs valid</span>` : `<span class="pill d-${st.k}">${st.k === "exp" ? "Doc expired" : "Doc expiring"}</span>`)
             : `<span class="pill d-none">No documents</span>`;
+}
+
+// Invoice totals come from the Transporter Invoices dashboard (read-only)
+const invOf = id => (D.invoices || {})[id];
+const sumTxt = g => Object.entries(g || {}).map(([c, v]) => c + " " + Number(v).toLocaleString("en-US", { maximumFractionDigits: 0 })).join(" · ") || "—";
+function invPill(id) {
+  const s = invOf(id); if (!s) return "";
+  if (s.overdue) return `<span class="pill d-exp">${s.overdue} invoice${s.overdue === 1 ? "" : "s"} overdue</span>`;
+  if (s.query) return `<span class="pill d-soon">${s.query} invoice quer${s.query === 1 ? "y" : "ies"}</span>`;
+  return "";
 }
 
 /* ---------- Views ---------- */
@@ -466,7 +478,7 @@ function renderList() {
   }).sort((a, b) => String(a.Company).localeCompare(b.Company));
   $("list").innerHTML = list.length ? list.map(t => `<div class="item" onclick="openT('${t.ID}')">
       <div><b>${esc(t.Company)}</b><br><small class="muted">${esc(t.Country || "—")} · ${esc(t.Corridors || "no corridor set")} · ${(n => n + (n === 1 ? " truck" : " trucks"))(trucksOf(t.ID).filter(k => k.Active).length)}${t["Contact person"] ? " · " + esc(t["Contact person"]) : ""}${t.Phone ? " " + esc(t.Phone) : ""}</small></div>
-      <div style="text-align:right;display:flex;flex-direction:column;gap:6px;align-items:flex-end"><span class="pill s-${esc(t.Status)}">${esc(t.Status)}</span>${contractPill(t)}${worstDoc(t.ID)}</div>
+      <div style="text-align:right;display:flex;flex-direction:column;gap:6px;align-items:flex-end"><span class="pill s-${esc(t.Status)}">${esc(t.Status)}</span>${contractPill(t)}${worstDoc(t.ID)}${invPill(t.ID)}</div>
     </div>`).join("")
     : `<p class="muted">${D.transporters.length ? "No transporters match." : "No transporters yet." + (canEdit() ? " Tap “+ New transporter” to add the first one." : "")}</p>`;
 }
@@ -536,6 +548,16 @@ function renderProfile() {
   const st = (l, v, cls) => `<div><small>${l}</small><b class="${cls || ""}">${v}</b></div>`;
   $("pStats").innerHTML = st("Active trucks", active.length) + st("Total capacity", cap ? cap + " t" : "—") +
     st("Documents valid", n("ok"), "d-ok") + st("Expiring ≤ 30 days", n("soon"), n("soon") ? "d-soon" : "") + st("Expired", n("exp"), n("exp") ? "d-exp" : "");
+  // Invoices
+  const iv = invOf(t.ID);
+  $("pInvCard").classList.toggle("hidden", !iv);
+  if (iv) {
+    $("pInvLink").href = "../invoices/?tr=" + encodeURIComponent(t.Company);
+    $("pInv").innerHTML = st("Open invoices", iv.open) + st("Overdue", iv.overdue, iv.overdue ? "d-exp" : "") + st("Open queries", iv.query, iv.query ? "d-soon" : "") +
+      `<div><small>Approved, awaiting payment</small><b style="font-size:17px">${sumTxt(iv.awaitingPay)}</b></div>` +
+      `<div><small>Paid this year</small><b style="font-size:17px">${sumTxt(iv.paidYear)}</b></div>` +
+      `<div><small>Last invoice</small><b style="font-size:17px">${iv.last ? dateStr(iv.last) : "—"}</b></div>`;
+  }
   // Fleet
   $("pTrucks").innerHTML = ks.length ? `<table class="tbl"><tr><th>Horse</th><th>Trailer</th><th>Type</th><th>Capacity</th><th>Driver</th><th>Truck documents</th></tr>
     ${ks.sort((a, b) => (b.Active - a.Active) || String(a["Horse plate"]).localeCompare(b["Horse plate"])).map(k => {
