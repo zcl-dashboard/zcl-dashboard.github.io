@@ -218,6 +218,21 @@
       <div class="card"><h3 style="margin-bottom:6px">History</h3><div class="hist" id="hist"></div></div>
     </div>
 
+    <!-- TRANSPORTER LINKS -->
+    <div id="vLinks" class="hidden">
+      <div class="card">
+        <h2>Transporter upload links</h2>
+        <p class="muted small" style="margin:0">Each transporter gets one private link. With it they can send invoices (PDF or photo), reply to queries
+          and see where their invoices stand — only their own. No account or PIN needed. Switch a link off at any time.</p>
+        <div class="row" style="margin-top:6px;align-items:flex-end">
+          <div style="flex:1;min-width:220px"><label>Transporter</label><input id="lkTr" list="trList2" autocomplete="off" placeholder="Company name"><datalist id="trList2"></datalist></div>
+          <button class="btn" onclick="createLink()">Create link</button>
+        </div>
+        <div class="err" id="lkErr"></div>
+      </div>
+      <div class="card"><div id="lkList"></div></div>
+    </div>
+
     <!-- TEAM (admin) -->
     <div id="vTeam" class="hidden">
       <div class="card">
@@ -362,13 +377,15 @@ function render() {
   const s = store.get(KEY);
   $("demoBanner").classList.toggle("hidden", !!API);
   const tabs = [["list", "🧾 Invoices"]];
+  if (canEdit()) tabs.push(["links", "🔗 Transporter links"]);
   if (s.role === "admin") tabs.push(["team", "👥 Team"]);
   const active = view === "detail" ? "list" : view;
   $("tabs").innerHTML = tabs.map(([k, l]) => `<button class="chip ${k === active ? "on" : ""}" onclick="setView('${k}')">${l}</button>`).join("");
-  ["vList", "vDetail", "vTeam"].forEach(id => $(id).classList.add("hidden"));
+  ["vList", "vDetail", "vTeam", "vLinks"].forEach(id => $(id).classList.add("hidden"));
   if (view === "list") { $("vList").classList.remove("hidden"); renderList(); }
   if (view === "detail") { $("vDetail").classList.remove("hidden"); renderDetail(); }
   if (view === "team") { $("vTeam").classList.remove("hidden"); renderTeam(); }
+  if (view === "links") { $("vLinks").classList.remove("hidden"); renderLinks(); }
   document.querySelectorAll(".edit-only").forEach(e => e.classList.toggle("hidden", !canEdit()));
 }
 
@@ -408,7 +425,7 @@ function renderList() {
   $("fNote").textContent = `${list.length} invoice${list.length === 1 ? "" : "s"}` + (tileF ? ` · ${TILES.find(t => t[0] === tileF)[1]}` : "");
   $("list").innerHTML = list.length ? `<table class="tbl"><tr><th>Transporter</th><th>Invoice</th><th>Trip / container</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr>
     ${list.map(i => { const d = dueState(i), v = variance(i);
-      return `<tr class="click" onclick="openInv('${i.ID}')"><td><b>${esc(i.Transporter)}</b><br><small class="muted">${esc(i.Route || i.Corridor || "")}</small></td>
+      return `<tr class="click" onclick="openInv('${i.ID}')"><td><b>${esc(i.Transporter)}</b>${i["File ID"] ? ` <span title="Invoice file attached">📎</span>` : ""}${i.Source ? ` <span class="pill" style="color:var(--brand);font-size:11px;padding:1px 7px">via link</span>` : ""}<br><small class="muted">${esc(i.Route || i.Corridor || "")}</small></td>
         <td data-l="Invoice">${i["Invoice number"] ? esc(i["Invoice number"]) : "<span class='muted'>not yet received</span>"}<br><small class="muted">${dateStr(i["Invoice date"])}</small></td>
         <td data-l="Trip">${esc(i["Trip / container ref"] || "—")}</td>
         <td data-l="Amount" class="num">${money(i.Amount, i.Currency)}${v ? `<br><small class="${v > 0 ? "due-over" : "due-ok"}">${v > 0 ? "+" : ""}${money(v)} vs agreed</small>` : ""}</td>
@@ -455,6 +472,7 @@ function renderDetail() {
     <div><small>Difference</small><b class="${v > 0 ? "due-over" : ""}">${v === null ? "—" : (v === 0 ? "Matches" : (v > 0 ? "+" : "") + money(v, i.Currency))}</b></div>
     <div><small>Due date</small><b>${dateStr(i["Due date"])}</b></div>
     ${i.Status === "Paid" ? `<div><small>Paid</small><b>${dateStr(i["Paid date"])}</b>${i["Payment ref"] ? `<small>Ref ${esc(i["Payment ref"])}</small>` : ""}</div>` : ""}
+    ${i["File ID"] ? `<div><small>Invoice file${i.Source ? " · sent by transporter" : ""}</small><b><a href="#" onclick="openFile('${i.ID}');return false" style="color:var(--brand)">📎 Open</a></b></div>` : ""}
     ${i["Document link"] ? `<div><small>Documents</small><b><a href="${esc(i["Document link"])}" target="_blank" rel="noopener" style="color:var(--brand)">Open ↗</a></b></div>` : ""}`;
   $("sQuery").innerHTML = i.Status === "Query raised" && i.Query ? `<div class="sub" style="border:1px solid var(--st-query)"><small class="muted">Open query</small><div>${esc(i.Query)}</div></div>` : "";
   // Status buttons: only the usual next steps this role is allowed to make
@@ -520,6 +538,60 @@ async function removeInv() {
     if (!r.ok) return toast(r.error);
     toast("Invoice removed."); curId = null; await load(); setView("list");
   } catch { toast("No connection — nothing was removed."); }
+}
+
+/* ----- Transporter links ----- */
+const linkUrl = t => new URL("submit/?t=" + t, location.href).href;
+let links = [];
+async function renderLinks() {
+  $("trList2").innerHTML = [...new Set([...(D.transporters || []).map(t => t.name), ...D.invoices.map(i => i.Transporter)])].sort()
+    .map(n => `<option value="${esc(n)}">`).join("");
+  try {
+    const r = await api("listLinks"); if (!r.ok) return $("lkList").innerHTML = `<p class="muted">${esc(r.error)}</p>`;
+    links = r.links;
+  } catch { return $("lkList").innerHTML = `<p class="muted">No connection.</p>`; }
+  const l = [...links].sort((a, b) => (b.active - a.active) || String(a.transporter).localeCompare(b.transporter));
+  $("lkList").innerHTML = l.length ? l.map(k => { const i = links.indexOf(k);
+    return `<div class="line" style="${k.active ? "" : "opacity:.5"}"><div><b>${esc(k.transporter)}</b>${k.active ? "" : " · switched off"}<br>
+      <small class="muted">Made ${dateStr(k.created)}${k.createdBy ? " by " + esc(k.createdBy) : ""} · ${k.lastUsed ? "last used " + dtStr(k.lastUsed) : "not used yet"}</small></div>
+      <div class="row">${k.active ? `<button class="chip" onclick="copyLink(${i})">Copy link</button>
+        <a class="chip" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(waText(k))}">WhatsApp</a>` : ""}
+        <button class="chip" onclick="toggleLink(${i}, this)">${k.active ? "Switch off" : "Switch on"}</button></div></div>`; }).join("")
+    : `<p class="muted">No links yet. Create one above, then send it to the transporter by WhatsApp or email.</p>`;
+}
+const waText = k => `Hello ${k.transporter}, please send your invoices for ZCL trips through this private link (PDF or photo). You can also follow their status there: ${linkUrl(k.token)}`;
+async function createLink() {
+  const transporter = $("lkTr").value.trim();
+  if (transporter.length < 2) return $("lkErr").textContent = "Type or pick the transporter.";
+  $("lkErr").textContent = "Creating…";
+  try {
+    const r = await api("createLink", { transporter, transporterId: transporterIds[transporter] || "" });
+    if (!r.ok) return $("lkErr").textContent = r.error;
+    $("lkErr").textContent = ""; $("lkTr").value = "";
+    try { await navigator.clipboard.writeText(linkUrl(r.token)); toast(r.existing ? "They already have a link — copied it." : "Link created and copied."); }
+    catch { toast(r.existing ? "They already have a link." : "Link created."); }
+    renderLinks();
+  } catch { $("lkErr").textContent = "No connection."; }
+}
+async function copyLink(i) {
+  try { await navigator.clipboard.writeText(linkUrl(links[i].token)); toast("Link copied."); }
+  catch { prompt("Copy this link:", linkUrl(links[i].token)); }
+}
+async function toggleLink(i, btn) {
+  if (links[i].active && !armOrConfirm(btn, "Tap again — the link stops working")) return;
+  try { const r = await api("toggleLink", { token: links[i].token }); if (!r.ok) toast(r.error); renderLinks(); } catch { toast("No connection."); }
+}
+// Uploaded files stay in a private Drive folder; the script hands them over to signed-in staff only
+async function openFile(id) {
+  const w = window.open("", "_blank");
+  try {
+    const r = await api("file", { id });
+    if (!r.ok) { w?.close(); return toast(r.error); }
+    const bin = atob(r.data), bytes = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+    const url = URL.createObjectURL(new Blob([bytes], { type: r.type }));
+    if (w) w.location = url; else location.href = url;
+  } catch { w?.close(); toast("No connection."); }
 }
 
 /* ----- Team (admin) ----- */
@@ -594,7 +666,7 @@ const DEMO = (() => {
   const history = invoices.map(i => ({ When: t0 - 3 * day, ID: i.ID, Who: "Demo", Action: "Logged", From: "", To: i.Status, Note: "" }));
   const users = [{ name: "Kenny Rodgers", role: "admin", active: true }, { name: "Dispatch Officer", role: "dispatch", active: true },
     { name: "Finance Officer", role: "finance", active: true }, { name: "Manager", role: "management", active: true }];
-  return { invoices, history, users };
+  return { invoices, history, users, links: [] };
 })();
 function demoApi(action, b, who) {
   const me = DEMO.users.find(u => u.name === who?.name);
@@ -631,6 +703,12 @@ function demoApi(action, b, who) {
     case "saveUser": { const u = DEMO.users.find(x => x.name === b.user.name); if (u) { u.role = b.user.role; return { ok: true, updated: true }; }
       DEMO.users.push({ name: b.user.name, role: b.user.role, active: true }); return { ok: true }; }
     case "toggleUser": { const u = DEMO.users.find(x => x.name === b.target); u.active = !u.active; return { ok: true }; }
+    case "listLinks": return { ok: true, links: DEMO.links };
+    case "createLink": { const ex = DEMO.links.find(k => k.active && k.transporter === b.transporter); if (ex) return { ok: true, token: ex.token, existing: true };
+      const token = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join("");
+      DEMO.links.push({ token, transporter: b.transporter, active: true, created: now, createdBy: me.name, lastUsed: "" }); return { ok: true, token }; }
+    case "toggleLink": { const k = DEMO.links.find(x => x.token === b.token); k.active = !k.active; return { ok: true }; }
+    case "file": return { ok: false, error: "Files open once the real Sheet is connected." };
   }
   return { ok: false, error: "Unknown action." };
 }

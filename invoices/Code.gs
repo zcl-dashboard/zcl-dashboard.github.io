@@ -41,7 +41,12 @@ const EDIT_ROLES = ["dispatch", "procurement", "finance", "admin"];
 
 const INV_COLS = ["ID", "Transporter", "Transporter ID", "Invoice number", "Invoice date", "Received date", "Trip / container ref",
   "Corridor", "Route", "Currency", "Amount", "Agreed amount", "Payment terms (days)", "Due date", "Status", "Query",
-  "Document link", "Notes", "Paid date", "Payment ref", "Removed", "Removed reason", "Created", "Created by", "Updated", "Updated by"];
+  "Document link", "Notes", "Paid date", "Payment ref", "Removed", "Removed reason", "Created", "Created by", "Updated", "Updated by",
+  "File ID", "File name", "Source"];
+// Step 2: private upload links for transporters (no account, one link each)
+const LINK_COLS = ["Token", "Transporter", "Transporter ID", "Active", "Created", "Created by", "Last used"];
+const MAX_FILE_MB = 8;
+const FILE_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
 const USER_COLS = ["Name", "PIN hash", "Role", "Active", "Must change PIN"];
 const HIST_COLS = ["When", "Invoice ID", "Who", "Action", "From", "To", "Note"];
 const DATE_COLS = ["Invoice date", "Received date", "Due date", "Paid date", "Created", "Updated"];
@@ -54,7 +59,8 @@ function setup() {
     if (sh.getLastRow() === 0) { sh.appendRow(cols); sh.setFrozenRows(1); sh.getRange(1, 1, 1, cols.length).setFontWeight("bold"); }
     return sh;
   };
-  mk("Invoices", INV_COLS); mk("History", HIST_COLS);
+  mk("Invoices", INV_COLS); mk("History", HIST_COLS); mk("Links", LINK_COLS);
+  ensureHeaders_(); folder_();
   const u = mk("Users", USER_COLS);
   if (u.getLastRow() < 2) u.appendRow([ADMIN_NAME, hash_(ADMIN_NAME, "1234"), "admin", true, true]);
   const s1 = ss.getSheetByName("Sheet1"); if (s1 && s1.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(s1);
@@ -72,6 +78,10 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
+    ensureHeaders_();
+    // Transporter side: a private link token instead of a name and PIN
+    if (b.action === "portal") return out_(portal_(b.token));
+    if (b.action === "submit") return out_(submit_(b.token, b.inv || {}, b.file));
     const me = auth_(b.name, b.pin);
     if (!me) return out_({ ok: false, error: "Wrong name or PIN." });
     const A = {
@@ -83,7 +93,12 @@ function doPost(e) {
       removeInvoice: () => removeInvoice_(me, b.id, b.reason),
       listUsers: () => me.Role === "admin" ? { ok: true, users: users_().map(u => ({ name: u.Name, role: u.Role, active: u.Active })) } : deny_(),
       saveUser: () => saveUser_(me, b.user),
-      toggleUser: () => toggleUser_(me, b.target)
+      toggleUser: () => toggleUser_(me, b.target),
+      listLinks: () => EDIT_ROLES.includes(me.Role) ? { ok: true, links: rows_("Links").map(l => ({ token: l.Token, transporter: l.Transporter,
+        active: l.Active === true, created: ms_(l.Created), createdBy: l["Created by"], lastUsed: ms_(l["Last used"]) })) } : deny_(),
+      createLink: () => createLink_(me, b.transporter, b.transporterId),
+      toggleLink: () => toggleLink_(me, b.token),
+      file: () => file_(b.id)
     };
     if (!A[b.action]) return out_({ ok: false, error: "Unknown action." });
     if (me["Must change PIN"] === true && !["login", "changePin"].includes(b.action)) return out_({ ok: false, error: "Choose your own PIN first." });
@@ -223,6 +238,111 @@ function removeInvoice_(me, id, reason) {
   writeRow_(sh_("Invoices"), r._row, Object.assign({}, r, { Removed: true, "Removed reason": reason, Updated: new Date(), "Updated by": me.Name }));
   history_(id, me.Name, "Removed", r.Status, "", reason);
   return { ok: true };
+}
+
+/* ---------- Transporter links & uploads ---------- */
+// Adds any new columns to a Sheet made by an older version of this script
+function ensureHeaders_() {
+  [["Invoices", INV_COLS], ["Links", LINK_COLS]].forEach(([n, cols]) => {
+    const sh = sh_(n) || ss_().insertSheet(n);
+    const have = sh.getLastColumn() ? sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0] : [];
+    if (have.length < cols.length) { sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight("bold"); sh.setFrozenRows(1); }
+  });
+}
+// Private Drive folder for uploaded invoices (only the script owner can open it directly)
+function folder_() {
+  const props = PropertiesService.getScriptProperties(), id = props.getProperty("FOLDER_ID");
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) {} }
+  const f = DriveApp.createFolder("ZCL Transporter Invoices — uploads");
+  props.setProperty("FOLDER_ID", f.getId());
+  return f;
+}
+function link_(token) {
+  if (!/^[a-f0-9]{32}$/.test(String(token || ""))) return null;
+  const l = rows_("Links").find(x => x.Token === token);
+  return l && l.Active === true ? l : null;
+}
+function createLink_(me, name, tid) {
+  if (!EDIT_ROLES.includes(me.Role)) return deny_();
+  name = String(name || "").trim();
+  if (name.length < 2) return { ok: false, error: "Pick the transporter." };
+  const ex = rows_("Links").find(l => l.Active === true && String(l.Transporter).toLowerCase() === name.toLowerCase());
+  if (ex) return { ok: true, token: ex.Token, existing: true };
+  const token = Utilities.getUuid().replace(/-/g, "");
+  sh_("Links").appendRow([token, name, tid || "", true, new Date(), me.Name, ""]);
+  return { ok: true, token };
+}
+function toggleLink_(me, token) {
+  if (!EDIT_ROLES.includes(me.Role)) return deny_();
+  const l = rows_("Links").find(x => x.Token === token);
+  if (!l) return { ok: false, error: "Link not found." };
+  sh_("Links").getRange(l._row, 4).setValue(!(l.Active === true));
+  return { ok: true };
+}
+// What a transporter sees: only their own invoices, and only what they need
+function portal_(token) {
+  const l = link_(token);
+  if (!l) return { ok: false, error: "This link isn't valid any more. Please ask ZCL for a new one." };
+  const mine = rows_("Invoices").filter(r => r.ID && r.Removed !== true && String(r.Transporter).toLowerCase() === String(l.Transporter).toLowerCase());
+  return { ok: true, transporter: l.Transporter, invoices: mine.map(r => ({
+    ID: r.ID, "Invoice number": r["Invoice number"], "Invoice date": ms_(r["Invoice date"]), "Trip / container ref": r["Trip / container ref"],
+    Route: r.Route, Currency: r.Currency, Amount: r.Amount, Status: r.Status, Query: r.Status === "Query raised" ? r.Query : "",
+    "Due date": ms_(r["Due date"]), "Paid date": ms_(r["Paid date"]), "Has file": !!r["File ID"] })) };
+}
+function submit_(token, x, file) {
+  const l = link_(token);
+  if (!l) return { ok: false, error: "This link isn't valid any more. Please ask ZCL for a new one." };
+  const invNo = String(x["Invoice number"] || "").trim().slice(0, 60);
+  const amount = num_(x.Amount), invDate = toDate_(x["Invoice date"]);
+  if (!invNo) return { ok: false, error: "Enter the invoice number." };
+  if (amount === "" || amount <= 0) return { ok: false, error: "Enter the invoice amount." };
+  if (!(invDate instanceof Date)) return { ok: false, error: "Enter the invoice date." };
+  if (!file || !file.data) return { ok: false, error: "Attach the invoice (PDF or photo)." };
+  if (!FILE_TYPES.includes(file.type)) return { ok: false, error: "The file must be a PDF or a photo (JPG/PNG)." };
+  const bytes = Utilities.base64Decode(file.data);
+  if (bytes.length > MAX_FILE_MB * 1024 * 1024) return { ok: false, error: `The file is too big (max ${MAX_FILE_MB} MB).` };
+
+  const sh = sh_("Invoices"), all = rows_("Invoices").filter(r => r.ID && r.Removed !== true);
+  const same = r => String(r.Transporter).toLowerCase() === String(l.Transporter).toLowerCase();
+  const ref = String(x["Trip / container ref"] || "").trim().slice(0, 80);
+  // Which row: the one they chose (an expected invoice or a query), else an expected invoice for the same trip, else a new one
+  let r = x.ID ? all.find(i => i.ID === x.ID && same(i)) : null;
+  if (x.ID && (!r || !["Awaiting invoice", "Query raised", "Received"].includes(r.Status))) return { ok: false, error: "That invoice can't be updated from here any more — please contact ZCL." };
+  const dup = all.find(i => same(i) && i !== r && String(i["Invoice number"]).trim().toLowerCase() === invNo.toLowerCase());
+  if (dup) return { ok: false, error: `Invoice ${invNo} has already been sent to ZCL.` };
+  if (!r && ref) r = all.find(i => same(i) && i.Status === "Awaiting invoice" && String(i["Trip / container ref"]).trim().toLowerCase() === ref.toLowerCase());
+
+  const now = new Date(), who = l.Transporter + " (link)";
+  const safe = (l.Transporter + " " + invNo).replace(/[^\w\- ]+/g, "_").slice(0, 80);
+  const ext = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[file.type];
+  const f = folder_().createFile(Utilities.newBlob(bytes, file.type, safe + "." + ext));
+  const fields = { "Invoice number": invNo, "Invoice date": invDate, Amount: amount, Currency: ["USD", "TZS", "ZMW", "NAD"].includes(x.Currency) ? x.Currency : "USD",
+    "File ID": f.getId(), "File name": String(file.name || f.getName()).slice(0, 120), "Received date": now, Updated: now, "Updated by": who };
+  if (ref) fields["Trip / container ref"] = ref;
+  const note = String(x.Note || "").trim().slice(0, 500);
+
+  if (r) {
+    const merged = Object.assign({}, r, fields, { Status: "Received" });
+    merged["Due date"] = dueFrom_(invDate, r["Payment terms (days)"] === "" ? 30 : r["Payment terms (days)"]);
+    if (note) merged.Notes = [r.Notes, "Transporter: " + note].filter(Boolean).join("\n");
+    writeRow_(sh, r._row, merged);
+    history_(r.ID, who, r.Status === "Query raised" ? "Transporter replied" : "Transporter sent invoice", r.Status, "Received", note || "File: " + fields["File name"]);
+  } else {
+    const id = "INV-" + Utilities.formatDate(now, "Africa/Dar_es_Salaam", "yyMMdd") + "-" + Math.random().toString(36).slice(2, 6).toUpperCase();
+    writeRow_(sh, sh.getLastRow() + 1, Object.assign({ ID: id, Transporter: l.Transporter, "Transporter ID": l["Transporter ID"], Status: "Received",
+      "Payment terms (days)": 30, "Due date": dueFrom_(invDate, 30), Notes: note ? "Transporter: " + note : "", Source: "Transporter link",
+      Created: now, "Created by": who }, fields));
+    history_(id, who, "Transporter sent invoice", "", "Received", "File: " + fields["File name"]);
+  }
+  sh_("Links").getRange(l._row, 7).setValue(now);
+  return { ok: true };
+}
+// Staff open an uploaded file through the script, so the Drive folder stays private
+function file_(id) {
+  const r = rows_("Invoices").find(i => i.ID === id && i.Removed !== true);
+  if (!r || !r["File ID"]) return { ok: false, error: "No file on this invoice." };
+  const blob = DriveApp.getFileById(r["File ID"]).getBlob();
+  return { ok: true, name: r["File name"] || blob.getName(), type: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
 }
 
 /* ---------- Accounts ---------- */
