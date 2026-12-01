@@ -442,7 +442,7 @@ function renderDetail() {
   $("statusCard").classList.toggle("hidden", !i); $("printBtn").classList.toggle("hidden", !i);
   $("fTitle").textContent = i ? "Invoice details" : "Log an invoice";
   $("fHelp").classList.toggle("hidden", !!i);
-  $("trList").innerHTML = (D.transporters || []).map(t => `<option value="${esc(t.name)}">`).join("");
+  $("trList").innerHTML = (D.transporters || []).map(t => `<option value="${esc(t.name)}">${t.status ? esc(t.status) : ""}</option>`).join("");
   $("iTr").value = i?.Transporter || ""; $("iRef").value = i?.["Trip / container ref"] || ""; $("iNo").value = i?.["Invoice number"] || "";
   $("iDate").value = isoDate(i?.["Invoice date"]); $("iCor").innerHTML = opts(CORRIDORS, i?.Corridor || "", "—");
   $("iRoute").value = i?.Route || ""; $("iCur").innerHTML = opts(CURRENCIES, i?.Currency || "USD");
@@ -518,6 +518,7 @@ async function saveInv() {
     "Agreed amount": $("iAgr").value.trim(), "Payment terms (days)": $("iTerms").value.trim() || "30",
     "Received date": $("iRecv").value, "Document link": $("iLink").value.trim(), Notes: $("iNotes").value };
   if (inv.Transporter.length < 2) return $("iErr").textContent = "Pick the transporter.";
+  if (register().length && !inRegister(inv.Transporter)) return $("iErr").textContent = `“${inv.Transporter}” isn't in the Transporters register — pick one from the list.`;
   for (const k of ["Amount", "Agreed amount", "Payment terms (days)"])
     if (inv[k] && isNaN(Number(inv[k].replace(/[, ]/g, "")))) return $("iErr").textContent = `${k} must be a number.`;
   if (inv["Document link"] && !/^https?:\/\//i.test(inv["Document link"])) return $("iErr").textContent = "The link should start with https://";
@@ -540,11 +541,17 @@ async function removeInv() {
   } catch { toast("No connection — nothing was removed."); }
 }
 
+/* ----- Transporters register (when linked, names must come from it) ----- */
+const register = () => (D.transporters || []).filter(t => t.id);
+const inRegister = n => register().find(t => String(t.name).trim().toLowerCase() === String(n).trim().toLowerCase());
+
 /* ----- Transporter links ----- */
 const linkUrl = t => new URL("submit/?t=" + t, location.href).href;
 let links = [];
 async function renderLinks() {
-  $("trList2").innerHTML = [...new Set([...(D.transporters || []).map(t => t.name), ...D.invoices.map(i => i.Transporter)])].sort()
+  // Linked register: only Approved transporters can get a link
+  $("trList2").innerHTML = (register().length ? register().filter(t => t.status === "Approved").map(t => t.name)
+    : [...new Set([...(D.transporters || []).map(t => t.name), ...D.invoices.map(i => i.Transporter)])]).sort()
     .map(n => `<option value="${esc(n)}">`).join("");
   try {
     const r = await api("listLinks"); if (!r.ok) return $("lkList").innerHTML = `<p class="muted">${esc(r.error)}</p>`;
@@ -563,6 +570,9 @@ const waText = k => `Hello ${k.transporter}, please send your invoices for ZCL t
 async function createLink() {
   const transporter = $("lkTr").value.trim();
   if (transporter.length < 2) return $("lkErr").textContent = "Type or pick the transporter.";
+  if (register().length) { const t = inRegister(transporter);
+    if (!t) return $("lkErr").textContent = `“${transporter}” isn't in the Transporters register.`;
+    if (t.status !== "Approved") return $("lkErr").textContent = `${t.name} is “${t.status}” in the register — only Approved transporters get upload links.`; }
   $("lkErr").textContent = "Creating…";
   try {
     const r = await api("createLink", { transporter, transporterId: transporterIds[transporter] || "" });

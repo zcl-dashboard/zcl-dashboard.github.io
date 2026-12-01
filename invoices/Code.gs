@@ -22,7 +22,7 @@ const ADMIN_NAME = "Kenny Rodgers";
 // The invoices Google Sheet (the script can also be bound to it, then this is not needed)
 const SHEET_ID = "1RUdfNP243EH72PCk8nWRC_AG1rcgUX5iifDbt-Q_vTQ";
 // The ID is the long part of the Transporters Sheet URL: /spreadsheets/d/<THIS PART>/edit
-const TRANSPORTERS_SHEET_ID = "";
+const TRANSPORTERS_SHEET_ID = "1H840ySw8WNp_zSJ4q8AZTvCoLChGUN6_uMeuo0yEleU";
 
 const ROLES = ["dispatch", "procurement", "finance", "management", "admin"];
 const STATUSES = ["Awaiting invoice", "Received", "Under verification", "Query raised", "Approved", "Sent to finance", "Paid", "Cancelled"];
@@ -169,10 +169,23 @@ function transporters_() {
   return Object.keys(seen).sort().map(n => ({ id: "", name: n, status: "" }));
 }
 
+// When the register is linked, a transporter must exist there (matched by name, ignoring case)
+function fromRegister_(name) {
+  if (!TRANSPORTERS_SHEET_ID) return { ok: true, id: "", name: String(name).trim() };
+  const list = transporters_().filter(x => x.id);
+  if (!list.length) return { ok: false, error: "Couldn't read the Transporters register — tell IT." };
+  const t = list.find(x => String(x.name).trim().toLowerCase() === String(name).trim().toLowerCase());
+  if (!t) return { ok: false, error: `“${name}” isn't in the Transporters register. Add them there first, then try again.` };
+  return { ok: true, id: t.id, name: t.name, status: t.status };
+}
+
 /* ---------- Invoices ---------- */
 function saveInvoice_(me, x) {
   if (!EDIT_ROLES.includes(me.Role)) return deny_();
   if (!x || String(x.Transporter || "").trim().length < 2) return { ok: false, error: "Pick the transporter." };
+  const reg = fromRegister_(x.Transporter);
+  if (!reg.ok) return reg;
+  x.Transporter = reg.name; x["Transporter ID"] = reg.id || x["Transporter ID"] || "";
   const sh = sh_("Invoices"), all = rows_("Invoices");
   const invNo = String(x["Invoice number"] || "").trim();
   if (invNo) {
@@ -266,6 +279,10 @@ function createLink_(me, name, tid) {
   if (!EDIT_ROLES.includes(me.Role)) return deny_();
   name = String(name || "").trim();
   if (name.length < 2) return { ok: false, error: "Pick the transporter." };
+  const reg = fromRegister_(name);
+  if (!reg.ok) return reg;
+  if (TRANSPORTERS_SHEET_ID && reg.status !== "Approved") return { ok: false, error: `${reg.name} is “${reg.status || "not approved"}” in the register — only Approved transporters get upload links.` };
+  name = reg.name; tid = reg.id || tid;
   const ex = rows_("Links").find(l => l.Active === true && String(l.Transporter).toLowerCase() === name.toLowerCase());
   if (ex) return { ok: true, token: ex.Token, existing: true };
   const token = Utilities.getUuid().replace(/-/g, "");
