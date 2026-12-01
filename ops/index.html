@@ -238,7 +238,7 @@
       <b>⏱ Running now</b>
       <div id="runList"></div>
     </div>
-    <div class="card" data-tabs="orders">
+    <div class="card boss-only" data-tabs="orders">
       <b>New order</b>
       <label>Customer</label>
       <select id="oCustomer"></select>
@@ -286,7 +286,7 @@
     </div>
     <div class="card" data-tabs="orders">
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <b>Orders</b> <button class="chip" onclick="renderOrders()">↻ Refresh</button>
+        <b id="ordTitle">Orders</b> <button class="chip" onclick="renderOrders()">↻ Refresh</button>
       </div>
       <small class="muted">Open orders, plus finished ones from the last 7 days</small>
       <input id="ordReason" class="admin-only hidden" style="margin-top:8px" placeholder="Admin: reason for removing an order (e.g. test data)">
@@ -294,7 +294,7 @@
     </div>
 
     <!-- Period picker: shared by Dashboard and Operators -->
-    <div class="card no-tv" data-tabs="dash ops records machines">
+    <div class="card no-tv no-clerk" data-tabs="dash ops records machines">
       <label style="margin-top:0">Period</label>
       <div class="chips" id="periodChips"></div>
       <label>Pick any date in the period</label>
@@ -365,7 +365,7 @@
     </div>
 
     <!-- MACHINES -->
-    <div class="card" data-tabs="machines">
+    <div class="card no-clerk" data-tabs="machines">
       <b>📊 Availability report</b><br>
       <small class="muted">For the period above: how long each machine was operational (in use on a job), available (idle, ready)
         and not operational (breakdown or service). Tap a machine for its records.</small>
@@ -2069,6 +2069,9 @@ function route() {
     document.querySelectorAll(".admin-only").forEach(b => b.classList.toggle("hidden", s.role !== "admin"));
     document.querySelectorAll(".boss-only").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role)));
     document.querySelectorAll(".admin-card").forEach(b => b.classList.toggle("boss-hide", s.role !== "admin"));
+    // Clerk: only his orders, Live and machine status — no order form, reports or downloads
+    document.querySelectorAll(".no-clerk").forEach(b => b.classList.toggle("boss-hide", s.role === "clerk"));
+    $("ordTitle").textContent = s.role === "clerk" ? "Your orders" : "Orders";
     // Viewers (office TV, managers) only get the dashboard
     document.querySelectorAll("#supTabs button").forEach(b => {
       if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash");
