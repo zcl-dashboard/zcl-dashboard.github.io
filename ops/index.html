@@ -234,6 +234,10 @@
         <input id="custName" placeholder="Customer name" style="margin-top:8px">
         <button class="chip" style="margin-top:8px" onclick="addCustomer()">Save customer</button>
       </details>
+      <div class="boss-only">
+        <label>Clerk</label>
+        <select id="oClerk" onchange="paintOperatorPicker()"></select>
+      </div>
       <label>Operator</label>
       <select id="oOperator"></select>
       <label>Machine</label>
@@ -513,7 +517,7 @@ async function renderUsers() {
   const row = u => { const i = serverUsers.indexOf(u); return `
     <div class="job" style="align-items:center">
       <div style="${u.active ? "" : "opacity:.45"}">${u.name}<br>
-        <small class="muted">${u.active ? "active" : "deactivated"}${u.role === "operator" ? " · " + (u.clerk ? "under " + esc(u.clerk) : "⚠ no clerk yet") : ""}</small></div>
+        <small class="muted">${u.active ? "active" : "deactivated"}${u.role === "operator" ? " · " + (u.clerk ? "under " + esc(u.clerk) : "⚠ no clerk yet") : ""}${u.role === "clerk" ? " · crew: " + (crewOf(u.name).map(x => esc(x.name)).join(", ") || "none yet") : ""}</small></div>
       <div style="display:flex;gap:6px">
         <button class="chip" onclick="editUser(${i})">Edit</button>
         <button class="chip" onclick="toggleUser(${i})">${u.active ? "Deactivate" : "Activate"}</button>
@@ -666,8 +670,13 @@ function paintMyOrders() {
 }
 
 function beginWork(orderId) {
-  const o = store.get("deskOrders", []).find(x => x.id === orderId);
+  const orders = store.get("deskOrders", []), o = orders.find(x => x.id === orderId);
   if (!o) return toast("Order not found — tap ↻ Refresh.");
+  if (!o.operator) {
+    const pick = $("op-" + o.id) && $("op-" + o.id).value;
+    if (!pick) return toast("Pick the operator for this order first.");
+    o.operator = pick;   // saved to the Sheet below, once the checks pass
+  }
   const busy = Object.values(getActives()).find(a => a.operator === o.operator);
   if (busy) return toast(`${o.operator} is already on a running work order — finish it first.`);
   if (o.machine) {
@@ -694,7 +703,8 @@ function beginWork(orderId) {
     containers: [],   // finished containers, each with its own start/end
     current: null     // the container being worked on right now
   });
-  o.status = "In progress"; store.set("deskOrders", store.get("deskOrders", []));
+  o.status = "In progress"; store.set("deskOrders", orders);   // save the change to the cached list
+  if (o.operator) api("setOperator", { id: o.id, operator: o.operator }).catch(() => {});
   api("startOrder", { id: o.id }).catch(() => {});   // everyone sees "In progress"
   if (o.machine) { const ms = store.get("machines", []); const m = ms.find(x => x.name === o.machine); if (m) { m.status = "In use"; store.set("machines", ms); } }
   route(); pushLive(o.operator, getActive());
@@ -875,14 +885,13 @@ async function renderOrders() {
     }
     if (u.ok) {
       serverUsers = u.users;
-      const keep = $("oOperator").value;
-      const me = store.get("session");
-      // A clerk only sees his own crew; supervisors see every operator (with their clerk)
-      const workers = u.users.filter(x => x.active && x.role === "operator" && (me.role !== "clerk" || x.clerk === me.name));
-      $("oOperator").innerHTML = workers.length ? `<option value="">— pick an operator —</option>` +
-        workers.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${me.role !== "clerk" && x.clerk ? " · " + esc(x.clerk) : ""}</option>`).join("")
-        : `<option value="">No operators assigned to you yet — ask the supervisor</option>`;
-      if (keep) $("oOperator").value = keep;
+      const keep = $("oClerk").value;
+      const clerks = u.users.filter(x => x.active && x.role === "clerk");
+      $("oClerk").innerHTML = clerks.length
+        ? `<option value="">— pick the clerk —</option>` + clerks.map(x => `<option value="${esc(x.name)}">${esc(x.name)} · ${crewOf(x.name).length} operator${crewOf(x.name).length === 1 ? "" : "s"}</option>`).join("")
+        : `<option value="">No clerks yet — add one in 👥 Team</option>`;
+      if (keep) $("oClerk").value = keep;
+      paintOperatorPicker();
     }
     if (!o.ok) return $("ordList").innerHTML = `<p class="muted">${esc(o.error)}</p>`;
     store.set("deskOrders", o.orders);
@@ -894,18 +903,48 @@ async function renderOrders() {
       // How long the order sat before the operator began — the "waiting" the supervisor wants to see
       const wait = x.started ? `started after ${Math.round((x.started - x.assigned) / 60000)} min`
                  : x.status === "Assigned" ? `waiting ${ago(x.assigned)}` : "";
-      return `<details class="job" style="display:block">
+      return `<details class="job" style="display:block" ${!x.operator && (x.status === "Assigned" || x.status === "Part done") ? "open" : ""}>
         <summary style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;list-style:none">
-          <div><b>${esc(x.customer)}</b><br><small class="muted">${esc(x.operator)} · ${done}/${x.containers.length} containers · ${wait}</small></div>
+          <div><b>${esc(x.customer)}</b><br><small class="muted">${x.operator ? esc(x.operator) : "operator not chosen"}${x.clerk ? " · clerk " + esc(x.clerk) : ""} · ${done}/${x.containers.length} containers · ${wait}</small></div>
           <div style="text-align:right"><span class="st ${x.status.split(" ")[0]}">${x.status}</span>${startBtn(x)}</div>
         </summary>
         <div style="font-size:14px;margin-top:8px" class="muted">${x.id} · ${esc(x.machine ? x.machine + " (" + x.equipment + ")" : x.equipment)}${x.truck ? " · " + esc(x.truck) : ""} · assigned ${clock(x.assigned)} by ${esc(x.assignedBy)}</div>
         ${x.containers.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:6px">
           <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
+        ${opChooser(x)}
         ${x.status === "Assigned" ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
       </details>`;
     }).join("") : `<p class="muted">No orders yet.</p>`;
   } catch { $("ordList").innerHTML = `<p class="muted">No connection — orders can't load.</p>`; }
+}
+
+// ---- Clerk & operator pickers ----
+// A clerk's crew = active operators the supervisor put under him (👥 Team → operator → Works under clerk)
+const crewOf = clerk => serverUsers.filter(u => u.active && u.role === "operator" && u.clerk === clerk);
+function paintOperatorPicker() {
+  const me = store.get("session"), keep = $("oOperator").value;
+  if (me.role === "clerk") {
+    const crew = crewOf(me.name);
+    $("oOperator").innerHTML = crew.length ? `<option value="">— pick an operator —</option>` + crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join("")
+      : `<option value="">No operators assigned to you yet — ask the supervisor</option>`;
+  } else {
+    // Supervisor: the clerk picks the operator later, or the supervisor can pick one from that clerk's crew now
+    const clerk = $("oClerk").value;
+    const crew = clerk ? crewOf(clerk) : serverUsers.filter(u => u.active && u.role === "operator");
+    $("oOperator").innerHTML = (clerk ? `<option value="">— let ${esc(clerk)} choose —</option>` : `<option value="">— pick a clerk first, or an operator —</option>`) +
+      crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${!clerk && x.clerk ? " · " + esc(x.clerk) : ""}</option>`).join("") +
+      (clerk && !crew.length ? `<option value="" disabled>${esc(clerk)} has no operators yet — add them in 👥 Team</option>` : "");
+  }
+  if (keep && [...$("oOperator").options].some(o => o.value === keep)) $("oOperator").value = keep;
+}
+// Operator chooser shown on an order that has a clerk but no operator yet
+function opChooser(x) {
+  const me = store.get("session");
+  if (x.operator || !(x.status === "Assigned" || x.status === "Part done")) return "";
+  const crew = crewOf(me.role === "clerk" ? me.name : x.clerk);
+  return `<div style="margin-top:10px"><label style="margin-top:0">Operator for this order</label>
+    <select id="op-${x.id}">${crew.length ? `<option value="">— pick an operator —</option>` + crew.map(u => `<option value="${esc(u.name)}">${esc(u.name)}</option>`).join("")
+      : `<option value="">No operators assigned yet — ask the supervisor</option>`}</select></div>`;
 }
 
 // ---- Machines: which forklifts / reach stackers can be used right now ----
@@ -1012,18 +1051,20 @@ function renderDraft() {
 
 async function assignOrder() {
   const machines = store.get("machines", []), m = machines.find(x => x.name === $("oEquip").value);
-  const order = { customer: $("oCustomer").value, operator: $("oOperator").value,
+  const me = store.get("session");
+  const order = { customer: $("oCustomer").value, operator: $("oOperator").value, clerk: me.role === "clerk" ? me.name : $("oClerk").value,
     equipment: m ? m.type : $("oEquip").value, machine: m ? m.name : "", truck: $("oTruck").value.trim(), containers: draft };
   if (!order.customer) return $("oErr").textContent = "Pick a customer.";
   if (machines.length && !m) return $("oErr").textContent = "Pick a machine.";
-  if (!order.operator) return $("oErr").textContent = "Pick who does the work.";
+  if (me.role === "clerk" && !order.operator) return $("oErr").textContent = "Pick the operator.";
+  if (me.role !== "clerk" && !order.clerk) return $("oErr").textContent = "Pick the clerk for this order.";
   if (!draft.length) return $("oErr").textContent = "Add at least one container.";
   $("oErr").textContent = "Assigning…";
   try {
     const r = await api("assign", { order });
     if (!r.ok) return $("oErr").textContent = r.error;
     $("oErr").textContent = ""; draft = []; $("oTruck").value = "";
-    toast(`Order ${r.id} assigned to ${order.operator}.`);
+    toast(`Order ${r.id} assigned to ${order.operator || order.clerk}.`);
     renderOrders();
   } catch { $("oErr").textContent = "No connection — try again."; }
 }
