@@ -289,6 +289,7 @@
         <b>Orders</b> <button class="chip" onclick="renderOrders()">↻ Refresh</button>
       </div>
       <small class="muted">Open orders, plus finished ones from the last 7 days</small>
+      <input id="ordReason" class="admin-only hidden" style="margin-top:8px" placeholder="Admin: reason for removing an order (e.g. test data)">
       <div id="ordList"></div>
     </div>
 
@@ -1001,6 +1002,7 @@ async function renderOrders() {
           <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         ${opChooser(x)}
         ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
+        ${isAdmin() && !Object.values(getActives()).some(a => a.orderId === x.id) ? `<button class="chip" id="rm-${x.id}" style="margin-top:10px;border-color:var(--stop);color:var(--stop)" onclick="removeOrder('${x.id}')">🗑 Remove order</button>` : ""}
       </details>`;
     }).join("") : `<p class="muted">No orders yet.</p>`;
   } catch { $("ordList").innerHTML = `<p class="muted">No connection — orders can't load.</p>`; }
@@ -1277,6 +1279,17 @@ async function assignOrder() {
   } catch { $("oErr").textContent = "No connection — try again."; }
 }
 
+// Admin: remove an order (e.g. test data). Marked removed in the Sheet with its work-order timings, never erased,
+// and written to the Audit tab with the reason.
+async function removeOrder(id) {
+  const reason = $("ordReason").value.trim();
+  if (reason.length < 3) { $("ordReason").focus(); return toast("Write the reason first (box above the orders)."); }
+  if (!armOrConfirm($("rm-" + id), "Tap again to remove")) return;
+  try {
+    const r = await api("removeOrders", { ids: [id], reason });
+    toast(r.ok ? "Order removed — logged in the audit trail." : r.error); renderOrders();
+  } catch { toast("No connection — try again."); }
+}
 async function cancelOrder(id) {
   if (!armOrConfirm($("cx-" + id), "Tap again to cancel")) return;
   try { const r = await api("cancelOrder", { id }); toast(r.ok ? "Order cancelled." : r.error); renderOrders(); }
