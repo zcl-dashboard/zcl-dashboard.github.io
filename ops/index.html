@@ -259,7 +259,7 @@
       <div class="err" id="oErr"></div>
       <button class="big go" id="oSave" onclick="assignOrder()">Assign order</button>
     </div>
-    <div class="card boss-only" data-tabs="orders">
+    <div class="card admin-card" data-tabs="orders">
       <details>
         <summary style="cursor:pointer"><b>🗂 Customers</b> <small class="muted" id="custCount"></small></summary>
         <small class="muted">Removing hides a customer from the order form. Nothing is erased: old orders keep the name,
@@ -461,7 +461,9 @@ async function fillLoginNames() {
 
 const isBoss = r => r === "supervisor" || r === "admin";
 const isAdmin = () => store.get("session")?.role === "admin";
-const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "viewer", "admin"] : ["operator", "clerk", "supervisor", "viewer"];
+const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
+const canManage = u => isAdmin() || u.role === "clerk" || u.role === "operator";
+const canRun = () => ["clerk", "admin"].includes(store.get("session")?.role);   // who runs the timers
 const isWorker = r => r === "operator";            // operators no longer sign in (kept for old phones)
 const CLERK_TABS = ["orders", "live", "machines"];  // the data clerk assigns work, sees who is busy and reports breakdowns
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
@@ -531,8 +533,8 @@ async function renderUsers() {
       <div style="${u.active ? "" : "opacity:.45"}">${u.name}<br>
         <small class="muted">${u.active ? "active" : "deactivated"}${u.role === "operator" ? " · " + (u.clerk ? "under " + esc(u.clerk) : "⚠ no clerk yet") : ""}${u.role === "clerk" ? " · crew: " + (crewOf(u.name).map(x => esc(x.name)).join(", ") || "none yet") : ""}</small></div>
       <div style="display:flex;gap:6px">
-        <button class="chip" onclick="editUser(${i})">Edit</button>
-        <button class="chip" onclick="toggleUser(${i})">${u.active ? "Deactivate" : "Activate"}</button>
+        ${canManage(u) ? `<button class="chip" onclick="editUser(${i})">Edit</button>
+        <button class="chip" onclick="toggleUser(${i})">${u.active ? "Deactivate" : "Activate"}</button>` : `<small class="muted">admin only</small>`}
       </div>
     </div>`; };
   $("userList").innerHTML = ["admin", "supervisor", "clerk", "operator", "viewer"].map(role => {
@@ -925,7 +927,7 @@ async function renderOrders() {
         ${x.containers.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:6px">
           <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         ${opChooser(x)}
-        ${x.status === "Assigned" ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
+        ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
       </details>`;
     }).join("") : `<p class="muted">No orders yet.</p>`;
   } catch { $("ordList").innerHTML = `<p class="muted">No connection — orders can't load.</p>`; }
@@ -953,7 +955,7 @@ function paintOperatorPicker() {
 // Operator chooser shown on an order that has a clerk but no operator yet
 function opChooser(x) {
   const me = store.get("session");
-  if (x.operator || !(x.status === "Assigned" || x.status === "Part done")) return "";
+  if (!canRun() || x.operator || !(x.status === "Assigned" || x.status === "Part done")) return "";
   const crew = crewOf(me.role === "clerk" ? me.name : x.clerk);
   return `<div style="margin-top:10px"><label style="margin-top:0">Operator for this order</label>
     <select id="op-${x.id}">${crew.length ? `<option value="">— pick an operator —</option>` + crew.map(u => `<option value="${esc(u.name)}">${esc(u.name)}</option>`).join("")
@@ -1017,6 +1019,7 @@ function paintMachinePicker() {
 
 // ▶ Start on an order: the clerk starts the operator's timer from here
 function startBtn(x) {
+  if (!canRun()) return "";
   const mine = Object.values(getActives()).find(a => a.orderId === x.id);
   if (mine) return `<br><button class="chip" style="margin-top:6px;border-color:var(--go);color:var(--go)"
     onclick="event.preventDefault();openWork('${mine.id}')">⏱ Open</button>`;
@@ -1642,6 +1645,7 @@ function route() {
     show("super");
     document.querySelectorAll(".admin-only").forEach(b => b.classList.toggle("hidden", s.role !== "admin"));
     document.querySelectorAll(".boss-only").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role)));
+    document.querySelectorAll(".admin-card").forEach(b => b.classList.toggle("boss-hide", s.role !== "admin"));
     // Viewers (office TV, managers) only get the dashboard
     document.querySelectorAll("#supTabs button").forEach(b => {
       if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash");
