@@ -288,7 +288,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center">
         <b id="ordTitle">Orders</b> <button class="chip" onclick="renderOrders()">↻ Refresh</button>
       </div>
-      <small class="muted">Open orders, plus finished ones from the last 7 days</small>
+      <small class="muted" id="ordSub">Open orders, plus finished ones from the last 7 days</small>
       <input id="ordReason" class="admin-only hidden" style="margin-top:8px" placeholder="Admin: reason for removing an order (e.g. test data)">
       <div id="ordList"></div>
     </div>
@@ -509,7 +509,7 @@ const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "viewer",
 const canManage = u => isAdmin() || u.role === "clerk" || u.role === "operator";
 const canRun = () => ["clerk", "admin"].includes(store.get("session")?.role);   // who runs the timers
 const isWorker = r => r === "operator";            // operators no longer sign in (kept for old phones)
-const CLERK_TABS = ["orders", "live"];  // the clerk only starts/stops work and sees his own operators
+const CLERK_TABS = ["orders"];  // the clerk has one screen: his orders, Start / Finish
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
 
 // The clerk can time several operators at once: running work orders are kept in "actives"
@@ -987,6 +987,7 @@ async function renderOrders() {
     paintRunning();
     const order = { "In progress": 0, "Part done": 1, Assigned: 2, Done: 3, Cancelled: 4 };
     const list = o.orders.sort((a, b) => order[a.status] - order[b.status] || b.assigned - a.assigned);
+    if (store.get("session").role === "clerk") return paintClerkOrders(list);
     $("ordList").innerHTML = list.length ? list.map(x => {
       const done = x.containers.filter(c => c.done).length;
       // How long the order sat before the operator began — the "waiting" the supervisor wants to see
@@ -1006,6 +1007,31 @@ async function renderOrders() {
       </details>`;
     }).join("") : `<p class="muted">No orders yet.</p>`;
   } catch { $("ordList").innerHTML = `<p class="muted">No connection — orders can't load.</p>`; }
+}
+
+// ---- Clerk's screen: like the original operator screen — his open orders, each with a big Start ----
+function paintClerkOrders(list) {
+  const open = list.filter(x => ["Assigned", "In progress", "Part done"].includes(x.status));
+  $("ordList").innerHTML = open.length ? open.map(x => {
+    const left = x.containers.filter(c => !c.done);
+    const mine = Object.values(getActives()).find(a => a.orderId === x.id);
+    const btn = mine ? `<button class="big go" style="margin-top:12px;padding:16px" onclick="openWork('${mine.id}')">⏱ Open — running</button>`
+      : x.status === "In progress" ? `<p class="muted" style="margin:10px 0 0">In progress on another phone.</p>`
+      : `<button class="big go" style="margin-top:12px;padding:16px" onclick="beginWork('${x.id}')">▶ Start</button>`;
+    return `<div class="card" style="background:var(--bg);margin:10px 0 0">
+      <div style="display:flex;justify-content:space-between;gap:8px">
+        <div><b style="font-size:18px">${esc(x.customer)}</b><br>
+          <small class="muted">🚜 ${esc(x.machine || x.equipment)}${x.truck ? " · " + esc(x.truck) : ""}</small><br>
+          <small class="muted">👷 ${x.operator ? esc(x.operator) : "operator not chosen yet"}</small></div>
+        <span class="st ${x.status.split(" ")[0]}" style="align-self:flex-start">${x.status}</span>
+      </div>
+      <div style="margin-top:8px">${left.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:4px">
+        <span>⬜ ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
+        <small class="muted">${left.length} container${left.length === 1 ? "" : "s"} to do${x.containers.length > left.length ? ` · ${x.containers.length - left.length} done` : ""}</small></div>
+      ${opChooser(x)}
+      ${btn}
+    </div>`;
+  }).join("") : `<p class="muted">No orders for you right now. Tap ↻ Refresh when the supervisor gives you one.</p>`;
 }
 
 // ---- Clerk & operator pickers ----
@@ -2077,6 +2103,8 @@ function route() {
     // Clerk: only his orders, Live and machine status — no order form, reports or downloads
     document.querySelectorAll(".no-clerk").forEach(b => b.classList.toggle("boss-hide", s.role === "clerk"));
     $("ordTitle").textContent = s.role === "clerk" ? "Your orders" : "Orders";
+    $("supTabs").classList.toggle("boss-hide", s.role === "clerk");
+    $("ordSub").textContent = s.role === "clerk" ? "Orders the supervisor gave you — pick the operator, then Start" : "Open orders, plus finished ones from the last 7 days";
     // Viewers (office TV, managers) only get the dashboard
     document.querySelectorAll("#supTabs button").forEach(b => {
       if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash");
