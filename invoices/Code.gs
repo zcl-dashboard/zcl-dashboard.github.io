@@ -402,3 +402,53 @@ function checkRegister() {
   const t = transporters_().filter(x => x.id);
   Logger.log(`Register: ${t.length} transporters (${t.filter(x => x.status === "Approved").length} Approved)`);
 }
+
+/* ---------- End-to-end self-test (run from the editor, in this order) ----------
+ * e2eStart   → staff logs an expected invoice + makes an upload link (logs the token)
+ * (the transporter then sends the invoice through the live link)
+ * e2eFinish  → staff verifies, approves, sends to finance, marks paid; checks file + portal
+ * e2eCleanup → deletes every row and file the test made
+ * Test data is marked with trip ref E2E-TEST-001 and user "E2E test".
+ */
+const E2E_REF = "E2E-TEST-001", E2E_ME = { Name: "E2E test", Role: "admin" };
+function e2eStart() {
+  const t = transporters_().find(x => x.id && x.status === "Approved");
+  if (!t) throw new Error("No Approved transporter in the register to test with.");
+  const inv = saveInvoice_(E2E_ME, { Transporter: t.name, "Trip / container ref": E2E_REF, Route: "Dar → Lusaka (test)",
+    Corridor: "Dar es Salaam ⇄ Zambia", Currency: "USD", "Agreed amount": 100, "Payment terms (days)": 30 });
+  if (!inv.ok) throw new Error(inv.error);
+  const link = createLink_(E2E_ME, t.name, t.id);
+  if (!link.ok) throw new Error(link.error);
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty("E2E_TOKEN", link.token); props.setProperty("E2E_NEW_LINK", link.existing ? "no" : "yes");
+  const st = rows_("Invoices").find(r => r.ID === inv.id).Status;
+  Logger.log(`OK start · transporter ${t.name} · invoice ${inv.id} is "${st}" · link token ${link.token}${link.existing ? " (existing link)" : ""}`);
+}
+function e2eFinish() {
+  const r = rows_("Invoices").find(x => x["Trip / container ref"] === E2E_REF && x.Removed !== true);
+  if (!r) throw new Error("Test invoice not found — run e2eStart first.");
+  const out = [`after upload: "${r.Status}", invoice no ${r["Invoice number"] || "—"}, file ${r["File ID"] ? "attached" : "MISSING"}, due ${r["Due date"]}`];
+  ["Under verification", "Approved", "Sent to finance", "Paid"].forEach(s => {
+    const res = setStatus_(E2E_ME, r.ID, s, "", s === "Paid" ? { paymentRef: "E2E-TT-1" } : {});
+    out.push(`→ ${s}: ${res.ok ? "ok" : "FAILED " + res.error}`);
+  });
+  const f = file_(r.ID);
+  out.push(`file opens for staff: ${f.ok ? f.name + " (" + f.type + ")" : "FAILED " + f.error}`);
+  const p = portal_(PropertiesService.getScriptProperties().getProperty("E2E_TOKEN"));
+  const mine = p.ok && p.invoices.find(i => i.ID === r.ID);
+  out.push(`transporter sees: ${mine ? '"' + mine.Status + '"' : "NOT VISIBLE"}`);
+  out.push(`history: ${rows_("History").filter(h => h["Invoice ID"] === r.ID).map(h => h.Action + (h.To ? ":" + h.To : "")).join(" | ")}`);
+  Logger.log(out.join("\n"));
+}
+function e2eCleanup() {
+  const props = PropertiesService.getScriptProperties(), token = props.getProperty("E2E_TOKEN");
+  const del = (name, test) => { const sh = sh_(name); let n = 0;
+    rows_(name).filter(test).map(r => r._row).sort((a, b) => b - a).forEach(row => { sh.deleteRow(row); n++; }); return n; };
+  const ids = rows_("Invoices").filter(r => r["Trip / container ref"] === E2E_REF).map(r => r.ID);
+  let files = 0;
+  rows_("Invoices").filter(r => ids.includes(r.ID) && r["File ID"]).forEach(r => { try { DriveApp.getFileById(r["File ID"]).setTrashed(true); files++; } catch (e) {} });
+  const inv = del("Invoices", r => ids.includes(r.ID)), hist = del("History", h => ids.includes(h["Invoice ID"]));
+  const links = props.getProperty("E2E_NEW_LINK") === "yes" ? del("Links", l => l.Token === token) : 0;
+  props.deleteProperty("E2E_TOKEN"); props.deleteProperty("E2E_NEW_LINK");
+  Logger.log(`Cleaned: ${inv} invoice row(s), ${hist} history row(s), ${links} link(s), ${files} file(s) moved to Drive trash`);
+}
