@@ -47,6 +47,15 @@ const INV_COLS = ["ID", "Transporter", "Transporter ID", "Invoice number", "Invo
 const LINK_COLS = ["Token", "Transporter", "Transporter ID", "Active", "Created", "Created by", "Last used"];
 const MAX_FILE_MB = 8;
 const FILE_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+// Attachments: every uploaded file is a row in the Files tab (invoice, POD, delivery note, proof of payment…)
+const FILE_COLS = ["File ID", "Invoice ID", "Name", "Type", "Size (KB)", "Uploaded", "Uploaded by", "Source", "Removed", "Removed by"];
+// Staff may also attach Word and Excel files
+const STAFF_FILE_TYPES = FILE_TYPES.concat(["application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]);
+const MAX_FILES_PER_INVOICE = 15;
+const EXT = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx", "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx" };
 const USER_COLS = ["Name", "PIN hash", "Role", "Active", "Must change PIN"];
 const HIST_COLS = ["When", "Invoice ID", "Who", "Action", "From", "To", "Note"];
 const DATE_COLS = ["Invoice date", "Received date", "Due date", "Paid date", "Created", "Updated"];
@@ -59,7 +68,7 @@ function setup() {
     if (sh.getLastRow() === 0) { sh.appendRow(cols); sh.setFrozenRows(1); sh.getRange(1, 1, 1, cols.length).setFontWeight("bold"); }
     return sh;
   };
-  mk("Invoices", INV_COLS); mk("History", HIST_COLS); mk("Links", LINK_COLS);
+  mk("Invoices", INV_COLS); mk("History", HIST_COLS); mk("Links", LINK_COLS); mk("Files", FILE_COLS);
   ensureHeaders_(); folder_();
   const u = mk("Users", USER_COLS);
   if (u.getLastRow() < 2) u.appendRow([ADMIN_NAME, hash_(ADMIN_NAME, "1234"), "admin", true, true]);
@@ -98,7 +107,9 @@ function doPost(e) {
         active: l.Active === true, created: ms_(l.Created), createdBy: l["Created by"], lastUsed: ms_(l["Last used"]) })) } : deny_(),
       createLink: () => createLink_(me, b.transporter, b.transporterId),
       toggleLink: () => toggleLink_(me, b.token),
-      file: () => file_(b.id)
+      file: () => file_(b.id, b.fileId),
+      attach: () => attach_(me, b.id, b.file),
+      removeAttachment: () => removeAttachment_(me, b.id, b.fileId)
     };
     if (!A[b.action]) return out_({ ok: false, error: "Unknown action." });
     if (me["Must change PIN"] === true && !["login", "changePin"].includes(b.action)) return out_({ ok: false, error: "Choose your own PIN first." });
@@ -152,7 +163,10 @@ function data_(me) {
     const o = {}; INV_COLS.forEach(k => o[k] = DATE_COLS.includes(k) ? ms_(r[k]) : r[k]); delete o.Removed; return o;
   });
   const hist = rows_("History").map(h => ({ When: ms_(h.When), ID: h["Invoice ID"], Who: h.Who, Action: h.Action, From: h.From, To: h.To, Note: h.Note }));
-  return { ok: true, role: me.Role, invoices: inv, history: hist, transporters: transporters_() };
+  const files = {};
+  inv.forEach(i => files[i.ID] = attachments_(i.ID).map(f => ({ id: f["File ID"], name: f.Name, type: f.Type, kb: f["Size (KB)"],
+    at: ms_(f.Uploaded), by: f["Uploaded by"], source: f.Source })));
+  return { ok: true, role: me.Role, invoices: inv, history: hist, files, transporters: transporters_() };
 }
 // Transporter names: from the Transporters register if linked, else names already used here
 function transporters_() {
@@ -257,7 +271,7 @@ function removeInvoice_(me, id, reason) {
 /* ---------- Transporter links & uploads ---------- */
 // Adds any new columns to a Sheet made by an older version of this script
 function ensureHeaders_() {
-  [["Invoices", INV_COLS], ["Links", LINK_COLS]].forEach(([n, cols]) => {
+  [["Invoices", INV_COLS], ["Links", LINK_COLS], ["Files", FILE_COLS]].forEach(([n, cols]) => {
     const sh = sh_(n) || ss_().insertSheet(n);
     const have = sh.getLastColumn() ? sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0] : [];
     if (have.length < cols.length) { sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight("bold"); sh.setFrozenRows(1); }
@@ -305,7 +319,7 @@ function portal_(token) {
   return { ok: true, transporter: l.Transporter, invoices: mine.map(r => ({
     ID: r.ID, "Invoice number": r["Invoice number"], "Invoice date": ms_(r["Invoice date"]), "Trip / container ref": r["Trip / container ref"],
     Route: r.Route, Currency: r.Currency, Amount: r.Amount, Status: r.Status, Query: r.Status === "Query raised" ? r.Query : "",
-    "Due date": ms_(r["Due date"]), "Paid date": ms_(r["Paid date"]), "Has file": !!r["File ID"] })) };
+    "Due date": ms_(r["Due date"]), "Paid date": ms_(r["Paid date"]), "Has file": attachments_(r.ID).length > 0 })) };
 }
 function submit_(token, x, file) {
   const l = link_(token);
@@ -331,11 +345,11 @@ function submit_(token, x, file) {
   if (!r && ref) r = all.find(i => same(i) && i.Status === "Awaiting invoice" && String(i["Trip / container ref"]).trim().toLowerCase() === ref.toLowerCase());
 
   const now = new Date(), who = l.Transporter + " (link)";
-  const safe = (l.Transporter + " " + invNo).replace(/[^\w\- ]+/g, "_").slice(0, 80);
-  const ext = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[file.type];
-  const f = folder_().createFile(Utilities.newBlob(bytes, file.type, safe + "." + ext));
+  const targetId = r ? r.ID : newInvId_();
+  const sv = saveFile_(targetId, l.Transporter + " " + invNo, file, who, "Transporter link", FILE_TYPES);
+  if (!sv.ok) return sv;
   const fields = { "Invoice number": invNo, "Invoice date": invDate, Amount: amount, Currency: ["USD", "TZS", "ZMW", "NAD"].includes(x.Currency) ? x.Currency : "USD",
-    "File ID": f.getId(), "File name": String(file.name || f.getName()).slice(0, 120), "Received date": now, Updated: now, "Updated by": who };
+    "File ID": sv.fileId, "File name": sv.name, "Received date": now, Updated: now, "Updated by": who };
   if (ref) fields["Trip / container ref"] = ref;
   const note = String(x.Note || "").trim().slice(0, 500);
 
@@ -346,7 +360,7 @@ function submit_(token, x, file) {
     writeRow_(sh, r._row, merged);
     history_(r.ID, who, r.Status === "Query raised" ? "Transporter replied" : "Transporter sent invoice", r.Status, "Received", note || "File: " + fields["File name"]);
   } else {
-    const id = "INV-" + Utilities.formatDate(now, "Africa/Dar_es_Salaam", "yyMMdd") + "-" + Math.random().toString(36).slice(2, 6).toUpperCase();
+    const id = targetId;
     writeRow_(sh, sh.getLastRow() + 1, Object.assign({ ID: id, Transporter: l.Transporter, "Transporter ID": l["Transporter ID"], Status: "Received",
       "Payment terms (days)": 30, "Due date": dueFrom_(invDate, 30), Notes: note ? "Transporter: " + note : "", Source: "Transporter link",
       Created: now, "Created by": who }, fields));
@@ -355,12 +369,61 @@ function submit_(token, x, file) {
   sh_("Links").getRange(l._row, 7).setValue(now);
   return { ok: true };
 }
-// Staff open an uploaded file through the script, so the Drive folder stays private
-function file_(id) {
+/* ---------- Attachments ---------- */
+function newInvId_() {
+  return "INV-" + Utilities.formatDate(new Date(), "Africa/Dar_es_Salaam", "yyMMdd") + "-" + Math.random().toString(36).slice(2, 6).toUpperCase();
+}
+// Checks and saves one file to the private Drive folder, and records it in the Files tab
+function saveFile_(invId, label, file, who, source, types) {
+  if (!file || !file.data) return { ok: false, error: "No file." };
+  if (!types.includes(file.type)) return { ok: false, error: types === FILE_TYPES ? "The file must be a PDF or a photo (JPG/PNG)." : "Files must be PDF, a photo, Word or Excel." };
+  const bytes = Utilities.base64Decode(file.data);
+  if (bytes.length > MAX_FILE_MB * 1024 * 1024) return { ok: false, error: `${file.name || "The file"} is too big (max ${MAX_FILE_MB} MB).` };
+  if (attachments_(invId).length >= MAX_FILES_PER_INVOICE) return { ok: false, error: `This invoice already has ${MAX_FILES_PER_INVOICE} files.` };
+  const original = String(file.name || "").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 120);
+  const driveName = (invId + " " + label + " " + (original || "file")).replace(/[^\w\-. ]+/g, "_").slice(0, 150);
+  const f = folder_().createFile(Utilities.newBlob(bytes, file.type, /\.\w{2,5}$/.test(driveName) ? driveName : driveName + "." + EXT[file.type]));
+  const name = original || f.getName();
+  sh_("Files").appendRow([f.getId(), invId, name, file.type, Math.max(1, Math.round(bytes.length / 1024)), new Date(), who, source, "", ""]);
+  return { ok: true, fileId: f.getId(), name };
+}
+// Live attachments of one invoice (includes a file stored the old way, on the invoice row itself)
+function attachments_(invId) {
+  const rows = rows_("Files").filter(f => f["Invoice ID"] === invId);
+  const live = rows.filter(f => f.Removed !== true);
+  const inv = rows_("Invoices").find(r => r.ID === invId);
+  if (inv && inv["File ID"] && !rows.some(f => f["File ID"] === inv["File ID"]))
+    live.unshift({ "File ID": inv["File ID"], "Invoice ID": invId, Name: inv["File name"] || "Invoice file", Type: "", "Size (KB)": "",
+      Uploaded: inv["Received date"], "Uploaded by": inv.Source || "", Source: inv.Source || "" });
+  return live;
+}
+function attach_(me, id, file) {
+  if (!EDIT_ROLES.includes(me.Role)) return deny_();
   const r = rows_("Invoices").find(i => i.ID === id && i.Removed !== true);
-  if (!r || !r["File ID"]) return { ok: false, error: "No file on this invoice." };
-  const blob = DriveApp.getFileById(r["File ID"]).getBlob();
-  return { ok: true, name: r["File name"] || blob.getName(), type: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
+  if (!r) return { ok: false, error: "Invoice not found." };
+  const sv = saveFile_(id, r.Transporter + (r["Invoice number"] ? " " + r["Invoice number"] : ""), file, me.Name, "Staff", STAFF_FILE_TYPES);
+  if (!sv.ok) return sv;
+  history_(id, me.Name, "Attached file", "", "", sv.name);
+  return { ok: true, fileId: sv.fileId };
+}
+// Hides an attachment; the file itself stays in the Drive folder for the audit trail
+function removeAttachment_(me, id, fileId) {
+  if (!EDIT_ROLES.includes(me.Role)) return deny_();
+  const a = attachments_(id).find(f => f["File ID"] === fileId);
+  if (!a) return { ok: false, error: "File not found." };
+  const row = rows_("Files").find(f => f["File ID"] === fileId);
+  if (row) { const sh = sh_("Files"); sh.getRange(row._row, 9, 1, 2).setValues([[true, me.Name + " · " + Utilities.formatDate(new Date(), "Africa/Dar_es_Salaam", "d MMM yyyy HH:mm")]]); }
+  else sh_("Files").appendRow([fileId, id, a.Name, "", "", a.Uploaded, a["Uploaded by"], a.Source, true, me.Name]);
+  history_(id, me.Name, "Removed file", "", "", a.Name);
+  return { ok: true };
+}
+// Staff open an uploaded file through the script, so the Drive folder stays private
+function file_(id, fileId) {
+  const list = attachments_(id);
+  const a = fileId ? list.find(f => f["File ID"] === fileId) : list[0];
+  if (!a) return { ok: false, error: "File not found." };
+  const blob = DriveApp.getFileById(a["File ID"]).getBlob();
+  return { ok: true, name: a.Name || blob.getName(), type: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
 }
 
 /* ---------- Accounts ---------- */
@@ -434,6 +497,13 @@ function e2eFinish() {
   });
   const f = file_(r.ID);
   out.push(`file opens for staff: ${f.ok ? f.name + " (" + f.type + ")" : "FAILED " + f.error}`);
+  // Staff attach a second file (e.g. POD), then it must open and be listed
+  const pod = Utilities.base64Encode(Utilities.newBlob("%PDF-1.4 E2E POD").getBytes());
+  const at = attach_(E2E_ME, r.ID, { name: "e2e-test-pod.pdf", type: "application/pdf", data: pod });
+  const list = attachments_(r.ID), f2 = at.ok ? file_(r.ID, at.fileId) : at;
+  out.push(`staff attach POD: ${at.ok ? "ok" : "FAILED " + at.error} · invoice now has ${list.length} file(s): ${list.map(x => x.Name).join(", ")} · POD opens: ${f2.ok ? "yes" : "NO"}`);
+  const bad = attach_(E2E_ME, r.ID, { name: "virus.exe", type: "application/x-msdownload", data: pod });
+  out.push(`wrong file type refused: ${bad.ok ? "NO — accepted!" : "yes (" + bad.error + ")"}`);
   const p = portal_(PropertiesService.getScriptProperties().getProperty("E2E_TOKEN"));
   const mine = p.ok && p.invoices.find(i => i.ID === r.ID);
   out.push(`transporter sees: ${mine ? '"' + mine.Status + '"' : "NOT VISIBLE"}`);
@@ -446,7 +516,11 @@ function e2eCleanup() {
     rows_(name).filter(test).map(r => r._row).sort((a, b) => b - a).forEach(row => { sh.deleteRow(row); n++; }); return n; };
   const ids = rows_("Invoices").filter(r => r["Trip / container ref"] === E2E_REF).map(r => r.ID);
   let files = 0;
-  rows_("Invoices").filter(r => ids.includes(r.ID) && r["File ID"]).forEach(r => { try { DriveApp.getFileById(r["File ID"]).setTrashed(true); files++; } catch (e) {} });
+  const fids = {};
+  rows_("Invoices").filter(r => ids.includes(r.ID) && r["File ID"]).forEach(r => fids[r["File ID"]] = 1);
+  rows_("Files").filter(f => ids.includes(f["Invoice ID"])).forEach(f => fids[f["File ID"]] = 1);
+  Object.keys(fids).forEach(fid => { try { DriveApp.getFileById(fid).setTrashed(true); files++; } catch (e) {} });
+  del("Files", f => ids.includes(f["Invoice ID"]));
   const inv = del("Invoices", r => ids.includes(r.ID)), hist = del("History", h => ids.includes(h["Invoice ID"]));
   const links = props.getProperty("E2E_NEW_LINK") === "yes" ? del("Links", l => l.Token === token) : 0;
   props.deleteProperty("E2E_TOKEN"); props.deleteProperty("E2E_NEW_LINK");

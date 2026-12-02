@@ -44,6 +44,14 @@
   .err { color: var(--stop); font-size: 14px; min-height: 18px; margin-top: 8px; }
   .hidden { display: none !important; }
   .sub { background: var(--bg); border-radius: 10px; padding: 12px; margin-top: 10px; }
+  /* Attachments */
+  .drop { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 14px; text-align: center; cursor: pointer; color: var(--muted); margin-top: 8px; }
+  .drop.over { border-color: var(--brand); color: var(--text); }
+  .att { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .att:last-child { border-bottom: 0; }
+  .att .ic { font-size: 20px; width: 26px; text-align: center; flex: none; }
+  .att .nm { flex: 1; min-width: 0; } .att .nm b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .att.pending { opacity: .7; }
   .line { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .line:last-child { border-bottom: 0; }
   #toast { position: fixed; left: 16px; right: 16px; bottom: 20px; max-width: 460px; margin: 0 auto; background: #2a3a4a; padding: 14px 16px;
@@ -207,6 +215,11 @@
           <div><label>Link to invoice / POD (Drive, email)</label><input id="iLink" inputmode="url" placeholder="https://…"></div>
         </div>
         <label>Notes</label><textarea id="iNotes" rows="2"></textarea>
+        <label id="attLbl">Attachments <span class="muted">— invoice, POD, delivery note, proof of payment…</span></label>
+        <div id="attList"></div>
+        <label class="drop" id="attDrop" for="attFile">📎 Add files <span class="small">(PDF, photo, Word or Excel · max 8 MB each · several at once)</span></label>
+        <input id="attFile" type="file" multiple accept=".pdf,image/*,.doc,.docx,.xls,.xlsx" class="hidden" onchange="addFiles(this.files); this.value = ''">
+        <div class="err" id="attErr"></div>
         <div class="err" id="iErr"></div>
         <div class="row"><button class="btn edit-only" id="iSave" onclick="saveInv()">Save invoice</button>
           <button class="btn danger hidden" id="iRm" onclick="removeInv()">Remove</button></div>
@@ -427,7 +440,7 @@ function renderList() {
   $("fNote").textContent = `${list.length} invoice${list.length === 1 ? "" : "s"}` + (tileF ? ` · ${TILES.find(t => t[0] === tileF)[1]}` : "");
   $("list").innerHTML = list.length ? `<table class="tbl"><tr><th>Transporter</th><th>Invoice</th><th>Trip / container</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr>
     ${list.map(i => { const d = dueState(i), v = variance(i);
-      return `<tr class="click" onclick="openInv('${i.ID}')"><td><b>${esc(i.Transporter)}</b>${i["File ID"] ? ` <span title="Invoice file attached">📎</span>` : ""}${i.Source ? ` <span class="pill" style="color:var(--brand);font-size:11px;padding:1px 7px">via link</span>` : ""}<br><small class="muted">${esc(i.Route || i.Corridor || "")}</small></td>
+      return `<tr class="click" onclick="openInv('${i.ID}')"><td><b>${esc(i.Transporter)}</b>${(D.files?.[i.ID] || []).length ? ` <span title="${(D.files[i.ID]).length} file(s) attached">📎${D.files[i.ID].length > 1 ? D.files[i.ID].length : ""}</span>` : ""}${i.Source ? ` <span class="pill" style="color:var(--brand);font-size:11px;padding:1px 7px">via link</span>` : ""}<br><small class="muted">${esc(i.Route || i.Corridor || "")}</small></td>
         <td data-l="Invoice">${i["Invoice number"] ? esc(i["Invoice number"]) : "<span class='muted'>not yet received</span>"}<br><small class="muted">${dateStr(i["Invoice date"])}</small></td>
         <td data-l="Trip">${esc(i["Trip / container ref"] || "—")}</td>
         <td data-l="Amount" class="num">${money(i.Amount, i.Currency)}${v ? `<br><small class="${v > 0 ? "due-over" : "due-ok"}">${v > 0 ? "+" : ""}${money(v)} vs agreed</small>` : ""}</td>
@@ -455,6 +468,8 @@ function renderDetail() {
   $("iSave").classList.toggle("hidden", ro);
   $("iRm").classList.toggle("hidden", !(i && role() === "admin"));
   $("hist").innerHTML = "";
+  if (curId !== pendingFor) { pendingFiles = []; pendingFor = curId; }
+  renderAtt();
   if (!i) return;
 
   $("sTitle").textContent = `${i.Transporter}${i["Invoice number"] ? " · " + i["Invoice number"] : ""}`;
@@ -474,7 +489,7 @@ function renderDetail() {
     <div><small>Difference</small><b class="${v > 0 ? "due-over" : ""}">${v === null ? "—" : (v === 0 ? "Matches" : (v > 0 ? "+" : "") + money(v, i.Currency))}</b></div>
     <div><small>Due date</small><b>${dateStr(i["Due date"])}</b></div>
     ${i.Status === "Paid" ? `<div><small>Paid</small><b>${dateStr(i["Paid date"])}</b>${i["Payment ref"] ? `<small>Ref ${esc(i["Payment ref"])}</small>` : ""}</div>` : ""}
-    ${i["File ID"] ? `<div><small>Invoice file${i.Source ? " · sent by transporter" : ""}</small><b><a href="#" onclick="openFile('${i.ID}');return false" style="color:var(--brand)">📎 Open</a></b></div>` : ""}
+    ${(D.files?.[i.ID] || []).length ? `<div><small>Attachments${i.Source ? " · incl. from transporter" : ""}</small><b><a href="#" onclick="$('attLbl').scrollIntoView({behavior:'smooth'});return false" style="color:var(--brand)">📎 ${D.files[i.ID].length} file${D.files[i.ID].length === 1 ? "" : "s"}</a></b></div>` : ""}
     ${i["Document link"] ? `<div><small>Documents</small><b><a href="${esc(i["Document link"])}" target="_blank" rel="noopener" style="color:var(--brand)">Open ↗</a></b></div>` : ""}`;
   $("sQuery").innerHTML = i.Status === "Query raised" && i.Query ? `<div class="sub" style="border:1px solid var(--st-query)"><small class="muted">Open query</small><div>${esc(i.Query)}</div></div>` : "";
   // Status buttons: only the usual next steps this role is allowed to make
@@ -528,7 +543,9 @@ async function saveInv() {
   try {
     const r = await api("saveInvoice", { inv });
     if (!r.ok) return $("iErr").textContent = r.error;
-    toast(curId ? "Invoice saved." : "Invoice logged."); curId = r.id; await load(); setView("detail");
+    const wasNew = !curId; curId = r.id;
+    if (pendingFiles.length) { pendingFor = curId; await uploadAll(); }
+    toast(wasNew ? "Invoice logged." : "Invoice saved."); await load(); setView("detail");
   } catch { $("iErr").textContent = "No connection — nothing was saved."; }
 }
 async function removeInv() {
@@ -594,10 +611,10 @@ async function toggleLink(i, btn) {
   try { const r = await api("toggleLink", { token: links[i].token }); if (!r.ok) toast(r.error); renderLinks(); } catch { toast("No connection."); }
 }
 // Uploaded files stay in a private Drive folder; the script hands them over to signed-in staff only
-async function openFile(id) {
+async function openFile(id, fileId) {
   const w = window.open("", "_blank");
   try {
-    const r = await api("file", { id });
+    const r = await api("file", { id, fileId });
     if (!r.ok) { w?.close(); return toast(r.error); }
     const bin = atob(r.data), bytes = new Uint8Array(bin.length);
     for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
@@ -605,6 +622,80 @@ async function openFile(id) {
     if (w) w.location = url; else location.href = url;
   } catch { w?.close(); toast("No connection."); }
 }
+
+/* ----- Attachments ----- */
+const MAX_MB = 8;
+const OK_TYPE = /^application\/pdf$|^image\/|msword|wordprocessingml|ms-excel|spreadsheetml/;
+let pendingFiles = [], pendingFor = null, uploading = false;
+const fileIcon = t => /pdf/.test(t) ? "📄" : /^image/.test(t) ? "🖼️" : /word/.test(t) ? "📝" : /excel|spreadsheet/.test(t) ? "📊" : "📎";
+const kb = n => !n ? "" : n >= 1024 ? (n / 1024).toFixed(1) + " MB" : n + " KB";
+function renderAtt() {
+  const i = curId ? invById(curId) : null, list = curId ? (D.files?.[curId] || []) : [], edit = canEdit();
+  $("attList").innerHTML = list.map(f => `<div class="att"><span class="ic">${fileIcon(f.type || f.name)}</span>
+      <div class="nm"><b title="${esc(f.name)}">${esc(f.name)}</b><small class="muted">${[kb(f.kb), f.source === "Transporter link" ? "from transporter" : esc(f.by || ""), f.at ? dtStr(f.at) : ""].filter(Boolean).join(" · ")}</small></div>
+      <button class="chip" onclick="openFile('${curId}', '${esc(f.id)}')">Open</button>
+      ${edit ? `<button class="chip" onclick="removeAtt('${esc(f.id)}', this)">Remove</button>` : ""}</div>`).join("") +
+    pendingFiles.map((f, n) => `<div class="att pending"><span class="ic">${fileIcon(f.type)}</span>
+      <div class="nm"><b>${esc(f.name)}</b><small class="muted">${kb(Math.round(f.size / 1024))} · ${uploading ? "uploading…" : "will upload when you save"}</small></div>
+      ${uploading ? "" : `<button class="chip" onclick="pendingFiles.splice(${n},1);renderAtt()">✕</button>`}</div>`).join("") +
+    (!list.length && !pendingFiles.length ? `<p class="muted small" style="margin:4px 0">No files yet.</p>` : "");
+  $("attDrop").classList.toggle("hidden", !edit || (i && !OPEN(i.Status) && !["finance", "admin"].includes(role())));
+}
+// Photos are shrunk so they upload on a slow connection; other files go as they are
+async function prepFile(f) {
+  if (f.type.startsWith("image/") && f.size > 1.5e6) { try { f = await shrink(f); } catch {} }
+  return f;
+}
+function shrink(f) {
+  return new Promise((ok, fail) => {
+    const img = new Image(), url = URL.createObjectURL(f);
+    img.onload = () => { const sc = Math.min(1, 2000 / Math.max(img.width, img.height)), c = document.createElement("canvas");
+      c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(b => b ? ok(new File([b], f.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" })) : fail(), "image/jpeg", 0.85); };
+    img.onerror = () => { URL.revokeObjectURL(url); fail(); }; img.src = url;
+  });
+}
+async function addFiles(fl) {
+  $("attErr").textContent = "";
+  const bad = [];
+  for (let f of [...fl]) {
+    if (!OK_TYPE.test(f.type)) { bad.push(`${f.name}: only PDF, photos, Word or Excel`); continue; }
+    f = await prepFile(f);
+    if (f.size > MAX_MB * 1048576) { bad.push(`${f.name}: bigger than ${MAX_MB} MB`); continue; }
+    pendingFiles.push(f);
+  }
+  if (bad.length) $("attErr").textContent = "Skipped — " + bad.join("; ");
+  pendingFor = curId; renderAtt();
+  if (curId && pendingFiles.length) { await uploadAll(); await load(); }   // existing invoice: upload straight away
+}
+const b64 = f => new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = fail; r.readAsDataURL(f); });
+async function uploadAll() {
+  uploading = true; renderAtt();
+  let done = 0; const errs = [];
+  while (pendingFiles.length) {
+    const f = pendingFiles[0];
+    try {
+      const r = await api("attach", { id: curId, file: { name: f.name, type: f.type, data: await b64(f) } });
+      if (!r.ok) errs.push(`${f.name}: ${r.error}`); else done++;
+    } catch { errs.push(`${f.name}: no connection`); }
+    pendingFiles.shift(); renderAtt();
+  }
+  uploading = false;
+  if (errs.length) $("attErr").textContent = "Not uploaded — " + errs.join("; ");
+  if (done) toast(`${done} file${done === 1 ? "" : "s"} attached.`);
+}
+async function removeAtt(fileId, btn) {
+  if (!armOrConfirm(btn, "Tap again")) return;
+  try { const r = await api("removeAttachment", { id: curId, fileId }); if (!r.ok) return toast(r.error); toast("File removed."); await load(); }
+  catch { toast("No connection."); }
+}
+// Drag and drop files onto the box (computer)
+(() => { const d = $("attDrop");
+  ["dragenter", "dragover"].forEach(e => d.addEventListener(e, ev => { ev.preventDefault(); d.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(e => d.addEventListener(e, ev => { ev.preventDefault(); d.classList.remove("over"); }));
+  d.addEventListener("drop", ev => { if (ev.dataTransfer?.files?.length) addFiles(ev.dataTransfer.files); });
+})();
 
 /* ----- Team (admin) ----- */
 let users = [], newRole = "dispatch";
@@ -678,7 +769,8 @@ const DEMO = (() => {
   const history = invoices.map(i => ({ When: t0 - 3 * day, ID: i.ID, Who: "Demo", Action: "Logged", From: "", To: i.Status, Note: "" }));
   const users = [{ name: "Kenny Rodgers", role: "admin", active: true }, { name: "Dispatch Officer", role: "dispatch", active: true },
     { name: "Finance Officer", role: "finance", active: true }, { name: "Manager", role: "management", active: true }];
-  return { invoices, history, users, links: [] };
+  const files = { "INV-D2": [{ id: "FD1", name: "TE-0458 invoice.pdf", type: "application/pdf", kb: 214, at: t0 - 24 * day, by: "Tunduma Express (link)", source: "Transporter link" }] };
+  return { invoices, history, users, links: [], files };
 })();
 function demoApi(action, b, who) {
   const me = DEMO.users.find(u => u.name === who?.name);
@@ -689,7 +781,7 @@ function demoApi(action, b, who) {
   switch (action) {
     case "login": return { ok: true, role: me.role };
     case "changePin": return { ok: true };
-    case "data": return { ok: true, role: me.role, invoices: DEMO.invoices, history: DEMO.history, transporters };
+    case "data": return { ok: true, role: me.role, invoices: DEMO.invoices, history: DEMO.history, files: DEMO.files, transporters };
     case "saveInvoice": {
       const x = b.inv, n = v => v === "" ? "" : Number(String(v).replace(/[, ]/g, ""));
       const f = { ...x, Amount: n(x.Amount), "Agreed amount": n(x["Agreed amount"]), "Payment terms (days)": n(x["Payment terms (days)"]),
@@ -721,6 +813,9 @@ function demoApi(action, b, who) {
       DEMO.links.push({ token, transporter: b.transporter, active: true, created: now, createdBy: me.name, lastUsed: "" }); return { ok: true, token }; }
     case "toggleLink": { const k = DEMO.links.find(x => x.token === b.token); k.active = !k.active; return { ok: true }; }
     case "file": return { ok: false, error: "Files open once the real Sheet is connected." };
+    case "attach": { (DEMO.files[b.id] = DEMO.files[b.id] || []).push({ id: "F" + now + Math.random(), name: b.file.name, type: b.file.type,
+      kb: Math.round(b.file.data.length * 0.75 / 1024), at: now, by: me.name, source: "Staff" }); log(b.id, "Attached file", "", "", b.file.name); return { ok: true }; }
+    case "removeAttachment": { const l = DEMO.files[b.id] || [], f = l.find(x => x.id === b.fileId); l.splice(l.indexOf(f), 1); log(b.id, "Removed file", "", "", f.name); return { ok: true }; }
   }
   return { ok: false, error: "Unknown action." };
 }
