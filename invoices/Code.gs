@@ -475,6 +475,7 @@ function checkRegister() {
  */
 const E2E_REF = "E2E-TEST-001", E2E_ME = { Name: "E2E test", Role: "admin" };
 function e2eStart() {
+  if (PropertiesService.getScriptProperties().getProperty("E2E_TOKEN")) throw new Error("A test is already running — run e2eFinish / e2eCleanup first.");
   const t = transporters_().find(x => x.id && x.status === "Approved");
   if (!t) throw new Error("No Approved transporter in the register to test with.");
   const inv = saveInvoice_(E2E_ME, { Transporter: t.name, "Trip / container ref": E2E_REF, Route: "Dar → Lusaka (test)",
@@ -522,7 +523,8 @@ function e2eCleanup() {
   Object.keys(fids).forEach(fid => { try { DriveApp.getFileById(fid).setTrashed(true); files++; } catch (e) {} });
   del("Files", f => ids.includes(f["Invoice ID"]));
   const inv = del("Invoices", r => ids.includes(r.ID)), hist = del("History", h => ids.includes(h["Invoice ID"]));
-  const links = props.getProperty("E2E_NEW_LINK") === "yes" ? del("Links", l => l.Token === token) : 0;
+  // Links the test user made (never a real staff member's link)
+  const links = del("Links", l => l["Created by"] === E2E_ME.Name);
   props.deleteProperty("E2E_TOKEN"); props.deleteProperty("E2E_NEW_LINK");
   Logger.log(`Cleaned: ${inv} invoice row(s), ${hist} history row(s), ${links} link(s), ${files} file(s) moved to Drive trash`);
 }
