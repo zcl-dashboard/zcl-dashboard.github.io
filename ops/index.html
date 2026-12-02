@@ -2112,6 +2112,8 @@ function route() {
     document.querySelectorAll("#supTabs button").forEach(b => {
       if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash");
       else if (s.role === "clerk") b.classList.toggle("hidden", !CLERK_TABS.includes(b.dataset.tab));
+      // Supervisor/admin: show every tab again — a clerk may have used this phone before
+      else b.classList.toggle("hidden", b.classList.contains("admin-only") && s.role !== "admin");
     });
     if (s.role === "clerk" && !CLERK_TABS.includes(supTab)) supTab = "orders";
     if (s.role === "viewer" || wantTV) supTab = "dash";
@@ -2131,7 +2133,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-02a";
+const APP_VERSION = "2026-12-02b";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
