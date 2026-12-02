@@ -2128,6 +2128,19 @@ function route() {
 chips($("taskChips"), TASKS, task, v => task = v);
 chips($("sizeChips"), SIZES, size, v => size = v);
 route(); sync();
+
+// ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
+// Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
+const APP_VERSION = "2026-12-02a";
+async function checkForUpdate() {
+  try {
+    const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
+    const live = (html.match(/const APP_VERSION = "([^"]+)"/) || [])[1];
+    if (live && live !== APP_VERSION) location.reload();
+  } catch {}
+}
+setInterval(checkForUpdate, 5 * 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
 // Keep uploading in the background; supervisors' view refreshes itself every minute
 window.addEventListener("online", () => { toast("Back online — uploading…"); sync(); });
 setInterval(() => {
