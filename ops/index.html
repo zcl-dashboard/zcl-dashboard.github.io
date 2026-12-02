@@ -772,6 +772,8 @@ const names = v => Array.isArray(v) ? v.filter(Boolean) : String(v || "").split(
 const teamOps = a => a.operators || names(a.operator);
 const teamMachines = a => a.machines || names(a.machine);
 const ticked = cls => [...document.querySelectorAll("." + cls + ":checked")].map(b => b.value);
+// A container given to a named operator belongs to the team he is in; unassigned ones are for anyone
+const forTeam = (a, c) => !c.op || teamOps(a).includes(c.op);
 // Containers another team of the same order has done or is working on right now
 function takenByOthers(a) {
   const out = new Set();
@@ -888,7 +890,7 @@ function finishWork() {
   const btn = $("finishBtn");
   const n = a.containers.length;
   const taken = takenByOthers(a);
-  const notDone = (a.plan || []).filter(c => !a.containers.some(x => x.no === c.no) && !taken.has(c.no)).length;
+  const notDone = (a.plan || []).filter(c => forTeam(a, c) && !a.containers.some(x => x.no === c.no) && !taken.has(c.no)).length;
   if (!armOrConfirm(btn, notDone ? `${notDone} not done — tap again to finish` :
       n ? `Tap again to finish (${n} container${n > 1 ? "s" : ""})` : "No containers — tap again to finish")) return;
   btn.textContent = btn.dataset.label;
@@ -945,7 +947,7 @@ function renderRunning(a) {
     (a.comment ? `<div style="margin-top:8px;color:var(--text);font-size:14px">💬 ${esc(a.comment)}</div>` : "");
   const plan = a.plan || [];
   const doneNos = [...a.containers.map(c => c.no), ...takenByOthers(a)];
-  const left = plan.map((c, i) => ({ ...c, i })).filter(c => !doneNos.includes(c.no));
+  const left = plan.map((c, i) => ({ ...c, i })).filter(c => !doneNos.includes(c.no) && forTeam(a, c));
   $("planList").innerHTML = left.length ? left.map(c => `<button class="plan" onclick="startPlanned(${c.i})">
       <span><b>${esc(c.no)}</b><br><small class="muted">${c.size} · ${esc(c.task)}</small></span><span style="color:var(--go)">▶</span></button>`).join("")
     : plan.length ? `<p style="color:var(--go)">✓ Nothing left for this team — finish the work order below.</p>` : "";
@@ -1047,7 +1049,7 @@ async function renderOrders() {
         </summary>
         <div style="font-size:14px;margin-top:8px" class="muted">${x.id} · ${esc(x.machine ? x.machine + " (" + x.equipment + ")" : x.equipment)}${x.truck ? " · " + esc(x.truck) : ""} · assigned ${clock(x.assigned)} by ${esc(x.assignedBy)}</div>
         ${x.containers.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:6px">
-          <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
+          <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}${c.op ? " · 👷 " + esc(c.op) : ""}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         ${commentBox(x)}
         ${teamPicker(x)}
         ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
@@ -1070,7 +1072,7 @@ function paintClerkOrders(list) {
         <span class="st ${x.status.split(" ")[0]}" style="align-self:flex-start">${x.status}</span>
       </div>
       <div style="margin-top:8px">${left.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:4px">
-        <span>⬜ ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
+        <span>⬜ ${esc(c.no)} <small class="muted">${c.size}${c.op ? " · 👷 " + esc(c.op) : ""}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         <small class="muted">${left.length} container${left.length === 1 ? "" : "s"} to do${x.containers.length > left.length ? ` · ${x.containers.length - left.length} done` : ""}</small></div>
       ${commentBox(x)}
       ${teamPicker(x)}
@@ -1098,7 +1100,7 @@ function paintOperatorPicker() {
   const clerk = $("oClerk").value;
   const crew = fit(clerk ? crewPlusFree(clerk) : serverUsers.filter(u => u.active && u.role === "operator"));
   $("oOperator").innerHTML = !clerk ? `<p class="muted" style="margin:6px 0">Pick the clerk first.</p>`
-    : crew.length ? crew.map(u => tickBox("oO", u.name, esc(u.name) + tag(u), keep.has(u.name))).join("") +
+    : crew.length ? crew.map(u => tickBox("oO", u.name, esc(u.name) + tag(u), keep.has(u.name), 'onchange="renderDraft()"')).join("") +
       `<small class="muted">None ticked = ${esc(clerk)} chooses from his crew.</small>`
     : `<p class="muted" style="margin:6px 0">No ${types.length === 1 && OP_KINDS[types[0]] ? OP_KINDS[types[0]] + "s" : "operators"} in ${esc(clerk)}'s crew — set crews in 👥 Team. ${esc(clerk)} can still start the order once he has some.</p>`;
 }
@@ -1159,7 +1161,8 @@ function teamPicker(x) {
   const freeMs = msState.filter(m => !m.down && !m.busy);
   const takenNos = new Set(mine.flatMap(a => [...a.containers.map(c => c.no), ...(a.current ? [a.current.no] : [])]));
   const left = x.containers.filter(c => !c.done && !takenNos.has(c.no)).length;
-  const pre = !mine.length;     // nothing running yet: tick everyone (one team); untick to split into teams
+  const perOp = x.containers.some(c => c.op && !c.done);
+  const pre = !mine.length && !perOp;     // nothing running yet: tick everyone (one team); untick to split into teams
   const teams = mine.map(a => `<button class="big go" style="margin-top:10px;padding:14px" onclick="openWork('${a.id}')">⏱ Open — ${esc(a.operator)}${a.machine ? " · " + esc(a.machine) : ""}</button>`).join("");
   if (x.status === "In progress" && !mine.length) return `<p class="muted" style="margin:10px 0 0">In progress on another phone.</p>`;
   if (!freeOps.length || (orderMs.length && !freeMs.length) || !left)
@@ -1171,6 +1174,7 @@ function teamPicker(x) {
     ${orderMs.length ? `<div class="role-h">Machines</div>` + msState.map(m => tickBox("tmm-" + x.id, m.n, esc(m.n) + (m.down ? ` <small class="muted">— ${m.down}</small>` : m.busy ? ` <small class="muted">— with another team</small>` : ""),
       !m.down && !m.busy && (pre || freeMs.length === 1), m.down || m.busy ? "disabled" : "")).join("") : ""}
     ${pre && (freeOps.length > 1 || freeMs.length > 1) ? `<small class="muted">Tick all = one team works the whole order. Tick some, start, then start another team with the rest.</small>` : ""}
+    ${perOp && freeOps.length > 1 ? `<small class="muted">Containers are given per operator — tick one operator and his machine, ▶ Start, then do the next. Each sees only his containers.</small>` : ""}
     <button class="big go" style="margin-top:10px;padding:16px" onclick="beginWork('${x.id}')">▶ ${mine.length ? "Start another team" : "Start"}</button>
   </div>`;
 }
@@ -1347,10 +1351,17 @@ function addDraft() {
   renderDraft();
 }
 function removeDraft(i) { draft.splice(i, 1); renderDraft(); }
+// Each container can be given to one of the ticked operators (container A → operator A, B → B…),
+// or left on "any operator" for whichever team gets to it first.
 function renderDraft() {
+  const ops = ticked("oO");
+  draft.forEach(c => { if (c.op && !ops.includes(c.op)) c.op = ""; });
   $("oList").innerHTML = draft.length ? `<small class="muted">${draft.length} container${draft.length > 1 ? "s" : ""} · ${taskSummary(draft)}</small>` +
-    draft.map((c, i) => `<div class="job" style="align-items:center"><span>${esc(c.no)} <small class="muted">${c.size} · ${c.task}</small></span>
-      <button class="chip" onclick="removeDraft(${i})">✕</button></div>`).join("") : "";
+    draft.map((c, i) => `<div class="job" style="align-items:center;gap:8px"><span style="flex:1">${esc(c.no)} <small class="muted">${c.size} · ${esc(c.task)}</small>
+      ${ops.length > 1 ? `<br><select style="margin-top:6px;padding:8px" onchange="draft[${i}].op=this.value">
+        <option value="">👷 any operator</option>${ops.map(n => `<option value="${esc(n)}" ${c.op === n ? "selected" : ""}>👷 ${esc(n)}</option>`).join("")}</select>` : ""}</span>
+      <button class="chip" onclick="removeDraft(${i})">✕</button></div>`).join("") +
+    (ops.length > 1 ? `<small class="muted">Pick who does each container, or leave "any operator".</small>` : "") : "";
 }
 
 async function assignOrder() {
@@ -2223,7 +2234,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-02e";
+const APP_VERSION = "2026-12-02f";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
