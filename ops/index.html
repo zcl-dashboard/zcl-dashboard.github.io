@@ -103,6 +103,10 @@
   .tl-key i { display: inline-block; width: 14px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
   @media (max-width: 560px) { .tl-row { grid-template-columns: 92px minmax(0, 1fr); } .tl-axis { margin-left: 102px; } }
   .role-h { margin: 14px 0 4px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--brand); }
+.ticks{background:var(--bg);border-radius:10px;padding:6px 12px;max-height:260px;overflow:auto}
+.tick{display:flex;gap:10px;align-items:center;margin:6px 0;font-size:15px;color:var(--text)}
+.tick input{width:20px;height:20px;flex:none}
+.tick.off{opacity:.45}
 </style>
 </head>
 <body>
@@ -190,6 +194,7 @@
       <div class="chips" id="sizeChips"></div>
       <label>Task</label>
       <div class="chips" id="taskChips"></div>
+      <input id="taskOther" class="hidden" placeholder="What is the task? e.g. Re-stacking, Inspection" style="margin-top:8px">
       <button class="big go" onclick="startContainer()">▶ Start this container</button>
     </details>
     <div class="err" id="ctrErr"></div>
@@ -251,10 +256,10 @@
         <label>Clerk</label>
         <select id="oClerk" onchange="paintOperatorPicker()"></select>
       </div>
-      <label>Machine</label>
-      <select id="oEquip" onchange="paintOperatorPicker()"></select>
-      <label>Operator</label>
-      <select id="oOperator"></select>
+      <label>Machines <small class="muted">(tick one or more)</small></label>
+      <div id="oEquip" class="ticks"></div>
+      <label>Operators <small class="muted">(optional — tick one or more, or let the clerk choose)</small></label>
+      <div id="oOperator" class="ticks"></div>
       <label>Truck / wagon ref (optional)</label>
       <input id="oTruck" placeholder="e.g. T123 ABC">
 
@@ -266,6 +271,7 @@
         <div class="chips" id="oSizeChips"></div>
         <label>Task</label>
         <div class="chips" id="oTaskChips"></div>
+        <input id="oTaskOther" class="hidden" placeholder="What is the task? e.g. Re-stacking, Inspection" style="margin-top:8px">
         <button class="chip" style="margin-top:12px;width:100%" onclick="addDraft()">+ Add container to order</button>
         <div id="oList" style="margin-top:8px"></div>
       </div>
@@ -465,6 +471,9 @@ const store = {
 const $ = id => document.getElementById(id);
 let task = TASKS[0], size = SIZES[0], tick = null;
 
+// "Other" task: show a box to type what the task actually is
+function otherBox(id, v) { $(id).classList.toggle("hidden", v !== "Other"); if (v === "Other") $(id).focus(); }
+const taskName = (pick, id) => pick === "Other" ? ($(id).value.trim() || "") : pick;
 function chips(el, list, current, onPick) {
   el.innerHTML = "";
   list.forEach(v => {
@@ -757,46 +766,66 @@ function paintMyOrders() {
   }).join("") : `<p class="muted">No orders assigned to you right now. Ask the data clerk, then tap ↻ Refresh.</p>`;
 }
 
+// A team = the operator(s) and machine(s) the clerk ticked on the order card.
+// One order can have several teams running at once; each team has its own timer.
+const names = v => Array.isArray(v) ? v.filter(Boolean) : String(v || "").split(/\s*,\s*/).filter(Boolean);
+const teamOps = a => a.operators || names(a.operator);
+const teamMachines = a => a.machines || names(a.machine);
+const ticked = cls => [...document.querySelectorAll("." + cls + ":checked")].map(b => b.value);
+// Containers another team of the same order has done or is working on right now
+function takenByOthers(a) {
+  const out = new Set();
+  Object.values(getActives()).filter(x => x.orderId === a.orderId && x.id !== a.id)
+    .forEach(x => { x.containers.forEach(c => out.add(c.no)); if (x.current) out.add(x.current.no); });
+  return out;
+}
 function beginWork(orderId) {
   const orders = store.get("deskOrders", []), o = orders.find(x => x.id === orderId);
   if (!o) return toast("Order not found — tap ↻ Refresh.");
-  if (!o.operator) {
-    const pick = $("op-" + o.id) && $("op-" + o.id).value;
-    if (!pick) return toast("Pick the operator for this order first.");
-    o.operator = pick;   // saved to the Sheet below, once the checks pass
-  }
-  const busy = Object.values(getActives()).find(a => a.operator === o.operator);
-  if (busy) return toast(`${o.operator} is already on a running work order — finish it first.`);
-  if (o.machine) {
-    const m = store.get("machines", []).find(x => x.name === o.machine);
+  const ops = ticked("tm-" + o.id), ms = ticked("tmm-" + o.id);
+  if (!ops.length) return toast("Tick the operator(s) for this team first.");
+  if (names(o.machine).length && !ms.length) return toast("Tick the machine(s) for this team first.");
+  const running = Object.values(getActives());
+  const busyOp = ops.find(n => running.some(a => teamOps(a).includes(n)));
+  if (busyOp) return toast(`${busyOp} is already on a running work order — finish it first.`);
+  const machines = store.get("machines", []);
+  for (const n of ms) {
+    const m = machines.find(x => x.name === n);
     if (m && (m.status === "Breakdown" || m.status === "Service"))
-      return toast(`${o.machine} is on ${m.status.toLowerCase()} — set it Available in 🚜 Machines first.`);
-    const other = Object.values(getActives()).find(a => a.machine === o.machine);
-    if (other) return toast(`${o.machine} is already working with ${other.operator}.`);
+      return toast(`${n} is on ${m.status.toLowerCase()} — set it Available in 🚜 Machines first.`);
+    const other = running.find(a => teamMachines(a).includes(n));
+    if (other) return toast(`${n} is already working with ${other.operator}.`);
   }
   const s = store.get("session");
-  // Idle gap = time since this operator's last finished work order today (blank for the first one)
-  const today = new Date().toDateString();
-  const lastEnd = store.get("jobs", []).filter(j => j.operator === o.operator && new Date(j.end).toDateString() === today)
-    .reduce((m, j) => Math.max(m, j.end), 0);
+  // Idle gap per operator = time since his last finished work order today (blank for the first one)
+  const today = new Date().toDateString(), idle = {};
+  ops.forEach(n => {
+    const lastEnd = store.get("jobs", []).filter(j => j.operator === n && new Date(j.end).toDateString() === today).reduce((m, j) => Math.max(m, j.end), 0);
+    idle[n] = lastEnd ? +((Date.now() - lastEnd) / 60000).toFixed(1) : "";
+  });
+  const types = [...new Set(ms.map(n => (machines.find(x => x.name === n) || {}).type).filter(Boolean))];
   setActive({
     id: "WO-" + Date.now().toString(36).toUpperCase(),
-    operator: o.operator, by: s.name, loginAt: null,
-    idleBefore: lastEnd ? +((Date.now() - lastEnd) / 60000).toFixed(1) : "",
+    operator: ops.join(" + "), operators: ops, by: s.name, loginAt: null, idle,
+    idleBefore: idle[ops[0]],
     orderId: o.id, customer: o.customer, assignedAt: o.assigned, comment: o.comment || "",
     task: taskSummary(o.containers.filter(c => !c.done)),
-    equipment: o.equipment, machine: o.machine || "", truck: o.truck,
+    equipment: types.join(", ") || o.equipment, machine: ms.join(", "), machines: ms, truck: o.truck,
     start: Date.now(),
     plan: o.containers.filter(c => !c.done),   // the supervisor's list still to do
     containers: [],   // finished containers, each with its own start/end
     current: null     // the container being worked on right now
   });
+  // The order keeps everyone who has worked on it
+  const all = [...new Set([...names(o.operator), ...ops])];
+  if (all.length !== names(o.operator).length) { o.operator = all.join(", "); api("setOperator", { id: o.id, operator: o.operator }).catch(() => {}); }
   o.status = "In progress"; store.set("deskOrders", orders);   // save the change to the cached list
-  if (o.operator) api("setOperator", { id: o.id, operator: o.operator }).catch(() => {});
-  api("startOrder", { id: o.id }).catch(() => {});   // everyone sees "In progress"
-  if (o.machine) { const ms = store.get("machines", []); const m = ms.find(x => x.name === o.machine); if (m) { m.status = "In use"; store.set("machines", ms); } }
-  route(); pushLive(o.operator, getActive());
+  api("startOrder", { id: o.id, machines: ms }).catch(() => {});   // everyone sees "In progress"
+  ms.forEach(n => { const m = machines.find(x => x.name === n); if (m) m.status = "In use"; }); store.set("machines", machines);
+  route(); liveAll(getActive());
 }
+// Live tab: one line per operator in the team
+function liveAll(a, done) { teamOps(a).forEach(n => pushLive(n, done ? null : { ...a, operator: n })); }
 
 // ---- Containers inside a work order ----
 // Tapped from the supervisor's list
@@ -809,17 +838,20 @@ function startContainer() {
   if (store.get("session")?.role === "clerk") return;   // not allowed for clerks
   const no = $("container").value.trim().toUpperCase();
   if (!no) { $("ctrErr").textContent = "Enter the container number."; return; }
-  if (beginContainer(no, size, task)) $("container").value = "";
+  const t = taskName(task, "taskOther");
+  if (!t) { $("taskOther").focus(); $("ctrErr").textContent = "Type what the task is (you picked Other)."; return; }
+  if (beginContainer(no, size, t)) $("container").value = "";
 }
 function beginContainer(no, cSize, cTask) {
   const a = getActive();
   if (a.containers.some(c => c.no === no)) { $("ctrErr").textContent = "This container is already done in this work order."; return false; }
+  if (takenByOthers(a).has(no)) { $("ctrErr").textContent = "Another team is on this container."; route(); return false; }
   $("ctrErr").textContent = "";
   // Gap since the previous container finished (or since the work order began)
   const prevEnd = a.containers.length ? a.containers[a.containers.length - 1].end : a.start;
   a.current = { no, size: cSize, task: cTask, start: Date.now(), gapBefore: +((Date.now() - prevEnd) / 60000).toFixed(1) };
   setActive(a);
-  route(); pushLive(a.operator, a);
+  route(); liveAll(a);
   return true;
 }
 function doneContainer() {
@@ -829,7 +861,7 @@ function doneContainer() {
   a.containers.push({ ...a.current, end, minutes: +((end - a.current.start) / 60000).toFixed(1) });
   a.current = null;
   setActive(a);
-  route(); pushLive(a.operator, a);
+  route(); liveAll(a);
 }
 
 // In-app messages instead of pop-ups (pop-ups get blocked in some browsers)
@@ -855,7 +887,8 @@ function finishWork() {
   if (a.current) return toast("Mark the current container as done first.");
   const btn = $("finishBtn");
   const n = a.containers.length;
-  const notDone = (a.plan || []).filter(c => !a.containers.some(x => x.no === c.no)).length;
+  const taken = takenByOthers(a);
+  const notDone = (a.plan || []).filter(c => !a.containers.some(x => x.no === c.no) && !taken.has(c.no)).length;
   if (!armOrConfirm(btn, notDone ? `${notDone} not done — tap again to finish` :
       n ? `Tap again to finish (${n} container${n > 1 ? "s" : ""})` : "No containers — tap again to finish")) return;
   btn.textContent = btn.dataset.label;
@@ -865,15 +898,22 @@ function finishWork() {
   store.set("deskOrders", store.get("deskOrders", []).map(o => {
     if (o.id !== a.orderId) return o;
     o.containers.forEach(c => { if (a.containers.some(x => x.no === c.no)) c.done = true; });
-    o.status = o.containers.some(c => !c.done) ? "Part done" : "Done";
+    const others = Object.values(getActives()).some(x => x.orderId === o.id && x.id !== a.id);
+    o.status = others ? "In progress" : o.containers.some(c => !c.done) ? "Part done" : "Done";
     return o;
   }));
   delete a.plan;
-  const job = { ...a, end, minutes: +((end - a.start) / 60000).toFixed(1), delay: $("delay").value, synced: false };
-  const jobs = store.get("jobs", []); jobs.push(job); store.set("jobs", jobs);
+  // One record per operator: each is credited with the team's containers. Reports count a container once
+  // for the yard totals (same container + same start time = one container).
+  const ops = teamOps(a), base = { ...a, end, minutes: +((end - a.start) / 60000).toFixed(1), delay: $("delay").value, synced: false };
+  delete base.operators; delete base.idle;
+  const jobs = store.get("jobs", []);
+  ops.forEach((op, i) => jobs.push({ ...base, id: ops.length > 1 ? `${a.id}-${i + 1}` : a.id, operator: op,
+    team: ops.length > 1 ? ops.join(" + ") : "", idleBefore: a.idle ? a.idle[op] : a.idleBefore }));
+  store.set("jobs", jobs);
   removeActive(a.id); $("delay").value = "";
   toast(`Saved: ${a.operator} · ${n} container${n === 1 ? "" : "s"} · ${fmt(end - a.start)}`);
-  route(); pushLive(a.operator, null); sync();
+  route(); liveAll(a, true); sync();
 }
 
 // ---- Screens ----
@@ -901,14 +941,14 @@ function renderNewJob() {
 function renderRunning(a) {
   // Clerks may only work the containers the supervisor put on the order
   $("extraCtr").classList.toggle("hidden", store.get("session")?.role === "clerk");
-  $("runInfo").innerHTML = `<b style="font-size:20px;color:var(--text)">${esc(a.operator)}</b><br>${esc(a.customer || a.task)} · ${esc(a.machine || a.equipment)}${a.truck ? " · " + esc(a.truck) : ""}` +
+  $("runInfo").innerHTML = `<b style="font-size:20px;color:var(--text)">${esc(a.operator)}</b><br>${esc(a.customer || a.task)} · 🚜 ${esc(a.machine || a.equipment)}${a.truck ? " · " + esc(a.truck) : ""}` +
     (a.comment ? `<div style="margin-top:8px;color:var(--text);font-size:14px">💬 ${esc(a.comment)}</div>` : "");
   const plan = a.plan || [];
-  const doneNos = a.containers.map(c => c.no);
+  const doneNos = [...a.containers.map(c => c.no), ...takenByOthers(a)];
   const left = plan.map((c, i) => ({ ...c, i })).filter(c => !doneNos.includes(c.no));
   $("planList").innerHTML = left.length ? left.map(c => `<button class="plan" onclick="startPlanned(${c.i})">
       <span><b>${esc(c.no)}</b><br><small class="muted">${c.size} · ${esc(c.task)}</small></span><span style="color:var(--go)">▶</span></button>`).join("")
-    : plan.length ? `<p style="color:var(--go)">✓ All listed containers done — finish the work order below.</p>` : "";
+    : plan.length ? `<p style="color:var(--go)">✓ Nothing left for this team — finish the work order below.</p>` : "";
   $("runStart").textContent = "Started " + clock(a.start);
 
   // Show either "start next container" or the running container
@@ -953,6 +993,9 @@ const nice = t => new Date(t).toLocaleDateString([], { weekday: "short", day: "n
 let draft = [], oSize = SIZES[0], oTask = TASKS[0];
 const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? m + " min" : m < 1440 ? (m / 60).toFixed(1) + " h" : Math.round(m / 1440) + " d"; };
+// A team's work is saved once per operator. For yard totals count each container / work order once.
+const uniqC = l => { const k = new Set(); return l.filter(c => { const x = c.no + "|" + c.start; return k.has(x) ? false : (k.add(x), true); }); };
+const uniqJ = l => { const k = new Set(); return l.filter(j => { const x = (j.orderId || j.id) + "|" + j.start; return k.has(x) ? false : (k.add(x), true); }); };
 const taskSummary = list => {
   const n = {}; list.forEach(c => n[c.task] = (n[c.task] || 0) + 1);
   return Object.entries(n).map(([t, k]) => `${k} ${t.toLowerCase()}`).join(" · ");
@@ -960,7 +1003,7 @@ const taskSummary = list => {
 
 async function renderOrders() {
   chips($("oSizeChips"), SIZES, oSize, v => oSize = v);
-  chips($("oTaskChips"), TASKS, oTask, v => oTask = v);
+  chips($("oTaskChips"), TASKS, oTask, v => { oTask = v; otherBox("oTaskOther", v); });
   paintMachinePicker(); loadMachines().then(paintMachinePicker);
   renderDraft();
   $("ordList").innerHTML = `<p class="muted">Loading…</p>`;
@@ -999,14 +1042,14 @@ async function renderOrders() {
                  : x.status === "Assigned" ? `waiting ${ago(x.assigned)}` : "";
       return `<details class="job" style="display:block" ${!x.operator && (x.status === "Assigned" || x.status === "Part done") ? "open" : ""}>
         <summary style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;list-style:none">
-          <div><b>${esc(x.customer)}</b><br><small class="muted">${x.operator ? esc(x.operator) : "operator not chosen"}${x.clerk ? " · clerk " + esc(x.clerk) : ""} · ${done}/${x.containers.length} containers · ${wait}${x.comment ? " · 💬" : ""}</small></div>
+          <div><b>${esc(x.customer)}</b><br><small class="muted">${x.operator ? esc(x.operator) : "operators not chosen"}${x.clerk ? " · clerk " + esc(x.clerk) : ""} · ${done}/${x.containers.length} containers · ${wait}${x.comment ? " · 💬" : ""}</small></div>
           <div style="text-align:right"><span class="st ${x.status.split(" ")[0]}">${x.status}</span>${startBtn(x)}</div>
         </summary>
         <div style="font-size:14px;margin-top:8px" class="muted">${x.id} · ${esc(x.machine ? x.machine + " (" + x.equipment + ")" : x.equipment)}${x.truck ? " · " + esc(x.truck) : ""} · assigned ${clock(x.assigned)} by ${esc(x.assignedBy)}</div>
         ${x.containers.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:6px">
           <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
-        ${opChooser(x)}
         ${commentBox(x)}
+        ${teamPicker(x)}
         ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
         ${isAdmin() && !Object.values(getActives()).some(a => a.orderId === x.id) ? `<button class="chip" id="rm-${x.id}" style="margin-top:10px;border-color:var(--stop);color:var(--stop)" onclick="removeOrder('${x.id}')">🗑 Remove order</button>` : ""}
       </details>`;
@@ -1019,24 +1062,18 @@ function paintClerkOrders(list) {
   const open = list.filter(x => ["Assigned", "In progress", "Part done"].includes(x.status));
   $("ordList").innerHTML = open.length ? open.map(x => {
     const left = x.containers.filter(c => !c.done);
-    const mine = Object.values(getActives()).find(a => a.orderId === x.id);
-    const btn = mine ? `<button class="big go" style="margin-top:12px;padding:16px" onclick="openWork('${mine.id}')">⏱ Open — running</button>`
-      : x.status === "In progress" ? `<p class="muted" style="margin:10px 0 0">In progress on another phone.</p>`
-      : `<button class="big go" style="margin-top:12px;padding:16px" onclick="beginWork('${x.id}')">▶ Start</button>`;
     return `<div class="card" style="background:var(--bg);margin:10px 0 0">
       <div style="display:flex;justify-content:space-between;gap:8px">
         <div><b style="font-size:18px">${esc(x.customer)}</b><br>
           <small class="muted">🚜 ${esc(x.machine || x.equipment)}${x.truck ? " · " + esc(x.truck) : ""}</small><br>
-          <small class="muted">👷 ${x.operator ? esc(x.operator) : "operator not chosen yet"}</small></div>
+          <small class="muted">👷 ${x.operator ? esc(x.operator) : "operators not chosen yet"}</small></div>
         <span class="st ${x.status.split(" ")[0]}" style="align-self:flex-start">${x.status}</span>
       </div>
       <div style="margin-top:8px">${left.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:4px">
         <span>⬜ ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         <small class="muted">${left.length} container${left.length === 1 ? "" : "s"} to do${x.containers.length > left.length ? ` · ${x.containers.length - left.length} done` : ""}</small></div>
-      ${x.comment ? `<div style="margin-top:10px;padding:10px;border-radius:10px;background:var(--card);border-left:3px solid var(--brand);font-size:14px">
-        💬 <b>Supervisor:</b> ${esc(x.comment)}<br><small class="muted">${esc(x.commentBy || "")}</small></div>` : ""}
-      ${opChooser(x)}
-      ${btn}
+      ${commentBox(x)}
+      ${teamPicker(x)}
     </div>`;
   }).join("") : `<p class="muted">No orders for you right now. Tap ↻ Refresh when the supervisor gives you one.</p>`;
 }
@@ -1046,25 +1083,24 @@ function paintClerkOrders(list) {
 const crewOf = clerk => serverUsers.filter(u => u.active && u.role === "operator" && u.clerk === clerk);
 const freeOps = () => serverUsers.filter(u => u.active && u.role === "operator" && !u.clerk);
 const crewPlusFree = clerk => [...crewOf(clerk), ...freeOps()];
+const tickBox = (cls, value, label, on, extra = "") => `<label class="tick ${extra.includes("disabled") ? "off" : ""}">
+  <input type="checkbox" class="${cls}" value="${esc(value)}" ${on ? "checked" : ""} ${extra}><span>${label}</span></label>`;
+// Machines ticked on the New order form (objects from the machine list, or {type} before machines are listed)
+function tickedMachines() {
+  const list = store.get("machines", []);
+  return ticked("oM").map(v => list.find(m => m.name === v) || { name: "", type: v });
+}
 function paintOperatorPicker() {
-  const me = store.get("session"), keep = $("oOperator").value;
-  const mc = store.get("machines", []).find(x => x.name === $("oEquip").value);
-  const type = mc ? mc.type : $("oEquip").value;
-  const fit = l => l.filter(u => fitsMachine(u, type));
-  const tag = u => (OP_KINDS[u.kind] ? "" : " (type not set)") + (u.clerk ? "" : " (no crew yet)");
-  if (me.role === "clerk") {
-    const crew = fit(crewOf(me.name));                 // a clerk only ever sees his own crew
-    $("oOperator").innerHTML = crew.length ? `<option value="">— pick ${OP_KINDS[type] ? "a " + OP_KINDS[type] : "an operator"} —</option>` + crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${tag(x)}</option>`).join("")
-      : `<option value="">${OP_KINDS[type] ? "No " + OP_KINDS[type] + "s" : "No operators"} assigned to you yet — ask the supervisor</option>`;
-  } else {
-    // Supervisor: the clerk picks the operator later, or the supervisor can pick one from that clerk's crew now
-    const clerk = $("oClerk").value;
-    const crew = fit(clerk ? crewPlusFree(clerk) : serverUsers.filter(u => u.active && u.role === "operator"));
-    $("oOperator").innerHTML = (clerk ? `<option value="">— let ${esc(clerk)} choose —</option>` : `<option value="">— pick a clerk first, or an operator —</option>`) +
-      crew.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${tag(x)}${!clerk && x.clerk ? " · " + esc(x.clerk) : ""}</option>`).join("") +
-      (clerk && !crew.length ? `<option value="" disabled>No ${OP_KINDS[type] ? OP_KINDS[type] + "s" : "operators"} available — set crews in 👥 Team</option>` : "");
-  }
-  if (keep && [...$("oOperator").options].some(o => o.value === keep)) $("oOperator").value = keep;
+  const keep = new Set(ticked("oO"));
+  const types = [...new Set(tickedMachines().map(m => m.type))];
+  const fit = l => types.length ? l.filter(u => types.some(t => fitsMachine(u, t))) : l;
+  const tag = u => (OP_KINDS[u.kind] ? ` <small class="muted">${OP_KINDS[u.kind]}</small>` : " <small class=\"muted\">(type not set)</small>") + (u.clerk ? "" : " <small class=\"muted\">(no crew yet)</small>");
+  const clerk = $("oClerk").value;
+  const crew = fit(clerk ? crewPlusFree(clerk) : serverUsers.filter(u => u.active && u.role === "operator"));
+  $("oOperator").innerHTML = !clerk ? `<p class="muted" style="margin:6px 0">Pick the clerk first.</p>`
+    : crew.length ? crew.map(u => tickBox("oO", u.name, esc(u.name) + tag(u), keep.has(u.name))).join("") +
+      `<small class="muted">None ticked = ${esc(clerk)} chooses from his crew.</small>`
+    : `<p class="muted" style="margin:6px 0">No ${types.length === 1 && OP_KINDS[types[0]] ? OP_KINDS[types[0]] + "s" : "operators"} in ${esc(clerk)}'s crew — set crews in 👥 Team. ${esc(clerk)} can still start the order once he has some.</p>`;
 }
 // ---- Crews: tick the operators who work under a clerk ----
 function paintCrewClerks() {
@@ -1105,14 +1141,38 @@ async function saveCrew() {
   } catch { $("crewErr").textContent = "No connection — try again."; }
 }
 
-// Operator chooser shown on an order that has a clerk but no operator yet
-function opChooser(x) {
+// Team picker on an open order: the clerk ticks who and which machines work now, then ▶ Start.
+// Tick everyone for one team on the whole order, or tick part of them and ▶ Start another team for the rest.
+function teamPicker(x) {
   const me = store.get("session");
-  if (!canRun() || x.operator || !(x.status === "Assigned" || x.status === "Part done")) return "";
-  const crew = (me.role === "clerk" ? crewOf(me.name) : crewPlusFree(x.clerk)).filter(u => fitsMachine(u, x.equipment));
-  return `<div style="margin-top:10px"><label style="margin-top:0">${OP_KINDS[x.equipment] || "Operator"} for this order</label>
-    <select id="op-${x.id}">${crew.length ? `<option value="">— pick an operator —</option>` + crew.map(u => `<option value="${esc(u.name)}">${esc(u.name)}${OP_KINDS[u.kind] ? "" : " (type not set)"}${u.clerk ? "" : " (no crew yet)"}</option>`).join("")
-      : `<option value="">No ${OP_KINDS[x.equipment] ? OP_KINDS[x.equipment] + "s" : "operators"} assigned yet — ask the supervisor</option>`}</select></div>`;
+  if (!canRun() || !["Assigned", "In progress", "Part done"].includes(x.status)) return "";
+  const running = Object.values(getActives()), mine = running.filter(a => a.orderId === x.id);
+  const busyOps = new Set(running.flatMap(teamOps)), busyMs = new Set(running.flatMap(teamMachines));
+  const machines = store.get("machines", []);
+  const orderMs = names(x.machine), types = orderMs.length ? orderMs.map(n => (machines.find(m => m.name === n) || {}).type).filter(Boolean) : names(x.equipment);
+  // Operators: the ones the supervisor named, else the clerk's crew that can drive these machines
+  let ops = names(x.operator).length ? names(x.operator)
+    : (me.role === "clerk" ? crewOf(me.name) : crewPlusFree(x.clerk)).filter(u => !types.length || types.some(t => fitsMachine(u, t))).map(u => u.name);
+  if (me.role === "clerk") { const crew = crewOf(me.name).map(u => u.name); ops = ops.filter(n => crew.includes(n)); }
+  const freeOps = ops.filter(n => !busyOps.has(n));
+  const msState = orderMs.map(n => { const m = machines.find(y => y.name === n); return { n, down: m && (m.status === "Breakdown" || m.status === "Service") ? m.status : "", busy: busyMs.has(n) }; });
+  const freeMs = msState.filter(m => !m.down && !m.busy);
+  const takenNos = new Set(mine.flatMap(a => [...a.containers.map(c => c.no), ...(a.current ? [a.current.no] : [])]));
+  const left = x.containers.filter(c => !c.done && !takenNos.has(c.no)).length;
+  const pre = !mine.length;     // nothing running yet: tick everyone (one team); untick to split into teams
+  const teams = mine.map(a => `<button class="big go" style="margin-top:10px;padding:14px" onclick="openWork('${a.id}')">⏱ Open — ${esc(a.operator)}${a.machine ? " · " + esc(a.machine) : ""}</button>`).join("");
+  if (x.status === "In progress" && !mine.length) return `<p class="muted" style="margin:10px 0 0">In progress on another phone.</p>`;
+  if (!freeOps.length || (orderMs.length && !freeMs.length) || !left)
+    return teams || `<p class="muted" style="margin:10px 0 0">${!ops.length ? "No operators in your crew for these machines — ask the supervisor." : !left ? "" : !freeOps.length ? "All operators are busy." : "No machine free — " + msState.map(m => `${esc(m.n)} ${m.down ? m.down.toLowerCase() : "busy"}`).join(", ") + "."}</p>`;
+  return teams + `<div style="margin-top:12px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px">
+    <b style="font-size:15px">${mine.length ? "Another team" : "Who is working?"}</b>
+    <div class="role-h" style="margin-top:6px">Operators</div>
+    ${freeOps.map(n => tickBox("tm-" + x.id, n, esc(n), pre || freeOps.length === 1)).join("")}
+    ${orderMs.length ? `<div class="role-h">Machines</div>` + msState.map(m => tickBox("tmm-" + x.id, m.n, esc(m.n) + (m.down ? ` <small class="muted">— ${m.down}</small>` : m.busy ? ` <small class="muted">— with another team</small>` : ""),
+      !m.down && !m.busy && (pre || freeMs.length === 1), m.down || m.busy ? "disabled" : "")).join("") : ""}
+    ${pre && (freeOps.length > 1 || freeMs.length > 1) ? `<small class="muted">Tick all = one team works the whole order. Tick some, start, then start another team with the rest.</small>` : ""}
+    <button class="big go" style="margin-top:10px;padding:16px" onclick="beginWork('${x.id}')">▶ ${mine.length ? "Start another team" : "Start"}</button>
+  </div>`;
 }
 
 // ---- Machines: which forklifts / reach stackers can be used right now ----
@@ -1163,11 +1223,12 @@ async function addMachine() {
 // Order form: pick a listed machine (broken-down / in-service ones can't be picked).
 // Until machines are listed, the old equipment-type list is shown so nothing stops working.
 function paintMachinePicker() {
-  const list = store.get("machines", []), keep = $("oEquip").value;
+  const list = store.get("machines", []), keep = new Set(ticked("oM"));
+  const on = 'onchange="paintOperatorPicker()"';
   $("oEquip").innerHTML = list.length
-    ? `<option value="">— pick a machine —</option>` + list.map(m => `<option value="${esc(m.name)}" ${m.status === "Breakdown" || m.status === "Service" ? "disabled" : ""}>${esc(m.name)} · ${esc(m.type)} — ${m.status}</option>`).join("")
-    : EQUIPMENT.map(e => `<option>${e}</option>`).join("");
-  if (keep && [...$("oEquip").options].some(o => o.value === keep && !o.disabled)) $("oEquip").value = keep;
+    ? list.map(m => { const down = m.status === "Breakdown" || m.status === "Service";
+        return tickBox("oM", m.name, `${esc(m.name)} <small class="muted">${esc(m.type)} — ${m.status}</small>`, keep.has(m.name) && !down, on + (down ? " disabled" : "")); }).join("")
+    : EQUIPMENT.map(e => tickBox("oM", e, esc(e), keep.has(e), on)).join("");
 }
 
 // ---- Machine availability report (from the Sheet's MachineLog) ----
@@ -1225,8 +1286,6 @@ function startBtn(x) {
   const mine = Object.values(getActives()).find(a => a.orderId === x.id);
   if (mine) return `<br><button class="chip" style="margin-top:6px;border-color:var(--go);color:var(--go)"
     onclick="event.preventDefault();openWork('${mine.id}')">⏱ Open</button>`;
-  if (x.status === "Assigned" || x.status === "Part done") return `<br><button class="chip" style="margin-top:6px;background:var(--go);color:#fff;border-color:var(--go)"
-    onclick="event.preventDefault();beginWork('${x.id}')">▶ Start</button>`;
   return "";
 }
 // The work orders running on this phone, each with a live timer
@@ -1281,7 +1340,9 @@ function addDraft() {
   if (!no) return $("oErr").textContent = "Enter the container number.";
   if (draft.some(c => c.no === no)) return $("oErr").textContent = `${no} is already in this order.`;
   $("oErr").textContent = "";
-  draft.push({ no, size: oSize, task: oTask });
+  const t = taskName(oTask, "oTaskOther");
+  if (!t) { $("oTaskOther").focus(); return $("oErr").textContent = "Type what the task is (you picked Other)."; }
+  draft.push({ no, size: oSize, task: t });
   $("oNo").value = ""; $("oNo").focus();
   renderDraft();
 }
@@ -1293,13 +1354,12 @@ function renderDraft() {
 }
 
 async function assignOrder() {
-  const machines = store.get("machines", []), m = machines.find(x => x.name === $("oEquip").value);
+  const ms = tickedMachines(), ops = ticked("oO");
   const me = store.get("session");
-  const order = { customer: $("oCustomer").value, operator: $("oOperator").value, clerk: me.role === "clerk" ? me.name : $("oClerk").value,
-    equipment: m ? m.type : $("oEquip").value, machine: m ? m.name : "", truck: $("oTruck").value.trim(), containers: draft };
+  const order = { customer: $("oCustomer").value, operator: ops.join(", "), clerk: me.role === "clerk" ? me.name : $("oClerk").value,
+    equipment: [...new Set(ms.map(m => m.type))].join(", "), machine: ms.map(m => m.name).filter(Boolean).join(", "), truck: $("oTruck").value.trim(), containers: draft };
   if (!order.customer) return $("oErr").textContent = "Pick a customer.";
-  if (machines.length && !m) return $("oErr").textContent = "Pick a machine.";
-  if (me.role === "clerk" && !order.operator) return $("oErr").textContent = "Pick the operator.";
+  if (!ms.length) return $("oErr").textContent = "Tick at least one machine.";
   if (me.role !== "clerk" && !order.clerk) return $("oErr").textContent = "Pick the clerk for this order.";
   if (!draft.length) return $("oErr").textContent = "Add at least one container.";
   $("oErr").textContent = "Assigning…";
@@ -1307,28 +1367,31 @@ async function assignOrder() {
     const r = await api("assign", { order });
     if (!r.ok) return $("oErr").textContent = r.error;
     $("oErr").textContent = ""; draft = []; $("oTruck").value = "";
+    document.querySelectorAll(".oM:checked,.oO:checked").forEach(b => b.checked = false); paintOperatorPicker();
     toast(`Order ${r.id} assigned to ${order.operator || order.clerk}.`);
     renderOrders();
   } catch { $("oErr").textContent = "No connection — try again."; }
 }
 
-// ---- Supervisor comment on a work order (seen by the clerk; every change goes to the Audit tab) ----
+// ---- Clerk's comment on a work order (the supervisor sees it; every change goes to the Audit tab) ----
 function commentBox(x) {
-  if (!isBoss(store.get("session").role)) return x.comment ? `<p style="margin:8px 0 0;font-size:14px">💬 ${esc(x.comment)}</p>` : "";
-  return `<div style="margin-top:10px">
-    <label style="margin-top:0">💬 Supervisor comment</label>
-    <textarea id="cm-${x.id}" rows="2" style="width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit"
-      placeholder="e.g. handle with care, priority, damage noted…">${esc(x.comment || "")}</textarea>
+  const view = x.comment ? `<div style="margin-top:10px;padding:10px;border-radius:10px;background:var(--card);border-left:3px solid var(--brand);font-size:14px">
+    💬 <b>Clerk comment:</b> ${esc(x.comment)}<br><small class="muted">${esc(x.commentBy || "")}</small></div>` : "";
+  if (!canRun()) return view;
+  return `<details style="margin-top:10px" ${x.comment ? "open" : ""}>
+    <summary class="muted" style="cursor:pointer">💬 ${x.comment ? "Comment" : "Add a comment"}</summary>
+    <textarea id="cm-${x.id}" rows="2" style="width:100%;box-sizing:border-box;margin-top:6px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit"
+      placeholder="e.g. damage noted, seal broken, truck late…">${esc(x.comment || "")}</textarea>
     ${x.commentBy ? `<small class="muted">Last saved: ${esc(x.commentBy)}</small><br>` : ""}
     <button class="chip" style="margin-top:6px" onclick="saveComment('${x.id}')">💬 Save comment</button>
-  </div>`;
+  </details>`;
 }
 async function saveComment(id) {
   const text = $("cm-" + id).value.trim();
   try {
     const r = await api("orderComment", { id, comment: text });
     if (!r.ok) return toast(r.error);
-    toast(text ? "Comment saved — the clerk will see it." : "Comment cleared."); renderOrders();
+    toast(text ? "Comment saved — the supervisor will see it." : "Comment cleared."); renderOrders();
   } catch { toast("No connection — try again."); }
 }
 
@@ -1602,18 +1665,19 @@ async function downloadReport() {
     const ctrs = jobs.flatMap(j => (j.containers || []).map(c => ({ ...c, wo: j.id, operator: j.operator,
       customer: j.customer || "—", task: c.task || j.task })));
     const avg = (l, f) => l.length ? r1(l.reduce((t, x) => t + f(x), 0) / l.length) : "";
-    const teamAvg = avg(ctrs, c => c.minutes);
-    const hours = jobs.reduce((t, j) => t + j.minutes, 0) / 60;
-    const waits = jobs.filter(j => j.assignedAt && j.start >= j.assignedAt).map(j => (j.start - j.assignedAt) / 60000);
+    const yard = uniqC(ctrs), wos = uniqJ(jobs);
+    const teamAvg = avg(yard, c => c.minutes);
+    const hours = wos.reduce((t, j) => t + j.minutes, 0) / 60;
+    const waits = wos.filter(j => j.assignedAt && j.start >= j.assignedAt).map(j => (j.start - j.assignedAt) / 60000);
     const group = (l, k) => l.reduce((g, x) => ((g[k(x)] ||= []).push(x), g), {});
 
     const summary = [
       ["ZCL Ops Work Orders — report"], [],
       ["Period", $("rangeLabel").textContent], ["From", new Date(from)], ["To (end)", new Date(to - 1)],
       ["Prepared by", store.get("session").name], ["Prepared on", new Date()], [],
-      ["Work orders", jobs.length], ["Containers handled", ctrs.length],
-      ["Average minutes per container", teamAvg], ["Containers per hour", hours ? r1(ctrs.length / hours) : ""],
-      ["Average work order (min)", avg(jobs, j => j.minutes)], ["Delays reported", jobs.filter(j => j.delay).length],
+      ["Work orders", wos.length], ["Containers handled", yard.length],
+      ["Average minutes per container", teamAvg], ["Containers per hour", hours ? r1(yard.length / hours) : ""],
+      ["Average work order (min)", avg(wos, j => j.minutes)], ["Delays reported", wos.filter(j => j.delay).length],
       ["Average wait to start (min)", waits.length ? r1(waits.reduce((t, m) => t + m, 0) / waits.length) : ""]
     ];
     const byOp = Object.entries(group(ctrs, c => c.operator)).map(([op, l]) => {
@@ -1624,11 +1688,11 @@ async function downloadReport() {
         "Idle before work orders (min)": r1(wo.reduce((t, j) => t + (j.idleBefore || 0), 0)),
         Delays: wo.filter(j => j.delay).length };
     }).sort((a, b) => a["Avg min / container"] - b["Avg min / container"]);
-    const byCust = Object.entries(group(ctrs, c => c.customer)).map(([k, l]) => ({ Customer: k, Containers: l.length,
+    const byCust = Object.entries(group(yard, c => c.customer)).map(([k, l]) => ({ Customer: k, Containers: l.length,
       "Avg min / container": avg(l, c => c.minutes), Stripping: l.filter(c => c.task === "Stripping").length,
       Stuffing: l.filter(c => c.task === "Stuffing").length, Loading: l.filter(c => c.task === "Loading").length,
       Offloading: l.filter(c => c.task === "Offloading").length }));
-    const byTask = Object.entries(group(ctrs, c => c.task + "|" + c.size)).map(([k, l]) => {
+    const byTask = Object.entries(group(yard, c => c.task + "|" + c.size)).map(([k, l]) => {
       const m = l.map(c => c.minutes);
       return { Task: k.split("|")[0], Size: k.split("|")[1], Containers: l.length, "Avg min": avg(l, c => c.minutes),
         Fastest: r1(Math.min(...m)), Slowest: r1(Math.max(...m)) };
@@ -1649,7 +1713,7 @@ async function downloadReport() {
         Container: c.no, Size: c.size, Customer: c.customer, Equipment: j.equipment || "",
         Started: new Date(c.start).toLocaleTimeString("en-GB"),      // exact, hh:mm:ss
         Finished: new Date(c.end).toLocaleTimeString("en-GB"),
-        "Time taken (h:mm:ss)": hm(c.minutes), Minutes: c.minutes, "Delay on work order": j.delay || "", "Order ID": j.orderId || "", "Supervisor comment": (report.comments || {})[j.orderId] || "" };
+        "Time taken (h:mm:ss)": hm(c.minutes), Minutes: c.minutes, "Delay on work order": j.delay || "", "Order ID": j.orderId || "", "Clerk comment": (report.comments || {})[j.orderId] || "" };
     });
 
     const wb = XLSX.utils.book_new();
@@ -1746,6 +1810,7 @@ async function renderCharts(jobs, ctrs, live, from, to, teamAvg) {
       <div style="text-align:right"><b>${dur(Date.now() - a.start)}</b><br><small class="muted">on work order</small></div></div>`).join("")
     : `<p class="muted" style="margin:6px 0 0">Nobody is on a work order right now.</p>`;
   renderActive(jobs, report && !report.error ? report.shifts || [] : [], live, from, to);
+  const opCtrs = ctrs; ctrs = uniqC(ctrs); jobs = uniqJ(jobs);
   try { await loadChartJS(); } catch { return toast("Charts need an internet connection."); }
   teamAvg = r1(teamAvg);
 
@@ -1779,7 +1844,7 @@ async function renderCharts(jobs, ctrs, live, from, to, teamAvg) {
   table("tMix", ["Task", "Containers"], mix.map(x => [x.t, x.n]));
 
   // Operators: fastest first, with the team average line
-  const ops = Object.entries(ctrs.reduce((g, c) => ((g[c.operator] ||= []).push(c), g), {}))
+  const ops = Object.entries(opCtrs.reduce((g, c) => ((g[c.operator] ||= []).push(c), g), {}))
     .map(([name, l]) => ({ name, n: l.length, a: r1(avgOf(l, c => c.minutes)) })).sort((a, b) => a.a - b.a);
   $("opWrap").style.height = Math.max(180, ops.length * 38 + 60) + "px";
   draw("cOps", "bar", ops.map(o => `${o.name} (${o.n})`), ops.map(o => o.a), { horizontal: true, color: cssv("--s1"), unit: "min", ref: ops.length ? teamAvg : null });
@@ -2024,25 +2089,26 @@ function renderSuper() {
   const shifts = fromSheet ? report.shifts : store.get("shifts", []).filter(s => onDay(s.loginAt));
   // Each container keeps its own task (orders can mix stripping, stuffing…); older records fall back to the job's task
   const ctrs = jobs.flatMap(j => (j.containers || []).map(c => ({ ...c, operator: j.operator, task: c.task || j.task, customer: j.customer || "—" })));
-  const waited = jobs.filter(j => j.assignedAt && j.start >= j.assignedAt).map(j => (j.start - j.assignedAt) / 60000);
-  const teamAvg = avgOf(ctrs, c => c.minutes);
-  const woHours = jobs.reduce((t, j) => t + j.minutes, 0) / 60;
+  const yard = uniqC(ctrs), wos = uniqJ(jobs);
+  const waited = wos.filter(j => j.assignedAt && j.start >= j.assignedAt).map(j => (j.start - j.assignedAt) / 60000);
+  const teamAvg = avgOf(yard, c => c.minutes);
+  const woHours = wos.reduce((t, j) => t + j.minutes, 0) / 60;
 
   // Team totals
   $("teamStats").innerHTML =
-    stat("Work orders", jobs.length) +
-    stat("Containers", ctrs.length) +
-    stat("Avg per container", ctrs.length ? teamAvg.toFixed(1) + "<em>min</em>" : "—") +
-    stat("Containers / hour", woHours ? (ctrs.length / woHours).toFixed(1) : "—") +
-    stat("Avg work order", jobs.length ? avgOf(jobs, j => j.minutes).toFixed(0) + "<em>min</em>" : "—") +
-    stat("Delays reported", jobs.filter(j => j.delay).length) +
+    stat("Work orders", wos.length) +
+    stat("Containers", yard.length) +
+    stat("Avg per container", yard.length ? teamAvg.toFixed(1) + "<em>min</em>" : "—") +
+    stat("Containers / hour", woHours ? (yard.length / woHours).toFixed(1) : "—") +
+    stat("Avg work order", wos.length ? avgOf(wos, j => j.minutes).toFixed(0) + "<em>min</em>" : "—") +
+    stat("Delays reported", wos.filter(j => j.delay).length) +
     stat("Avg wait to start", waited.length ? (waited.reduce((t, m) => t + m, 0) / waited.length).toFixed(0) + "<em>min</em>" : "—") +
     stat("Working now", fromSheet ? (report.live || []).length : "—");
   if (supTab === "dash") renderCharts(jobs, ctrs, fromSheet ? (report.live || []) : [], from, to, teamAvg);
 
   // Average per customer: whose containers take longest?
   const byCust = {};
-  ctrs.forEach(c => (byCust[c.customer] ||= []).push(c));
+  yard.forEach(c => (byCust[c.customer] ||= []).push(c));
   $("custTable").innerHTML = Object.keys(byCust).length ? Object.entries(byCust)
     .sort((x, y) => y[1].length - x[1].length)
     .map(([k, list]) => `<div class="job"><div>${esc(k)}<br><small class="muted">${list.length} containers · ${taskSummary(list)}</small></div>
@@ -2051,7 +2117,7 @@ function renderSuper() {
 
   // Average per task + size (a 40ft load shouldn't be judged against a 20ft one)
   const groups = {};
-  ctrs.forEach(c => (groups[`${c.task} · ${c.size}`] ||= []).push(c));
+  yard.forEach(c => (groups[`${c.task} · ${c.size}`] ||= []).push(c));
   $("avgTable").innerHTML = Object.keys(groups).length ? Object.entries(groups)
     .sort((x, y) => y[1].length - x[1].length)
     .map(([k, list]) => {
@@ -2151,13 +2217,13 @@ function route() {
 }
 
 // ---- Start ----
-chips($("taskChips"), TASKS, task, v => task = v);
+chips($("taskChips"), TASKS, task, v => { task = v; otherBox("taskOther", v); });
 chips($("sizeChips"), SIZES, size, v => size = v);
 route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-02c";
+const APP_VERSION = "2026-12-02e";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
