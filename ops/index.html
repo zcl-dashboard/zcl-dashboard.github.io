@@ -778,27 +778,28 @@ const forTeam = (a, c) => !c.op || teamOps(a).includes(c.op);
 function takenByOthers(a) {
   const out = new Set();
   Object.values(getActives()).filter(x => x.orderId === a.orderId && x.id !== a.id)
-    .forEach(x => { x.containers.forEach(c => out.add(c.no)); if (x.current) out.add(x.current.no); });
+    .forEach(x => { x.containers.forEach(c => out.add(c.no)); if (x.current) out.add(x.current.no); if (x.own) (x.plan || []).forEach(c => out.add(c.no)); });
   return out;
 }
-function beginWork(orderId) {
-  const orders = store.get("deskOrders", []), o = orders.find(x => x.id === orderId);
-  if (!o) return toast("Order not found — tap ↻ Refresh.");
-  const ops = ticked("tm-" + o.id), ms = ticked("tmm-" + o.id);
-  if (!ops.length) return toast("Tick the operator(s) for this team first.");
-  if (names(o.machine).length && !ms.length) return toast("Tick the machine(s) for this team first.");
+// Can these operators and machines start now? Returns the problem, or "" if fine.
+function teamProblem(ops, ms, also = { ops: [], ms: [] }) {
   const running = Object.values(getActives());
-  const busyOp = ops.find(n => running.some(a => teamOps(a).includes(n)));
-  if (busyOp) return toast(`${busyOp} is already on a running work order — finish it first.`);
+  const busyOp = ops.find(n => running.some(a => teamOps(a).includes(n)) || also.ops.includes(n));
+  if (busyOp) return `${busyOp} is already on a running work order — finish it first.`;
   const machines = store.get("machines", []);
   for (const n of ms) {
     const m = machines.find(x => x.name === n);
-    if (m && (m.status === "Breakdown" || m.status === "Service"))
-      return toast(`${n} is on ${m.status.toLowerCase()} — set it Available in 🚜 Machines first.`);
+    if (m && (m.status === "Breakdown" || m.status === "Service")) return `${n} is on ${m.status.toLowerCase()} — set it Available in 🚜 Machines first.`;
     const other = running.find(a => teamMachines(a).includes(n));
-    if (other) return toast(`${n} is already working with ${other.operator}.`);
+    if (other) return `${n} is already working with ${other.operator}.`;
+    if (also.ms.includes(n)) return `${n} is picked for two operators — give each operator his own machine.`;
   }
-  const s = store.get("session");
+  return "";
+}
+let woSeq = 0;
+// Start one team (one timer) on an order, working the containers in plan
+function startTeam(o, ops, ms, plan, own) {
+  const machines = store.get("machines", []), s = store.get("session");
   // Idle gap per operator = time since his last finished work order today (blank for the first one)
   const today = new Date().toDateString(), idle = {};
   ops.forEach(n => {
@@ -807,24 +808,62 @@ function beginWork(orderId) {
   });
   const types = [...new Set(ms.map(n => (machines.find(x => x.name === n) || {}).type).filter(Boolean))];
   setActive({
-    id: "WO-" + Date.now().toString(36).toUpperCase(),
+    id: "WO-" + Date.now().toString(36).toUpperCase() + (woSeq++ % 36).toString(36).toUpperCase(),
     operator: ops.join(" + "), operators: ops, by: s.name, loginAt: null, idle,
     idleBefore: idle[ops[0]],
     orderId: o.id, customer: o.customer, assignedAt: o.assigned, comment: o.comment || "",
-    task: taskSummary(o.containers.filter(c => !c.done)),
+    task: taskSummary(plan),
     equipment: types.join(", ") || o.equipment, machine: ms.join(", "), machines: ms, truck: o.truck,
     start: Date.now(),
-    plan: o.containers.filter(c => !c.done),   // the supervisor's list still to do
+    plan,             // the containers this team is to do
+    own: !!own,       // true = the clerk gave these containers to this operator; other teams leave them alone
     containers: [],   // finished containers, each with its own start/end
     current: null     // the container being worked on right now
   });
-  // The order keeps everyone who has worked on it
+  ms.forEach(n => { const m = machines.find(x => x.name === n); if (m) m.status = "In use"; }); store.set("machines", machines);
+  api("startOrder", { id: o.id, machines: ms }).catch(() => {});   // everyone sees "In progress"
+  liveAll(getActive());
+}
+// After starting: the order remembers everyone who has worked on it, and shows "In progress"
+function orderStarted(orders, o, ops) {
   const all = [...new Set([...names(o.operator), ...ops])];
   if (all.length !== names(o.operator).length) { o.operator = all.join(", "); api("setOperator", { id: o.id, operator: o.operator }).catch(() => {}); }
-  o.status = "In progress"; store.set("deskOrders", orders);   // save the change to the cached list
-  api("startOrder", { id: o.id, machines: ms }).catch(() => {});   // everyone sees "In progress"
-  ms.forEach(n => { const m = machines.find(x => x.name === n); if (m) m.status = "In use"; }); store.set("machines", machines);
-  route(); liveAll(getActive());
+  o.status = "In progress"; store.set("deskOrders", orders);
+}
+function beginWork(orderId) {
+  const orders = store.get("deskOrders", []), o = orders.find(x => x.id === orderId);
+  if (!o) return toast("Order not found — tap ↻ Refresh.");
+  const ops = ticked("tm-" + o.id), ms = ticked("tmm-" + o.id);
+  if (!ops.length) return toast("Tick the operator(s) for this team first.");
+  if (names(o.machine).length && !ms.length) return toast("Tick the machine(s) for this team first.");
+  const bad = teamProblem(ops, ms);
+  if (bad) return toast(bad);
+  startTeam(o, ops, ms, o.containers.filter(c => !c.done));
+  orderStarted(orders, o, ops);
+  route();
+}
+// Clerk gives each container to an operator (A→A, B→B…): one timer per operator, each with only his containers
+function startAssigned(orderId) {
+  const orders = store.get("deskOrders", []), o = orders.find(x => x.id === orderId);
+  if (!o) return toast("Order not found — tap ↻ Refresh.");
+  const pick = {};
+  document.querySelectorAll(".ca-" + o.id).forEach(sel => { if (sel.value) (pick[sel.value] ||= []).push(sel.dataset.no); });
+  const ops = Object.keys(pick);
+  if (!ops.length) return toast("Give at least one container to an operator.");
+  const needM = names(o.machine).length > 0, mOf = {};
+  document.querySelectorAll(".cam-" + o.id).forEach(sel => mOf[sel.dataset.op] = sel.value);
+  const used = { ops: [], ms: [] };
+  for (const op of ops) {
+    if (needM && !mOf[op]) return toast(`Pick the machine for ${op}.`);
+    const bad = teamProblem([op], needM ? [mOf[op]] : [], used);
+    if (bad) return toast(bad);
+    used.ops.push(op); if (needM) used.ms.push(mOf[op]);
+  }
+  ops.forEach(op => startTeam(o, [op], needM ? [mOf[op]] : [], o.containers.filter(c => pick[op].includes(c.no)), true));
+  orderStarted(orders, o, ops);
+  localStorage.removeItem("open");   // back to the order list: one ⏱ Open per operator
+  toast(`Started ${ops.length} operator${ops.length === 1 ? "" : "s"}: ` + ops.map(op => `${op} (${pick[op].length})`).join(", "));
+  route();
 }
 // Live tab: one line per operator in the team
 function liveAll(a, done) { teamOps(a).forEach(n => pushLive(n, done ? null : { ...a, operator: n })); }
@@ -1063,7 +1102,12 @@ async function renderOrders() {
 function paintClerkOrders(list) {
   const open = list.filter(x => ["Assigned", "In progress", "Part done"].includes(x.status));
   $("ordList").innerHTML = open.length ? open.map(x => {
-    const left = x.containers.filter(c => !c.done);
+    const left = x.containers.filter(c => !c.done), who = {};
+    // Which operator has which container ("Give each container to an operator", or being worked now)
+    Object.values(getActives()).filter(a => a.orderId === x.id).forEach(a => {
+      if (a.own) (a.plan || []).forEach(c => who[c.no] = a.operator);
+      if (a.current) who[a.current.no] = a.operator;
+    });
     return `<div class="card" style="background:var(--bg);margin:10px 0 0">
       <div style="display:flex;justify-content:space-between;gap:8px">
         <div><b style="font-size:18px">${esc(x.customer)}</b><br>
@@ -1072,7 +1116,7 @@ function paintClerkOrders(list) {
         <span class="st ${x.status.split(" ")[0]}" style="align-self:flex-start">${x.status}</span>
       </div>
       <div style="margin-top:8px">${left.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:4px">
-        <span>⬜ ${esc(c.no)} <small class="muted">${c.size}${c.op ? " · 👷 " + esc(c.op) : ""}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
+        <span>⬜ ${esc(c.no)} <small class="muted">${c.size}</small>${who[c.no] ? ` <small style="color:var(--go)">→ ${esc(who[c.no])}</small>` : ""}</span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         <small class="muted">${left.length} container${left.length === 1 ? "" : "s"} to do${x.containers.length > left.length ? ` · ${x.containers.length - left.length} done` : ""}</small></div>
       ${commentBox(x)}
       ${teamPicker(x)}
@@ -1100,7 +1144,7 @@ function paintOperatorPicker() {
   const clerk = $("oClerk").value;
   const crew = fit(clerk ? crewPlusFree(clerk) : serverUsers.filter(u => u.active && u.role === "operator"));
   $("oOperator").innerHTML = !clerk ? `<p class="muted" style="margin:6px 0">Pick the clerk first.</p>`
-    : crew.length ? crew.map(u => tickBox("oO", u.name, esc(u.name) + tag(u), keep.has(u.name), 'onchange="renderDraft()"')).join("") +
+    : crew.length ? crew.map(u => tickBox("oO", u.name, esc(u.name) + tag(u), keep.has(u.name))).join("") +
       `<small class="muted">None ticked = ${esc(clerk)} chooses from his crew.</small>`
     : `<p class="muted" style="margin:6px 0">No ${types.length === 1 && OP_KINDS[types[0]] ? OP_KINDS[types[0]] + "s" : "operators"} in ${esc(clerk)}'s crew — set crews in 👥 Team. ${esc(clerk)} can still start the order once he has some.</p>`;
 }
@@ -1159,10 +1203,9 @@ function teamPicker(x) {
   const freeOps = ops.filter(n => !busyOps.has(n));
   const msState = orderMs.map(n => { const m = machines.find(y => y.name === n); return { n, down: m && (m.status === "Breakdown" || m.status === "Service") ? m.status : "", busy: busyMs.has(n) }; });
   const freeMs = msState.filter(m => !m.down && !m.busy);
-  const takenNos = new Set(mine.flatMap(a => [...a.containers.map(c => c.no), ...(a.current ? [a.current.no] : [])]));
+  const takenNos = new Set(mine.flatMap(a => [...a.containers.map(c => c.no), ...(a.current ? [a.current.no] : []), ...(a.own ? (a.plan || []).map(c => c.no) : [])]));
   const left = x.containers.filter(c => !c.done && !takenNos.has(c.no)).length;
-  const perOp = x.containers.some(c => c.op && !c.done);
-  const pre = !mine.length && !perOp;     // nothing running yet: tick everyone (one team); untick to split into teams
+  const pre = !mine.length;     // nothing running yet: tick everyone (one team); untick to split into teams
   const teams = mine.map(a => `<button class="big go" style="margin-top:10px;padding:14px" onclick="openWork('${a.id}')">⏱ Open — ${esc(a.operator)}${a.machine ? " · " + esc(a.machine) : ""}</button>`).join("");
   if (x.status === "In progress" && !mine.length) return `<p class="muted" style="margin:10px 0 0">In progress on another phone.</p>`;
   if (!freeOps.length || (orderMs.length && !freeMs.length) || !left)
@@ -1174,9 +1217,30 @@ function teamPicker(x) {
     ${orderMs.length ? `<div class="role-h">Machines</div>` + msState.map(m => tickBox("tmm-" + x.id, m.n, esc(m.n) + (m.down ? ` <small class="muted">— ${m.down}</small>` : m.busy ? ` <small class="muted">— with another team</small>` : ""),
       !m.down && !m.busy && (pre || freeMs.length === 1), m.down || m.busy ? "disabled" : "")).join("") : ""}
     ${pre && (freeOps.length > 1 || freeMs.length > 1) ? `<small class="muted">Tick all = one team works the whole order. Tick some, start, then start another team with the rest.</small>` : ""}
-    ${perOp && freeOps.length > 1 ? `<small class="muted">Containers are given per operator — tick one operator and his machine, ▶ Start, then do the next. Each sees only his containers.</small>` : ""}
     <button class="big go" style="margin-top:10px;padding:16px" onclick="beginWork('${x.id}')">▶ ${mine.length ? "Start another team" : "Start"}</button>
-  </div>`;
+  </div>` + perContainer(x, freeOps, freeMs.map(m => m.n), takenNos);
+}
+
+// "Give each container to an operator": container A → operator A, B → B… Each operator gets his own timer
+// and only his containers. Each operator also gets his own machine (first free one he can drive is suggested).
+function perContainer(x, ops, ms, takenNos) {
+  const left = x.containers.filter(c => !c.done && !takenNos.has(c.no));
+  if (ops.length < 2 || left.length < 2) return "";
+  const machines = store.get("machines", []), users = serverUsers;
+  const fitsM = (op, n) => { const u = users.find(v => v.name === op), m = machines.find(v => v.name === n); return !u || !m || fitsMachine(u, m.type); };
+  const used = new Set(), suggest = {};
+  ops.forEach(op => { const n = ms.find(n => !used.has(n) && fitsM(op, n)); if (n) { suggest[op] = n; used.add(n); } });
+  const sel = "padding:8px;border-radius:8px;background:var(--bg);color:var(--text);border:1px solid var(--line);font:inherit";
+  return `<details style="margin-top:10px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px">
+    <summary style="cursor:pointer"><b style="font-size:15px">📋 Give each container to an operator</b></summary>
+    <small class="muted">Each operator gets his own timer and only his containers.</small>
+    ${left.map(c => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px">
+      <span><b>${esc(c.no)}</b> <small class="muted">${c.size} · ${esc(c.task)}</small></span>
+      <select class="ca-${x.id}" data-no="${esc(c.no)}" style="${sel};max-width:55%"><option value="">— operator —</option>${ops.map(op => `<option value="${esc(op)}">${esc(op)}</option>`).join("")}</select></div>`).join("")}
+    ${ms.length ? `<div class="role-h" style="margin-top:12px">Machine for each operator</div>` + ops.map(op => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px">
+      <span>${esc(op)}</span><select class="cam-${x.id}" data-op="${esc(op)}" style="${sel};max-width:55%"><option value="">— machine —</option>${ms.filter(n => fitsM(op, n)).map(n => `<option ${suggest[op] === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`).join("") : ""}
+    <button class="big go" style="margin-top:12px;padding:16px" onclick="startAssigned('${x.id}')">▶ Start each operator</button>
+  </details>`;
 }
 
 // ---- Machines: which forklifts / reach stackers can be used right now ----
@@ -1351,17 +1415,10 @@ function addDraft() {
   renderDraft();
 }
 function removeDraft(i) { draft.splice(i, 1); renderDraft(); }
-// Each container can be given to one of the ticked operators (container A → operator A, B → B…),
-// or left on "any operator" for whichever team gets to it first.
 function renderDraft() {
-  const ops = ticked("oO");
-  draft.forEach(c => { if (c.op && !ops.includes(c.op)) c.op = ""; });
   $("oList").innerHTML = draft.length ? `<small class="muted">${draft.length} container${draft.length > 1 ? "s" : ""} · ${taskSummary(draft)}</small>` +
-    draft.map((c, i) => `<div class="job" style="align-items:center;gap:8px"><span style="flex:1">${esc(c.no)} <small class="muted">${c.size} · ${esc(c.task)}</small>
-      ${ops.length > 1 ? `<br><select style="margin-top:6px;padding:8px" onchange="draft[${i}].op=this.value">
-        <option value="">👷 any operator</option>${ops.map(n => `<option value="${esc(n)}" ${c.op === n ? "selected" : ""}>👷 ${esc(n)}</option>`).join("")}</select>` : ""}</span>
-      <button class="chip" onclick="removeDraft(${i})">✕</button></div>`).join("") +
-    (ops.length > 1 ? `<small class="muted">Pick who does each container, or leave "any operator".</small>` : "") : "";
+    draft.map((c, i) => `<div class="job" style="align-items:center"><span>${esc(c.no)} <small class="muted">${c.size} · ${esc(c.task)}</small></span>
+      <button class="chip" onclick="removeDraft(${i})">✕</button></div>`).join("") : "";
 }
 
 async function assignOrder() {
@@ -2234,7 +2291,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-02f";
+const APP_VERSION = "2026-12-02g";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
