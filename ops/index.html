@@ -783,7 +783,7 @@ function beginWork(orderId) {
     id: "WO-" + Date.now().toString(36).toUpperCase(),
     operator: o.operator, by: s.name, loginAt: null,
     idleBefore: lastEnd ? +((Date.now() - lastEnd) / 60000).toFixed(1) : "",
-    orderId: o.id, customer: o.customer, assignedAt: o.assigned,
+    orderId: o.id, customer: o.customer, assignedAt: o.assigned, comment: o.comment || "",
     task: taskSummary(o.containers.filter(c => !c.done)),
     equipment: o.equipment, machine: o.machine || "", truck: o.truck,
     start: Date.now(),
@@ -901,7 +901,8 @@ function renderNewJob() {
 function renderRunning(a) {
   // Clerks may only work the containers the supervisor put on the order
   $("extraCtr").classList.toggle("hidden", store.get("session")?.role === "clerk");
-  $("runInfo").innerHTML = `<b style="font-size:20px;color:var(--text)">${esc(a.operator)}</b><br>${esc(a.customer || a.task)} · ${esc(a.machine || a.equipment)}${a.truck ? " · " + esc(a.truck) : ""}`;
+  $("runInfo").innerHTML = `<b style="font-size:20px;color:var(--text)">${esc(a.operator)}</b><br>${esc(a.customer || a.task)} · ${esc(a.machine || a.equipment)}${a.truck ? " · " + esc(a.truck) : ""}` +
+    (a.comment ? `<div style="margin-top:8px;color:var(--text);font-size:14px">💬 ${esc(a.comment)}</div>` : "");
   const plan = a.plan || [];
   const doneNos = a.containers.map(c => c.no);
   const left = plan.map((c, i) => ({ ...c, i })).filter(c => !doneNos.includes(c.no));
@@ -998,13 +999,14 @@ async function renderOrders() {
                  : x.status === "Assigned" ? `waiting ${ago(x.assigned)}` : "";
       return `<details class="job" style="display:block" ${!x.operator && (x.status === "Assigned" || x.status === "Part done") ? "open" : ""}>
         <summary style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;list-style:none">
-          <div><b>${esc(x.customer)}</b><br><small class="muted">${x.operator ? esc(x.operator) : "operator not chosen"}${x.clerk ? " · clerk " + esc(x.clerk) : ""} · ${done}/${x.containers.length} containers · ${wait}</small></div>
+          <div><b>${esc(x.customer)}</b><br><small class="muted">${x.operator ? esc(x.operator) : "operator not chosen"}${x.clerk ? " · clerk " + esc(x.clerk) : ""} · ${done}/${x.containers.length} containers · ${wait}${x.comment ? " · 💬" : ""}</small></div>
           <div style="text-align:right"><span class="st ${x.status.split(" ")[0]}">${x.status}</span>${startBtn(x)}</div>
         </summary>
         <div style="font-size:14px;margin-top:8px" class="muted">${x.id} · ${esc(x.machine ? x.machine + " (" + x.equipment + ")" : x.equipment)}${x.truck ? " · " + esc(x.truck) : ""} · assigned ${clock(x.assigned)} by ${esc(x.assignedBy)}</div>
         ${x.containers.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:6px">
           <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         ${opChooser(x)}
+        ${commentBox(x)}
         ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
         ${isAdmin() && !Object.values(getActives()).some(a => a.orderId === x.id) ? `<button class="chip" id="rm-${x.id}" style="margin-top:10px;border-color:var(--stop);color:var(--stop)" onclick="removeOrder('${x.id}')">🗑 Remove order</button>` : ""}
       </details>`;
@@ -1031,6 +1033,8 @@ function paintClerkOrders(list) {
       <div style="margin-top:8px">${left.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:4px">
         <span>⬜ ${esc(c.no)} <small class="muted">${c.size}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         <small class="muted">${left.length} container${left.length === 1 ? "" : "s"} to do${x.containers.length > left.length ? ` · ${x.containers.length - left.length} done` : ""}</small></div>
+      ${x.comment ? `<div style="margin-top:10px;padding:10px;border-radius:10px;background:var(--card);border-left:3px solid var(--brand);font-size:14px">
+        💬 <b>Supervisor:</b> ${esc(x.comment)}<br><small class="muted">${esc(x.commentBy || "")}</small></div>` : ""}
       ${opChooser(x)}
       ${btn}
     </div>`;
@@ -1306,6 +1310,26 @@ async function assignOrder() {
     toast(`Order ${r.id} assigned to ${order.operator || order.clerk}.`);
     renderOrders();
   } catch { $("oErr").textContent = "No connection — try again."; }
+}
+
+// ---- Supervisor comment on a work order (seen by the clerk; every change goes to the Audit tab) ----
+function commentBox(x) {
+  if (!isBoss(store.get("session").role)) return x.comment ? `<p style="margin:8px 0 0;font-size:14px">💬 ${esc(x.comment)}</p>` : "";
+  return `<div style="margin-top:10px">
+    <label style="margin-top:0">💬 Supervisor comment</label>
+    <textarea id="cm-${x.id}" rows="2" style="width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit"
+      placeholder="e.g. handle with care, priority, damage noted…">${esc(x.comment || "")}</textarea>
+    ${x.commentBy ? `<small class="muted">Last saved: ${esc(x.commentBy)}</small><br>` : ""}
+    <button class="chip" style="margin-top:6px" onclick="saveComment('${x.id}')">💬 Save comment</button>
+  </div>`;
+}
+async function saveComment(id) {
+  const text = $("cm-" + id).value.trim();
+  try {
+    const r = await api("orderComment", { id, comment: text });
+    if (!r.ok) return toast(r.error);
+    toast(text ? "Comment saved — the clerk will see it." : "Comment cleared."); renderOrders();
+  } catch { toast("No connection — try again."); }
 }
 
 // Admin: remove an order (e.g. test data). Marked removed in the Sheet with its work-order timings, never erased,
@@ -1625,7 +1649,7 @@ async function downloadReport() {
         Container: c.no, Size: c.size, Customer: c.customer, Equipment: j.equipment || "",
         Started: new Date(c.start).toLocaleTimeString("en-GB"),      // exact, hh:mm:ss
         Finished: new Date(c.end).toLocaleTimeString("en-GB"),
-        "Time taken (h:mm:ss)": hm(c.minutes), Minutes: c.minutes, "Delay on work order": j.delay || "", "Order ID": j.orderId || "" };
+        "Time taken (h:mm:ss)": hm(c.minutes), Minutes: c.minutes, "Delay on work order": j.delay || "", "Order ID": j.orderId || "", "Supervisor comment": (report.comments || {})[j.orderId] || "" };
     });
 
     const wb = XLSX.utils.book_new();
@@ -1636,7 +1660,7 @@ async function downloadReport() {
       "Working from": new Date(j.start).toLocaleTimeString("en-GB"), "Working to": new Date(j.end).toLocaleTimeString("en-GB"),
       "Active time (h:mm:ss)": hm(j.minutes), Minutes: j.minutes, Customer: j.customer || "", Containers: (j.containers || []).length, "WO ID": j.id }));
     add("Active time", XLSX.utils.json_to_sheet(activeRows), [11, 20, 13, 13, 19, 9, 20, 11, 15]);
-    add("Work done", XLSX.utils.json_to_sheet(workDone), [11, 20, 13, 15, 6, 20, 14, 9, 9, 18, 9, 20, 18]);
+    add("Work done", XLSX.utils.json_to_sheet(workDone), [11, 20, 13, 15, 6, 20, 14, 9, 9, 18, 9, 20, 18, 36]);
     add("By operator", XLSX.utils.json_to_sheet(byOp), [24, 12, 12, 18, 14, 28, 26, 8]);
     add("By customer", XLSX.utils.json_to_sheet(byCust), [26, 12, 18, 10, 10, 10, 12]);
     add("By task & size", XLSX.utils.json_to_sheet(byTask), [16, 8, 12, 10, 10, 10]);
@@ -2133,7 +2157,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-02b";
+const APP_VERSION = "2026-12-02c";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
