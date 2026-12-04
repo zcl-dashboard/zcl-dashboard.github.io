@@ -12,6 +12,11 @@
  *   finmanager  → Finance Manager: every department; the only one (with admin) who approves or rejects
  *   admin       → everything, plus user accounts
  * Invoice flow: head of department uploads → Finance Manager approves → Finance team pays.
+ * Also (ideas taken from Tanzania's NeST e-procurement system):
+ *   Budgets      — each department's budget per financial year (July–June); requisitions show what's left
+ *   Quotes       — quotations attached to a requisition; the cheapest is highlighted, one is chosen
+ *   Supplier documents (TIN, business licence, tax clearance) with expiry; Finance can block a supplier
+ *   Email alerts — Finance Manager when something needs approval; Finance team when approved; creator on query/reject
  * Every change is written to the Audit tab (also shown in the Ops app's ZCL audit log).
  *
  * SET UP (once, signed in as zclsystems@gmail.com):
@@ -34,16 +39,20 @@ const REQ_STATUSES = ["Submitted", "Approved", "Rejected", "Ordered", "Closed"];
 const CURRENCIES = ["TZS", "USD", "ZMW", "EUR"];
 
 const COLS = {
-  Users:        ["Name", "PIN hash", "Role", "Department", "Active", "Must change PIN", "Created", "Created by"],
+  Users:        ["Name", "PIN hash", "Role", "Department", "Active", "Must change PIN", "Created", "Created by", "Email"],
   Suppliers:    ["ID", "Department", "Supplier", "TIN / Reg no", "Contact person", "Phone", "Email", "Services",
                  "Contract number", "Contract start", "Contract end", "Contract value", "Currency", "Payment terms (days)",
-                 "Notes", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason"],
+                 "Notes", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason", "Blocked", "Blocked reason"],
   Invoices:     ["ID", "Department", "Supplier ID", "Supplier", "Invoice number", "Invoice date", "Due date", "Currency",
                  "Amount", "Description", "Status", "Finance note", "Approved by", "Approved", "Paid date", "Payment ref",
                  "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason"],
   Requisitions: ["ID", "Department", "Title", "Details", "Supplier", "Currency", "Estimated amount", "Needed by", "Status",
                  "Finance note", "Decided by", "Decided", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason"],
-  Files:        ["File ID", "Kind", "Record ID", "Department", "Name", "Type", "Size (KB)", "Uploaded", "Uploaded by", "Removed", "Removed by"],
+  Files:        ["File ID", "Kind", "Record ID", "Department", "Name", "Type", "Size (KB)", "Uploaded", "Uploaded by", "Removed", "Removed by",
+                 "Doc type", "Doc number", "Expiry"],
+  Budgets:      ["Department", "Financial year", "Currency", "Amount", "Updated", "Updated by"],
+  Quotes:       ["ID", "Requisition ID", "Department", "Supplier", "Supplier ID", "Currency", "Amount", "Valid until", "Notes",
+                 "Selected", "Created", "Created by", "Removed", "Removed reason"],
   Audit:        ["When", "By", "Action", "Record", "Details"]
 };
 const DATE_COLS = ["Contract start", "Contract end", "Invoice date", "Due date", "Paid date", "Needed by", "Approved", "Decided",
@@ -53,14 +62,19 @@ const FILE_TYPES = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png":
   "application/msword": "doc", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
   "application/vnd.ms-excel": "xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx" };
 const TZ = "Africa/Dar_es_Salaam";
+const DOC_TYPES = ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Certificate of incorporation", "Other"];
+const SCHEMA = "2";   // bump when columns are added, so existing Sheets get the new headers
+const APP_URL = "https://zcl-dashboard.github.io/finance/";
 
 /* ---------- Setup ---------- */
 function setup() {
   const ss = ss_();
   Object.keys(COLS).forEach(name => {
     const sh = ss.getSheetByName(name) || ss.insertSheet(name);
-    if (sh.getLastRow() === 0) { sh.appendRow(COLS[name]); sh.setFrozenRows(1); sh.getRange(1, 1, 1, COLS[name].length).setFontWeight("bold"); }
+    if (sh.getLastRow() === 0) { sh.appendRow(COLS[name]); sh.setFrozenRows(1); }
+    sh.getRange(1, 1, 1, COLS[name].length).setValues([COLS[name]]).setFontWeight("bold");   // new columns only ever go at the end
   });
+  PropertiesService.getScriptProperties().setProperty("SCHEMA", SCHEMA);
   const s1 = ss.getSheetByName("Sheet1"); if (s1 && s1.getLastRow() === 0) ss.deleteSheet(s1);
   folder_();
   if (!rows_("Users").length) sh_("Users").appendRow([ADMIN_NAME, hash_(ADMIN_NAME, "1234"), "admin", "", true, true, new Date(), "setup"]);
@@ -76,6 +90,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
+    if (PropertiesService.getScriptProperties().getProperty("SCHEMA") !== SCHEMA) setup();
     const me = auth_(b.name, b.pin);
     if (!me) return out_({ ok: false, error: "Wrong name or PIN." });
     const A = {
@@ -87,10 +102,14 @@ function doPost(e) {
       saveRequisition:() => saveRequisition_(me, b.item || {}),
       setStatus:      () => setStatus_(me, b.kind, b.id, b.status, b.note, b.extra || {}),
       remove:         () => remove_(me, b.kind, b.id, b.reason),
-      attach:         () => attach_(me, b.kind, b.id, b.file),
+      attach:         () => attach_(me, b.kind, b.id, b.file, b.meta || {}),
       file:           () => file_(me, b.fileId),
       removeFile:     () => removeFile_(me, b.fileId),
-      listUsers:      () => me.Role === "admin" ? { ok: true, users: rows_("Users").map(u => ({ name: u.Name, role: u.Role, department: u.Department, active: u.Active === true })) } : deny_(),
+      listUsers:      () => me.Role === "admin" ? { ok: true, users: rows_("Users").map(u => ({ name: u.Name, role: u.Role, department: u.Department, active: u.Active === true, email: u.Email || "" })) } : deny_(),
+      saveBudget:     () => saveBudget_(me, b.budget || {}),
+      saveQuote:      () => saveQuote_(me, b.item || {}),
+      selectQuote:    () => selectQuote_(me, b.id),
+      setBlocked:     () => setBlocked_(me, b.id, b.blocked === true, b.reason),
       saveUser:       () => saveUser_(me, b.user || {}),
       toggleUser:     () => toggleUser_(me, b.target)
     };
@@ -152,7 +171,9 @@ function clean_(r) {
   Object.keys(r).forEach(k => { if (k === "_row" || k === "PIN hash") return; o[k] = r[k] instanceof Date ? r[k].getTime() : r[k]; });
   return o;
 }
-const SHEET_OF = { supplier: "Suppliers", invoice: "Invoices", requisition: "Requisitions" };
+const SHEET_OF = { supplier: "Suppliers", invoice: "Invoices", requisition: "Requisitions", quote: "Quotes" };
+// Financial year July–June, e.g. "2026/27"
+function fyOf_(d) { d = d instanceof Date ? d : new Date(d || Date.now()); const y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return y + "/" + String(y + 1).slice(2); }
 
 /* ---------- Data for the page ---------- */
 function data_(me) {
@@ -164,7 +185,10 @@ function data_(me) {
     suppliers: rows_("Suppliers").filter(vis).map(clean_),
     invoices: rows_("Invoices").filter(vis).map(clean_),
     requisitions: rows_("Requisitions").filter(vis).map(clean_),
-    files: rows_("Files").filter(f => f.Removed !== true && canDept_(me, f.Department)).map(clean_)
+    files: rows_("Files").filter(f => f.Removed !== true && canDept_(me, f.Department)).map(clean_),
+    budgets: rows_("Budgets").filter(x => canDept_(me, x.Department)).map(clean_),
+    quotes: rows_("Quotes").filter(vis).map(clean_),
+    fy: fyOf_(new Date()), docTypes: DOC_TYPES
   };
 }
 
@@ -216,6 +240,9 @@ function saveInvoice_(me, x) {
   if (r && r.Status === "Query raised" && !isFinance_(me)) o.Status = "Submitted";   // answered the query → back to finance
   o.Updated = new Date(); o["Updated by"] = me.Name;
   if (r) writeRow_("Invoices", r._row, o); else sh_("Invoices").appendRow(COLS.Invoices.map(k => o[k] === undefined ? "" : o[k]));
+  if (!r || (r.Status === "Query raised" && o.Status === "Submitted"))
+    notify_(APPROVERS_ROLE_(), "", (r ? "Invoice corrected" : "New invoice") + " to approve — " + department + ": " + supplier + " " + o.Currency + " " + amount.toLocaleString(),
+      me.Name + " (" + department + ") " + (r ? "answered your query on" : "added") + " invoice " + (o["Invoice number"] || o.ID) + " from " + supplier + " for " + o.Currency + " " + amount.toLocaleString() + ".");
   audit_(me, r ? "Edit invoice" : "Add invoice", "Invoice " + o.ID + " (" + supplier + (o["Invoice number"] ? " #" + o["Invoice number"] : "") + ")",
     department + " · " + o.Currency + " " + amount);
   return { ok: true, id: o.ID };
@@ -237,6 +264,8 @@ function saveRequisition_(me, x) {
   o["Needed by"] = toDate_(x["Needed by"]);
   o.Updated = new Date(); o["Updated by"] = me.Name;
   if (r) writeRow_("Requisitions", r._row, o); else sh_("Requisitions").appendRow(COLS.Requisitions.map(k => o[k] === undefined ? "" : o[k]));
+  if (!r) notify_(APPROVERS_ROLE_(), "", "New requisition to approve — " + department + ": " + title,
+    me.Name + " (" + department + ") asked for: " + title + (o["Estimated amount"] !== "" ? " — about " + o.Currency + " " + Number(o["Estimated amount"]).toLocaleString() : "") + ".");
   audit_(me, r ? "Edit requisition" : "Add requisition", "Requisition " + o.ID + " (" + title + ")", department);
   return { ok: true, id: o.ID };
 }
@@ -262,6 +291,11 @@ function setStatus_(me, kind, id, status, note, extra) {
     }
   } else if (["Approved", "Rejected"].includes(status)) { o["Decided by"] = me.Name; o.Decided = new Date(); }
   writeRow_(sheet, r._row, o);
+  // Email: approved invoices go to the Finance team to pay; queries and rejections go back to whoever submitted it
+  const what = (kind === "invoice" ? "Invoice " + (r["Invoice number"] || id) + " from " + r.Supplier : "Requisition: " + r.Title) + " (" + r.Department + ")";
+  if (kind === "invoice" && status === "Approved") notify_(["finance"], "", "Approved — ready to pay: " + what, me.Name + " approved " + what + " for " + r.Currency + " " + Number(r.Amount).toLocaleString() + ".");
+  if (["Query raised", "Rejected"].includes(status) || (kind === "requisition" && status === "Approved"))
+    notify_(null, r["Created by"], status + ": " + what, me.Name + " marked " + what + " as " + status + (note ? ".\n\nNote: " + note : "."));
   audit_(me, "Status", (kind === "invoice" ? "Invoice " : "Requisition ") + id, r.Status + " → " + status + (note ? " · " + note : "") +
     (o["Payment ref"] && status === "Paid" ? " · ref " + o["Payment ref"] : ""));
   return { ok: true };
@@ -275,7 +309,8 @@ function remove_(me, kind, id, reason) {
   if (!r) return { ok: false, error: "Not found." };
   if (!canDept_(me, r.Department)) return deny_();
   // Staff may withdraw their department's items only before finance has acted on them
-  if (!isFinance_(me) && kind !== "supplier" && r.Status !== "Submitted") return { ok: false, error: "Finance is already handling this — ask finance to remove it." };
+  const st = kind === "quote" ? ((rows_("Requisitions").find(x => x.ID === r["Requisition ID"]) || {}).Status) : r.Status;
+  if (!isFinance_(me) && kind !== "supplier" && st !== "Submitted") return { ok: false, error: "Finance is already handling this — ask finance to remove it." };
   reason = txt_(reason, 300);
   if (reason.length < 3) return { ok: false, error: "Give a reason for removing." };
   const cols = COLS[sheet], sh = sh_(sheet);
@@ -292,7 +327,7 @@ function folder_() {
   props.setProperty("FOLDER_ID", f.getId());
   return f;
 }
-function attach_(me, kind, id, file) {
+function attach_(me, kind, id, file, meta) {
   const sheet = SHEET_OF[kind];
   if (!sheet) return { ok: false, error: "Unknown record." };
   const r = rows_(sheet).find(x => x.ID === id && x.Removed !== true);
@@ -304,8 +339,10 @@ function attach_(me, kind, id, file) {
   if (bytes.length > MAX_FILE_MB * 1024 * 1024) return { ok: false, error: "File is too big (max " + MAX_FILE_MB + " MB)." };
   const base = txt_(file.name, 120).replace(/[\\/:*?"<>|]+/g, " ") || (kind + "." + FILE_TYPES[file.type]);
   const f = folder_().createFile(Utilities.newBlob(bytes, file.type, r.Department + " · " + id + " · " + base));
-  sh_("Files").appendRow([f.getId(), kind, id, r.Department, base, file.type, Math.round(bytes.length / 1024), new Date(), me.Name, "", ""]);
-  audit_(me, "Attach file", kind.charAt(0).toUpperCase() + kind.slice(1) + " " + id, base);
+  const docType = kind === "supplier" && DOC_TYPES.includes(meta.docType) ? meta.docType : "";
+  sh_("Files").appendRow([f.getId(), kind, id, r.Department, base, file.type, Math.round(bytes.length / 1024), new Date(), me.Name, "", "",
+    docType, docType ? txt_(meta.docNumber, 60) : "", docType ? toDate_(meta.expiry) : ""]);
+  audit_(me, "Attach file", kind.charAt(0).toUpperCase() + kind.slice(1) + " " + id, base + (docType ? " · " + docType + (meta.expiry ? " to " + meta.expiry : "") : ""));
   return { ok: true, fileId: f.getId() };
 }
 // Files are opened through the script, so the Drive folder stays private
@@ -343,10 +380,11 @@ function saveUser_(me, u) {
   const sh = sh_("Users");
   if (r) {
     sh.getRange(r._row, 3, 1, 2).setValues([[u.role, dept]]);
+    sh.getRange(r._row, COLS.Users.indexOf("Email") + 1).setValue(txt_(u.email, 120));
     if (u.resetPin) sh.getRange(r._row, 2).setValue(hash_(r.Name, "1234")), sh.getRange(r._row, 6).setValue(true);
     audit_(me, "Edit account", "User " + r.Name, u.role + (dept ? " · " + dept : "") + (u.resetPin ? " · PIN reset" : ""));
   } else {
-    sh.appendRow([name, hash_(name, "1234"), u.role, dept, true, true, new Date(), me.Name]);
+    sh.appendRow([name, hash_(name, "1234"), u.role, dept, true, true, new Date(), me.Name, txt_(u.email, 120)]);
     audit_(me, "Add account", "User " + name, u.role + (dept ? " · " + dept : ""));
   }
   return { ok: true };
@@ -359,4 +397,80 @@ function toggleUser_(me, name) {
   sh_("Users").getRange(r._row, 5).setValue(r.Active !== true);
   audit_(me, r.Active === true ? "Disable account" : "Enable account", "User " + name, "");
   return { ok: true };
+}
+
+/* ---------- Budgets (Finance Manager sets each department's budget for a financial year) ---------- */
+function saveBudget_(me, x) {
+  if (!APPROVERS.includes(me.Role)) return { ok: false, error: "Only the Finance Manager sets budgets." };
+  const dept = txt_(x.department, 40), fy = txt_(x.fy, 10), cur = CURRENCIES.includes(x.currency) ? x.currency : "TZS", amt = num_(x.amount);
+  if (!DEPARTMENTS.includes(dept)) return { ok: false, error: "Pick a department." };
+  if (!/^\d{4}\/\d{2}$/.test(fy)) return { ok: false, error: "Financial year like 2026/27." };
+  if (amt === "" || amt < 0) return { ok: false, error: "Enter the budget amount." };
+  const r = rows_("Budgets").find(b => b.Department === dept && b["Financial year"] === fy);
+  const row = [dept, fy, cur, amt, new Date(), me.Name];
+  if (r) sh_("Budgets").getRange(r._row, 1, 1, row.length).setValues([row]); else sh_("Budgets").appendRow(row);
+  audit_(me, r ? "Change budget" : "Set budget", "Budget " + dept + " " + fy, (r ? r.Currency + " " + r.Amount + " → " : "") + cur + " " + amt);
+  return { ok: true };
+}
+
+/* ---------- Quotations on a requisition ---------- */
+function saveQuote_(me, x) {
+  const req = rows_("Requisitions").find(r => r.ID === x["Requisition ID"] && r.Removed !== true);
+  if (!req) return { ok: false, error: "Requisition not found." };
+  if (!canDept_(me, req.Department)) return deny_();
+  if (!isFinance_(me) && req.Status !== "Submitted") return { ok: false, error: "Finance has already decided on this requisition." };
+  const sup = rows_("Suppliers").find(s => s.ID === x["Supplier ID"] && s.Removed !== true && s.Department === req.Department);
+  const supplier = sup ? sup.Supplier : txt_(x.Supplier, 120);
+  if (!supplier) return { ok: false, error: "Pick or type the supplier." };
+  if (sup && sup.Blocked === true) return { ok: false, error: supplier + " is blocked by Finance: " + (sup["Blocked reason"] || "") };
+  const amount = num_(x.Amount);
+  if (amount === "" || amount <= 0) return { ok: false, error: "Enter the quoted amount." };
+  const o = { ID: newId_("QT"), "Requisition ID": req.ID, Department: req.Department, Supplier: supplier, "Supplier ID": sup ? sup.ID : "",
+    Currency: CURRENCIES.includes(x.Currency) ? x.Currency : "TZS", Amount: amount, "Valid until": toDate_(x["Valid until"]), Notes: txt_(x.Notes, 500),
+    Selected: false, Created: new Date(), "Created by": me.Name };
+  sh_("Quotes").appendRow(COLS.Quotes.map(k => o[k] === undefined ? "" : o[k]));
+  audit_(me, "Add quote", "Requisition " + req.ID + " (" + req.Title + ")", supplier + " · " + o.Currency + " " + amount);
+  return { ok: true, id: o.ID };
+}
+function selectQuote_(me, id) {
+  const all = rows_("Quotes"), q = all.find(x => x.ID === id && x.Removed !== true);
+  if (!q) return { ok: false, error: "Quote not found." };
+  const req = rows_("Requisitions").find(r => r.ID === q["Requisition ID"]);
+  if (!req || !canDept_(me, req.Department)) return deny_();
+  if (!isFinance_(me) && req.Status !== "Submitted") return { ok: false, error: "Finance has already decided on this requisition." };
+  const sh = sh_("Quotes"), col = COLS.Quotes.indexOf("Selected") + 1;
+  all.filter(x => x["Requisition ID"] === req.ID).forEach(x => sh.getRange(x._row, col).setValue(x.ID === id));
+  // The chosen quote becomes the requisition's supplier and amount
+  const rq = Object.assign({}, req, { Supplier: q.Supplier, Currency: q.Currency, "Estimated amount": q.Amount, Updated: new Date(), "Updated by": me.Name });
+  writeRow_("Requisitions", req._row, rq);
+  audit_(me, "Choose quote", "Requisition " + req.ID + " (" + req.Title + ")", q.Supplier + " · " + q.Currency + " " + q.Amount);
+  return { ok: true };
+}
+
+/* ---------- Block / unblock a supplier (Finance only) ---------- */
+function setBlocked_(me, id, blocked, reason) {
+  if (!isFinance_(me)) return deny_();
+  const r = rows_("Suppliers").find(s => s.ID === id && s.Removed !== true);
+  if (!r) return { ok: false, error: "Supplier not found." };
+  reason = txt_(reason, 300);
+  if (blocked && reason.length < 3) return { ok: false, error: "Say why the supplier is blocked." };
+  const c = COLS.Suppliers.indexOf("Blocked") + 1;
+  sh_("Suppliers").getRange(r._row, c, 1, 2).setValues([[blocked, blocked ? reason + " — " + me.Name + ", " + stamp_() : ""]]);
+  audit_(me, blocked ? "Block supplier" : "Unblock supplier", "Supplier " + id + " (" + r.Supplier + ")", reason);
+  return { ok: true };
+}
+
+/* ---------- Email alerts ---------- */
+function APPROVERS_ROLE_() { return ["finmanager"]; }
+// roles: send to every active user with one of these roles (and an email); name: send to that one person
+function notify_(roles, name, subject, body) {
+  try {
+    let to = rows_("Users").filter(u => u.Active === true && u.Email && (roles ? roles.includes(u.Role) : u.Name === name)).map(u => String(u.Email).trim());
+    // No Finance Manager email set yet → tell the admins instead, so nothing is missed
+    if (!to.length && roles && roles.includes("finmanager")) to = rows_("Users").filter(u => u.Active === true && u.Email && u.Role === "admin").map(u => String(u.Email).trim());
+    to = to.filter(e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
+    if (!to.length || MailApp.getRemainingDailyQuota() < to.length) return;
+    MailApp.sendEmail({ to: to.join(","), subject: "[ZCL Finance] " + subject, name: "ZCL Finance",
+      body: body + "\n\nOpen ZCL Finance: " + APP_URL + "\n\n— Sent automatically by ZCL Finance. Please don't reply." });
+  } catch (e) { Logger.log("notify failed: " + e); }
 }

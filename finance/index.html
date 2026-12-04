@@ -101,7 +101,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-04b";
+const APP_VERSION = "2026-12-04c";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -284,9 +284,9 @@ let openId = "";
 function filesOf(kind, id) { return D.files.filter(f => f.Kind === kind && f["Record ID"] === id); }
 function filesBox(kind, rec, canAdd) {
   const list = filesOf(kind, rec.ID);
-  const what = { invoice: "the invoice (PDF or photo)", supplier: "the contract", requisition: "a quote or supporting document" }[kind];
+  const what = { invoice: "the invoice (PDF or photo)", supplier: "the contract", requisition: "a supporting document", quote: "the quotation" }[kind];
   return `<label>Files</label>
-    ${list.length ? list.map(f => `<div class="att"><span>📎</span><span class="nm">${esc(f.Name)} <small class="muted">· ${esc(f["Uploaded by"])}, ${day(f.Uploaded)}</small></span>
+    ${list.length ? list.map(f => `<div class="att"><span>📎</span><span class="nm">${f["Doc type"] ? `<b>${esc(f["Doc type"])}</b> ` : ""}${esc(f.Name)} <small class="muted">· ${esc(f["Uploaded by"])}, ${day(f.Uploaded)}</small></span>
       <button class="chip" onclick="openFile('${f["File ID"]}')">Open</button>
       ${canAdd ? `<button class="chip" id="rf-${f["File ID"]}" onclick="dropFile('${f["File ID"]}', this)">✕</button>` : ""}</div>`).join("")
       : `<p class="muted small" style="margin:4px 0">No file yet.</p>`}
@@ -296,12 +296,12 @@ function filesBox(kind, rec, canAdd) {
 function readFile(file) {
   return new Promise((ok, fail) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(",")[1]); fr.onerror = fail; fr.readAsDataURL(file); });
 }
-async function upload(kind, id, file, quiet) {
+async function upload(kind, id, file, quiet, meta) {
   if (!file) return;
   if (file.size > 8 * 1024 * 1024) return toast("File is too big (max 8 MB).");
   toast("Uploading " + file.name + "…");
   try {
-    const r = await api("attach", { kind, id, file: { name: file.name, type: file.type, data: await readFile(file) } });
+    const r = await api("attach", { kind, id, meta: meta || {}, file: { name: file.name, type: file.type, data: await readFile(file) } });
     if (!r.ok) return toast(r.error);
     if (!quiet) { toast("File attached."); openId = id; load(); }
   } catch { toast("Upload failed — no connection."); }
@@ -421,6 +421,8 @@ function flagsOf(i) {
     if (u.value && (!sup.Currency || sup.Currency === i.Currency) && u.invoiced > u.value)
       f.push(["stop", `Invoices total ${money(i.Currency, u.invoiced)} — over the contract value of ${money(sup.Currency || i.Currency, u.value)}`]);
   }
+  if (sup && sup.Blocked === true) f.push(["stop", "Supplier is BLOCKED by Finance: " + (sup["Blocked reason"] || "")]);
+  if (sup) docState(sup).filter(d => d.state !== "ok").forEach(d => f.push(["warn", `${d.type}: ${d.text}`]));
   if (!filesOf("invoice", i.ID).length) f.push(["warn", "No invoice copy attached"]);
   return f;
 }
@@ -476,27 +478,168 @@ function useBox(s) {
       <div style="position:absolute;inset:0 auto 0 0;width:${pc(u.paid)}%;background:var(--go)"></div></div>
     <div class="muted small" style="margin-top:4px">🟩 paid ${money(cur, u.paid)} · 🟨 invoiced, not yet paid ${money(cur, u.invoiced - u.paid)} · left ${money(cur, Math.max(0, u.value - u.invoiced))}${over ? ` · <b style="color:var(--stop)">over by ${money(cur, u.invoiced - u.value)}</b>` : ""}</div></div>`;
 }
+// Supplier documents (like NeST's tenderer registration): the key certificates and their expiry dates
+const REQUIRED_DOCS = ["TIN certificate", "Business licence", "Tax clearance"];
+function docState(s) {
+  const docs = filesOf("supplier", s.ID).filter(f => f["Doc type"]);
+  return REQUIRED_DOCS.map(type => {
+    const l = docs.filter(f => f["Doc type"] === type).sort((a, b) => (b.Expiry || 9e15) - (a.Expiry || 9e15)), d = l[0];
+    if (!d) return { type, state: "missing", text: "missing" };
+    if (d.Expiry && d.Expiry < today0()) return { type, state: "expired", text: "expired " + day(d.Expiry) };
+    if (d.Expiry && d.Expiry - today0() < 30 * 86400000) return { type, state: "soon", text: "expires " + day(d.Expiry) };
+    return { type, state: "ok", text: d.Expiry ? "valid to " + day(d.Expiry) : "on file" };
+  });
+}
+function docsBox(s) {
+  const st = docState(s), col = { ok: "var(--go)", soon: "var(--warn)", expired: "var(--stop)", missing: "var(--muted)" };
+  const ic = { ok: "✅", soon: "⏳", expired: "⛔", missing: "▫️" };
+  return `<label>Supplier documents</label>
+    ${st.map(d => `<div class="small" style="padding:3px 0">${ic[d.state]} ${esc(d.type)} — <span style="color:${col[d.state]}">${esc(d.text)}</span></div>`).join("")}
+    <details style="margin-top:6px"><summary class="muted small" style="cursor:pointer">⬆ Upload a document</summary>
+      <div class="grid2"><div><label>Document</label><select id="dt-${s.ID}">${D.docTypes.map(t => `<option>${esc(t)}</option>`).join("")}</select></div>
+        <div><label>Number</label><input id="dn-${s.ID}" placeholder="e.g. TIN 123-456-789"></div>
+        <div><label>Expiry date</label><input id="de-${s.ID}" type="date"></div>
+        <div><label>File</label><input id="df-${s.ID}" type="file" accept=".pdf,image/*"></div></div>
+      <button class="btn ghost" style="margin-top:8px" onclick="uploadDoc('${s.ID}')">Upload document</button></details>`;
+}
+async function uploadDoc(id) {
+  const f = $("df-" + id).files[0];
+  if (!f) return toast("Choose the file first.");
+  await upload("supplier", id, f, true, { docType: $("dt-" + id).value, docNumber: $("dn-" + id).value.trim(), expiry: $("de-" + id).value });
+  toast("Document uploaded."); openId = id; load();
+}
+function blockBox(s) {
+  if (!isFin()) return s.Blocked === true ? `<p style="color:var(--stop)">⛔ Blocked by Finance: ${esc(s["Blocked reason"])}</p>` : "";
+  return s.Blocked === true
+    ? `<div style="margin-top:10px;padding:10px;border:1px solid var(--stop);border-radius:10px"><b style="color:var(--stop)">⛔ Blocked</b> <span class="small">${esc(s["Blocked reason"])}</span><br>
+        <button class="chip" style="margin-top:6px" onclick="setBlocked('${s.ID}', false)">Unblock supplier</button></div>`
+    : `<details style="margin-top:10px"><summary class="muted small" style="cursor:pointer">⛔ Block this supplier</summary>
+        <input id="bk-${s.ID}" style="margin-top:6px" placeholder="Reason, e.g. poor delivery, tax clearance expired">
+        <button class="btn danger" style="margin-top:8px" onclick="setBlocked('${s.ID}', true)">Block supplier</button></details>`;
+}
+async function setBlocked(id, blocked) {
+  const r = await api("setBlocked", { id, blocked, reason: blocked ? $("bk-" + id).value.trim() : "" }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast(blocked ? "Supplier blocked." : "Supplier unblocked."); openId = id; load();
+}
 function supplierCard(s) {
   const [st, col] = contractState(s);
   const unpaid = D.invoices.filter(i => i["Supplier ID"] === s.ID && !["Paid", "Rejected"].includes(i.Status));
   return `<details class="item" ${openId === s.ID ? "open" : ""}><summary>
       <div><b>${esc(s.Supplier)}</b><br><small class="muted">${esc(s.Services || s["Contact person"] || "")}</small></div>
-      <div class="amt"><span class="pill" style="color:${col}">${st}</span>${(u => u.value ? `<br><small class="muted">${Math.round(u.invoiced / u.value * 100)}% used</small>` : "")(contractUse(s))}${s["Contract end"] ? `<br><small class="muted">to ${day(s["Contract end"])}</small>` : ""}</div></summary>
+      <div class="amt">${s.Blocked === true ? `<span class="pill" style="color:var(--stop)">⛔ Blocked</span><br>` : ""}${docState(s).some(d => d.state === "expired" || d.state === "missing") ? `<span class="pill" style="color:var(--warn)">docs</span> ` : ""}<span class="pill" style="color:${col}">${st}</span>${(u => u.value ? `<br><small class="muted">${Math.round(u.invoiced / u.value * 100)}% used</small>` : "")(contractUse(s))}${s["Contract end"] ? `<br><small class="muted">to ${day(s["Contract end"])}</small>` : ""}</div></summary>
     <div class="body">
       ${useBox(s)}
       ${unpaid.length ? `<p class="small">🧾 ${unpaid.length} unpaid invoice${unpaid.length === 1 ? "" : "s"} from this supplier</p>` : ""}
       ${form("supplier", s, false)}
       <div class="err" id="er-supplier-${s.ID}"></div><button class="btn" id="sv-supplier-${s.ID}" onclick="saveItem('supplier','${s.ID}')">Save changes</button>
+      ${docsBox(s)}
       ${filesBox("supplier", s, true)}
+      ${blockBox(s)}
       ${removeBox("supplier", s)}
       <p class="muted small">${esc(s.ID)} · added ${day(s.Created)} by ${esc(s["Created by"])}</p>
     </div></details>`;
+}
+
+// ---- Budgets (like NeST's rule: no procurement without a budget line). Financial year July–June ----
+function fyOf(ms) { const d = new Date(ms || Date.now()), y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return y + "/" + String(y + 1).slice(2); }
+const reqAmt = r => Number(r["Estimated amount"] || 0);
+function budgetOf(d, fy = D.fy) {
+  const b = D.budgets.find(x => x.Department === d && x["Financial year"] === fy);
+  if (!b) return null;
+  const mine = D.requisitions.filter(r => r.Department === d && fyOf(r.Created) === fy && r.Currency === b.Currency);
+  const committed = mine.filter(r => ["Approved", "Ordered", "Closed"].includes(r.Status)).reduce((t, r) => t + reqAmt(r), 0);
+  const pending = mine.filter(r => r.Status === "Submitted").reduce((t, r) => t + reqAmt(r), 0);
+  return { cur: b.Currency, amount: Number(b.Amount || 0), committed, pending, left: Number(b.Amount || 0) - committed };
+}
+function budgetBar(d) {
+  const b = budgetOf(d);
+  if (!b) return `<div class="stat" style="margin-bottom:10px"><span class="muted small">Budget ${D.fy}</span><b style="font-size:16px">Not set yet</b>
+    <span class="muted small">${canApprove() ? "Set it in 🏦 Overview → Budgets." : "The Finance Manager sets each department's budget."}</span></div>`;
+  const pc = n => b.amount ? Math.min(100, Math.round(n / b.amount * 100)) : 100;
+  return `<div class="stat" style="margin-bottom:10px"><div class="small" style="display:flex;justify-content:space-between"><span class="muted">Budget ${D.fy}</span>
+      <span><b style="font-size:inherit;display:inline;color:${b.left < 0 ? "var(--stop)" : "inherit"}">${money(b.cur, b.left)}</b> left of ${money(b.cur, b.amount)}</span></div>
+    <div style="height:10px;border-radius:6px;background:var(--line);overflow:hidden;margin-top:6px;position:relative">
+      <div style="position:absolute;inset:0 auto 0 0;width:${pc(b.committed + b.pending)}%;background:var(--info);opacity:.45"></div>
+      <div style="position:absolute;inset:0 auto 0 0;width:${pc(b.committed)}%;background:${b.left < 0 ? "var(--stop)" : "var(--brand)"}"></div></div>
+    <div class="muted small" style="margin-top:4px">🟧 approved ${money(b.cur, b.committed)} · 🟦 waiting ${money(b.cur, b.pending)}</div></div>`;
+}
+// Requisition checks: budget, quotations, blocked supplier
+function reqFlags(r) {
+  const f = [];
+  if (!["Submitted", "Approved"].includes(r.Status)) return f;
+  const b = budgetOf(r.Department, fyOf(r.Created));
+  if (!b) f.push(["warn", `No ${fyOf(r.Created)} budget set for ${r.Department}`]);
+  else if (r.Currency === b.Cur || r.Currency === b.cur) {
+    const already = r.Status === "Approved" ? reqAmt(r) : 0;
+    if (reqAmt(r) > b.left + already) f.push(["stop", `Over budget: ${money(b.cur, reqAmt(r))} asked, ${money(b.cur, Math.max(0, b.left + already))} left`]);
+  } else f.push(["warn", `Budget is in ${b.cur}, this requisition is in ${r.Currency} — check by hand`]);
+  const qs = quotesOf(r.ID);
+  if (qs.length < 3) f.push(["warn", `${qs.length} quotation${qs.length === 1 ? "" : "s"} — get at least 3`]);
+  const sel = qs.find(q => q.Selected === true), low = cheapest(qs);
+  if (qs.length && !sel) f.push(["warn", "No quotation chosen yet"]);
+  if (sel && low && sel.ID !== low.ID) f.push(["warn", `Chosen quote isn't the cheapest (${esc(low.Supplier)} is ${money(low.Currency, low.Amount)}) — give the reason in Details`]);
+  const ss = sel && D.suppliers.find(s => s.ID === sel["Supplier ID"]);
+  if (ss && ss.Blocked === true) f.push(["stop", "Chosen supplier is BLOCKED by Finance"]);
+  return f;
+}
+
+// ---- Quotations (like NeST's quote comparison: ranked, cheapest highlighted, one chosen) ----
+const quotesOf = id => D.quotes.filter(q => q["Requisition ID"] === id).sort((a, b) => Number(a.Amount) - Number(b.Amount));
+function cheapest(qs) { const cur = qs.length ? qs[0].Currency : ""; const same = qs.filter(q => q.Currency === cur); return same.length === qs.length ? same[0] : null; }
+function quotesBox(r, canEdit) {
+  const qs = quotesOf(r.ID), low = cheapest(qs), sups = D.suppliers.filter(s => s.Department === r.Department && s.Blocked !== true);
+  return `<label>Quotations <small class="muted">(${qs.length} — at least 3 recommended)</small></label>
+    ${qs.map(q => `<div class="att" style="${q.Selected === true ? "background:rgba(34,179,107,.08);border-radius:8px;padding-left:6px" : ""}">
+      <span class="nm"><b>${esc(q.Supplier)}</b> ${low && low.ID === q.ID ? `<span class="pill" style="color:var(--go)">🏆 lowest</span>` : ""}
+        ${q.Selected === true ? `<span class="pill" style="color:var(--go)">✅ chosen</span>` : ""}<br>
+        <small class="muted">${q["Valid until"] ? "valid to " + day(q["Valid until"]) + " · " : ""}${esc(q.Notes || "")}</small></span>
+      <span class="amt">${money(q.Currency, q.Amount)}</span>
+      ${filesOf("quote", q.ID).map(f => `<button class="chip" onclick="openFile('${f["File ID"]}')">📎</button>`).join("")}
+      ${canEdit && q.Selected !== true ? `<button class="chip" onclick="chooseQuote('${q.ID}')">Choose</button>` : ""}
+      ${canEdit ? `<button class="chip" onclick="dropQuote('${q.ID}', this)">✕</button>` : ""}</div>`).join("") || `<p class="muted small" style="margin:4px 0">No quotations yet.</p>`}
+    ${canEdit ? `<details style="margin-top:6px"><summary class="muted small" style="cursor:pointer">＋ Add a quotation</summary>
+      <div class="grid2"><div><label>Supplier</label><select id="qs-${r.ID}" onchange="$('qo-${r.ID}').classList.toggle('hidden', this.value !== '')">
+          <option value="">— not on our list (type below) —</option>${sups.map(s => `<option value="${esc(s.ID)}">${esc(s.Supplier)}</option>`).join("")}</select>
+          <input id="qo-${r.ID}" style="margin-top:6px" placeholder="Supplier name"></div>
+        <div><label>Amount</label><input id="qa-${r.ID}" inputmode="decimal"></div>
+        <div><label>Currency</label><select id="qc-${r.ID}">${D.currencies.map(c => `<option ${c === (r.Currency || "TZS") ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+        <div><label>Valid until</label><input id="qv-${r.ID}" type="date"></div>
+        <div style="grid-column:1/-1"><label>Notes</label><input id="qn-${r.ID}" placeholder="e.g. delivery 2 weeks, includes VAT"></div>
+        <div style="grid-column:1/-1"><label>Quotation file</label><input id="qf-${r.ID}" type="file" accept=".pdf,image/*,.doc,.docx,.xls,.xlsx"></div></div>
+      <div class="err" id="qe-${r.ID}"></div><button class="btn ghost" onclick="addQuote('${r.ID}')">Save quotation</button></details>` : ""}`;
+}
+async function addQuote(rid) {
+  const item = { "Requisition ID": rid, "Supplier ID": $("qs-" + rid).value, Supplier: $("qo-" + rid).value.trim(), Amount: $("qa-" + rid).value.trim(),
+    Currency: $("qc-" + rid).value, "Valid until": $("qv-" + rid).value, Notes: $("qn-" + rid).value.trim() };
+  const r = await api("saveQuote", { item }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("qe-" + rid).textContent = r.error;
+  const f = $("qf-" + rid).files[0];
+  if (f) await upload("quote", r.id, f, true);
+  toast("Quotation saved."); openId = rid; load();
+}
+async function chooseQuote(id) {
+  const r = await api("selectQuote", { id }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  const q = D.quotes.find(x => x.ID === id); toast("Chosen — the requisition now uses this supplier and amount."); openId = q ? q["Requisition ID"] : ""; load();
+}
+async function dropQuote(id, btn) {
+  if (!armOrConfirm(btn, "Remove?")) return;
+  const r = await api("remove", { kind: "quote", id, reason: "quotation withdrawn" }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  const q = D.quotes.find(x => x.ID === id); openId = q ? q["Requisition ID"] : ""; toast("Quotation removed."); load();
+}
+function reqFlagBox(r) {
+  const f = reqFlags(r);
+  return f.length ? `<div style="margin:8px 0;padding:10px 12px;border-radius:10px;background:rgba(229,72,77,.08);border:1px solid ${f.some(x => x[0] === "stop") ? "var(--stop)" : "var(--warn)"}">
+    <b class="small">⚠ Check before approving</b>${f.map(([k, t]) => `<div class="small" style="color:var(--${k});margin-top:4px">• ${t}</div>`).join("")}</div>` : "";
 }
 
 // ---- Section: Requisitions ----
 function paintRequisitions() {
   const list = D.requisitions.filter(r => r.Department === dept).sort((a, b) => (b.Created || 0) - (a.Created || 0));
   $("sec").innerHTML = `<div class="card">
+    ${budgetBar(dept)}
     <p class="muted small" style="margin-top:0">${list.filter(r => r.Status === "Submitted").length} waiting for finance · ${list.length} in total</p>
     ${newBox("requisition", "New requisition")}
     ${list.length ? list.map(reqCard).join("") : `<p class="muted">No requisitions here yet.</p>`}</div>`;
@@ -505,10 +648,12 @@ function reqCard(r) {
   const editable = isFin() || r.Status === "Submitted";
   return `<details class="item" ${openId === r.ID ? "open" : ""}><summary>
       <div><b>${esc(r.Title)}</b><br><small class="muted">${r["Needed by"] ? "Needed by " + day(r["Needed by"]) + " · " : ""}by ${esc(r["Created by"])}, ${day(r.Created)}</small></div>
-      <div class="amt">${money(r.Currency, r["Estimated amount"])}<br>${pill(r.Status)}</div></summary>
+      <div class="amt">${money(r.Currency, r["Estimated amount"])}<br>${reqFlags(r).some(x => x[0] === "stop") ? `<span class="pill" style="color:var(--stop)">⚠ check</span> ` : ""}${pill(r.Status)}</div></summary>
     <div class="body">
+      ${reqFlagBox(r)}
       ${form("requisition", r, !editable)}
       ${editable ? `<div class="err" id="er-requisition-${r.ID}"></div><button class="btn" id="sv-requisition-${r.ID}" onclick="saveItem('requisition','${r.ID}')">Save changes</button>` : ""}
+      ${quotesBox(r, editable)}
       ${filesBox("requisition", r, editable || isFin())}
       ${r["Decided by"] ? `<p class="muted small">${esc(r.Status)} by ${esc(r["Decided by"])} · ${day(r.Decided)}</p>` : ""}
       ${statusBox("requisition", r)}
@@ -528,7 +673,8 @@ function paintOverview() {
       owed: Object.entries(owed).map(([c, n]) => money(c, n)).join("<br>") || "—",
       reqs: D.requisitions.filter(r => r.Department === d && r.Status === "Submitted").length,
       exp: D.suppliers.filter(s => s.Department === d && /Expire/.test(contractState(s)[0])).length,
-      flags: inv.filter(i => flagsOf(i).some(x => x[0] === "stop")).length };
+      flags: inv.filter(i => flagsOf(i).some(x => x[0] === "stop")).length +
+        D.requisitions.filter(r => r.Department === d && reqFlags(r).some(x => x[0] === "stop")).length };
   });
   const mineNow = waitingOnMe("");
   const due = D.invoices.filter(i => i.Status === "Approved").sort((a, b) => (a["Due date"] || 9e15) - (b["Due date"] || 9e15)).slice(0, 15);
@@ -542,14 +688,26 @@ function paintOverview() {
     <div class="card"><h2>${canApprove() ? "Waiting for your approval" : "Waiting for you"}</h2>
     ${mineNow.length ? mineNow.map(x => `<div class="att" style="cursor:pointer" onclick="jump('${x.Department}','${x.Title ? "requisitions" : "invoices"}','${x.ID}')">
       <span class="nm"><b>${esc(x.Supplier && !x.Title ? x.Supplier : x.Title)}</b> <small class="muted">· ${esc(x.Department)} · ${x.Title ? "requisition" : "invoice"}</small></span>
-      <span class="amt">${money(x.Currency, x.Amount ?? x["Estimated amount"])}</span> ${!x.Title && flagsOf(x).some(f => f[0] === "stop") ? `<span class="pill" style="color:var(--stop)">⚠</span> ` : ""}${pill(x.Status)}</div>`).join("")
+      <span class="amt">${money(x.Currency, x.Amount ?? x["Estimated amount"])}</span> ${(x.Title ? reqFlags(x) : flagsOf(x)).some(f => f[0] === "stop") ? `<span class="pill" style="color:var(--stop)">⚠</span> ` : ""}${pill(x.Status)}</div>`).join("")
       : `<p class="muted">Nothing waiting for you. 👍</p>`}</div>
     <div class="card"><h2>Approved — next to pay</h2><p class="muted small" style="margin-top:0">Approved by the Finance Manager, earliest due date first.</p>
     ${due.length ? `<div style="overflow-x:auto"><table><tr><th>Due</th><th>Department</th><th>Supplier</th><th>Amount</th><th>Status</th></tr>
       ${due.map(i => `<tr style="cursor:pointer" onclick="jump('${i.Department}','invoices','${i.ID}')">
         <td style="color:${i["Due date"] && i["Due date"] < today0() ? "var(--stop)" : "inherit"}">${day(i["Due date"]) || "—"}</td>
         <td>${esc(i.Department)}</td><td>${esc(i.Supplier)}</td><td class="amt" style="text-align:left">${money(i.Currency, i.Amount)}</td><td>${pill(i.Status)}</td></tr>`).join("")}</table></div>`
-      : `<p class="muted">Nothing approved and waiting to be paid.</p>`}</div>`;
+      : `<p class="muted">Nothing approved and waiting to be paid.</p>`}</div>
+    <div class="card"><h2>Budgets ${D.fy}</h2><p class="muted small" style="margin-top:0">Financial year July–June. Approved requisitions count against the budget.
+      ${canApprove() ? "Only the Finance Manager can change these." : ""}</p>
+      ${D.departments.map(d => { const b = budgetOf(d), raw = D.budgets.find(x => x.Department === d && x["Financial year"] === D.fy);
+        return `<div style="margin-top:10px"><b>${esc(d)}</b>${budgetBar(d)}
+          ${canApprove() ? `<div class="row"><select id="bc-${d}" style="width:90px">${D.currencies.map(c => `<option ${c === (raw ? raw.Currency : "TZS") ? "selected" : ""}>${c}</option>`).join("")}</select>
+            <input id="ba-${d}" inputmode="decimal" style="flex:1;min-width:120px" placeholder="Budget amount" value="${raw ? raw.Amount : ""}">
+            <button class="chip" onclick="saveBudget('${d}')">Save</button></div>` : ""}</div>`; }).join("")}</div>`;
+}
+async function saveBudget(d) {
+  const r = await api("saveBudget", { budget: { department: d, fy: D.fy, currency: $("bc-" + d).value, amount: $("ba-" + d).value.trim() } }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast(d + " budget saved."); load();
 }
 function jump(d, s, id) { dept = d; sec = s; openId = id; invFilter = "All"; store.set("dept", d); store.set("sec", s); paint(); }
 
@@ -558,13 +716,14 @@ let users = [];
 async function paintUsers() {
   $("view").innerHTML = `<div class="card"><h2>Add or change an account</h2>
     <p class="muted small" style="margin-top:0">New accounts start with PIN 1234 and choose their own at first sign-in.
-      <b>Head of department</b> sees only their department · <b>Finance team</b> and <b>Finance Manager</b> see every department ·
+      Add an email so they get alerts (new items to approve, approvals, queries). <b>Head of department</b> sees only their department · <b>Finance team</b> and <b>Finance Manager</b> see every department ·
       only the <b>Finance Manager</b> approves.</p>
     <div class="grid2"><div><label>Full name</label><input id="uName" placeholder="First and last name"></div>
       <div><label>Role</label><select id="uRole" onchange="$('uDeptBox').classList.toggle('hidden', this.value !== 'staff')">
         <option value="staff">Head of department (one department)</option><option value="finance">Finance team (reviews &amp; pays)</option>
         <option value="finmanager">Finance Manager (approves)</option><option value="admin">Admin</option></select></div>
       <div id="uDeptBox"><label>Department</label><select id="uDept">${D.departments.map(d => `<option>${d}</option>`).join("")}</select></div>
+      <div><label>Email (for alerts)</label><input id="uEmail" type="email" placeholder="name@zamcargo.co.tz"></div>
       <div><label>&nbsp;</label><label class="row" style="margin:0;color:var(--text)"><input type="checkbox" id="uReset" style="width:auto"> Reset PIN to 1234</label></div></div>
     <div class="err" id="uErr"></div><button class="btn" onclick="saveUser()">Save account</button></div>
     <div class="card"><h2>Accounts</h2><div id="uList"><p class="muted">Loading…</p></div></div>`;
@@ -572,17 +731,17 @@ async function paintUsers() {
   if (!r.ok) return $("uList").innerHTML = `<p class="err">${esc(r.error)}</p>`;
   users = r.users;
   $("uList").innerHTML = users.map(u => `<div class="att" style="${u.active ? "" : "opacity:.5"}"><span class="nm"><b>${esc(u.name)}</b>
-      <small class="muted">· ${u.role === "staff" ? "Head of " + esc(u.department) : ROLE_NAME[u.role] || u.role}</small></span>
+      <small class="muted">· ${u.role === "staff" ? "Head of " + esc(u.department) : ROLE_NAME[u.role] || u.role}${u.email ? " · " + esc(u.email) : " · no email"}</small></span>
       <button class="chip" onclick="editUser('${esc(u.name)}')">Edit</button>
       <button class="chip" onclick="toggleUser('${esc(u.name)}')">${u.active ? "Switch off" : "Switch on"}</button></div>`).join("");
 }
 function editUser(n) {
   const u = users.find(x => x.name === n); if (!u) return;
-  $("uName").value = u.name; $("uRole").value = u.role; $("uDept").value = u.department || D.departments[0];
+  $("uName").value = u.name; $("uRole").value = u.role; $("uEmail").value = u.email || ""; $("uDept").value = u.department || D.departments[0];
   $("uDeptBox").classList.toggle("hidden", u.role !== "staff"); window.scrollTo({ top: 0, behavior: "smooth" });
 }
 async function saveUser() {
-  const user = { name: $("uName").value.trim(), role: $("uRole").value, department: $("uDept").value, resetPin: $("uReset").checked };
+  const user = { name: $("uName").value.trim(), role: $("uRole").value, department: $("uDept").value, email: $("uEmail").value.trim(), resetPin: $("uReset").checked };
   const r = await api("saveUser", { user }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return $("uErr").textContent = r.error;
   toast("Account saved."); paintUsers();
