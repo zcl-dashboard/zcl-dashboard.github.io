@@ -7,6 +7,7 @@
  *   Requisitions  — requests to buy something (with any quote / supporting file)
  *
  * WHO SEES WHAT
+ *   user        → department user: adds invoices / requisitions / catalogue orders; the HEAD endorses them before Finance sees them
  *   staff       → head of department: only their own department; adds invoices, suppliers and requisitions there
  *   finance     → Finance team: every department; reviews, raises queries, marks APPROVED invoices as Paid
  *   finmanager  → Finance Manager: every department; the only one (with admin) who approves or rejects
@@ -30,12 +31,12 @@
 
 const ADMIN_NAME = "Kenny Rodgers";
 const DEPARTMENTS = ["IT", "HR", "Admin", "Technical", "Procurement", "Operations"];
-const ROLES = ["staff", "finance", "finmanager", "admin"];
+const ROLES = ["staff", "user", "finance", "finmanager", "admin"];   // staff = head of department; user = department staff
 const ALL_DEPTS = ["finance", "finmanager", "admin"];   // roles that see every department
 const APPROVERS = ["finmanager", "admin"];               // only these approve or reject
 
-const INV_STATUSES = ["Submitted", "Under review", "Query raised", "Approved", "Paid", "Rejected"];
-const REQ_STATUSES = ["Submitted", "Approved", "Rejected", "Ordered", "Closed"];
+const INV_STATUSES = ["Awaiting head", "Submitted", "Under review", "Query raised", "Approved", "Paid", "Rejected"];
+const REQ_STATUSES = ["Awaiting head", "Returned", "Submitted", "Approved", "Rejected", "Ordered", "Closed"];
 const CURRENCIES = ["TZS", "USD", "ZMW", "EUR"];
 
 const COLS = {
@@ -130,6 +131,7 @@ function doPost(e) {
       saveInvoice:    () => saveInvoice_(me, b.item || {}),
       saveRequisition:() => saveRequisition_(me, b.item || {}),
       setStatus:      () => setStatus_(me, b.kind, b.id, b.status, b.note, b.extra || {}),
+      endorse:        () => endorse_(me, b.kind, b.id, b.ok === true, b.note),
       remove:         () => remove_(me, b.kind, b.id, b.reason),
       attach:         () => attach_(me, b.kind, b.id, b.file, b.meta || {}),
       file:           () => file_(me, b.fileId),
@@ -195,6 +197,11 @@ function auth_(name, pin) {
 function seesAll_(me) { return ALL_DEPTS.includes(me.Role); }
 function canDept_(me, dept) { return seesAll_(me) || me.Department === dept; }
 function isFinance_(me) { return seesAll_(me); }
+const isUser_ = me => me.Role === "user";
+const isHeadOf_ = (me, dept) => me.Role === "staff" && me.Department === dept;
+// Department users' submissions wait for their head; everyone else's go straight to the Finance Manager
+const firstStatus_ = me => isUser_(me) ? "Awaiting head" : "Submitted";
+const HEAD_ONLY_ = "Only the head of department (or Finance) can do that.";
 function toDate_(v) {
   if (!v) return "";
   if (v instanceof Date) return v;
@@ -253,6 +260,7 @@ function saveSupplier_(me, x) {
   const department = r ? r.Department : dept;
   if (!DEPARTMENTS.includes(department)) return { ok: false, error: "Pick a department." };
   if (!canDept_(me, department)) return deny_();
+  if (isUser_(me)) return { ok: false, error: HEAD_ONLY_ };
   const name = txt_(x.Supplier, 120);
   if (!name) return { ok: false, error: "Supplier name is required." };
   const dup = rows_("Suppliers").find(s => s.Removed !== true && s.Department === department && String(s.Supplier).toLowerCase() === name.toLowerCase() && (!r || s.ID !== r.ID));
@@ -278,13 +286,13 @@ function saveInvoice_(me, x) {
   if (!DEPARTMENTS.includes(department)) return { ok: false, error: "Pick a department." };
   if (!canDept_(me, department)) return deny_();
   // Staff may only change an invoice while finance hasn't approved it yet
-  if (r && !isFinance_(me) && !["Submitted", "Query raised"].includes(r.Status)) return { ok: false, error: "Finance is already handling this invoice — it can't be edited now." };
+  if (r && !isFinance_(me) && !["Awaiting head", "Submitted", "Query raised"].includes(r.Status)) return { ok: false, error: "Finance is already handling this invoice — it can't be edited now." };
   const sup = rows_("Suppliers").find(s => s.ID === x["Supplier ID"] && s.Removed !== true && s.Department === department);
   const supplier = sup ? sup.Supplier : txt_(x.Supplier, 120);
   if (!supplier) return { ok: false, error: "Pick or type the supplier." };
   const amount = num_(x.Amount);
   if (amount === "" || amount <= 0) return { ok: false, error: "Enter the invoice amount." };
-  const o = r ? Object.assign({}, r) : { ID: newId_("INV"), Department: department, Status: "Submitted", Created: new Date(), "Created by": me.Name };
+  const o = r ? Object.assign({}, r) : { ID: newId_("INV"), Department: department, Status: firstStatus_(me), Created: new Date(), "Created by": me.Name };
   o["Supplier ID"] = sup ? sup.ID : ""; o.Supplier = supplier;
   o["Invoice number"] = txt_(x["Invoice number"], 60); o.Description = txt_(x.Description, 1000);
   o["Invoice date"] = toDate_(x["Invoice date"]); o.Currency = CURRENCIES.includes(x.Currency) ? x.Currency : "TZS"; o.Amount = amount;
@@ -294,10 +302,12 @@ function saveInvoice_(me, x) {
   if (!o["Due date"] && o["Invoice date"] && sup && sup["Payment terms (days)"] !== "") {
     const d = new Date(o["Invoice date"]); d.setDate(d.getDate() + Number(sup["Payment terms (days)"])); o["Due date"] = d;
   }
-  if (r && r.Status === "Query raised" && !isFinance_(me)) o.Status = "Submitted";   // answered the query → back to finance
+  if (r && r.Status === "Query raised" && !isFinance_(me)) o.Status = firstStatus_(me);   // answered the query → back to the head / finance
   o.Updated = new Date(); o["Updated by"] = me.Name;
   if (r) writeRow_("Invoices", r._row, o); else sh_("Invoices").appendRow(COLS.Invoices.map(k => o[k] === undefined ? "" : o[k]));
-  if (!r || (r.Status === "Query raised" && o.Status === "Submitted"))
+  if (o.Status === "Awaiting head" && (!r || r.Status !== "Awaiting head")) notifyHead_(department, "Invoice to endorse — " + supplier + " " + o.Currency + " " + amount.toLocaleString(),
+    me.Name + " added invoice " + (o["Invoice number"] || o.ID) + " from " + supplier + " for " + o.Currency + " " + amount.toLocaleString() + ". Endorse it so it goes to the Finance Manager.");
+  else if (!r || (r.Status === "Query raised" && o.Status === "Submitted"))
     notify_(APPROVERS_ROLE_(), "", (r ? "Invoice corrected" : "New invoice") + " to approve — " + department + ": " + supplier + " " + o.Currency + " " + amount.toLocaleString(),
       me.Name + " (" + department + ") " + (r ? "answered your query on" : "added") + " invoice " + (o["Invoice number"] || o.ID) + " from " + supplier + " for " + o.Currency + " " + amount.toLocaleString() + ".");
   audit_(me, r ? "Edit invoice" : "Add invoice", "Invoice " + o.ID + " (" + supplier + (o["Invoice number"] ? " #" + o["Invoice number"] : "") + ")",
@@ -312,10 +322,11 @@ function saveRequisition_(me, x) {
   const department = r ? r.Department : txt_(x.Department, 40);
   if (!DEPARTMENTS.includes(department)) return { ok: false, error: "Pick a department." };
   if (!canDept_(me, department)) return deny_();
-  if (r && !isFinance_(me) && r.Status !== "Submitted") return { ok: false, error: "Finance has already decided on this requisition — it can't be edited now." };
+  if (r && !isFinance_(me) && !["Awaiting head", "Returned", "Submitted"].includes(r.Status)) return { ok: false, error: "Finance has already decided on this requisition — it can't be edited now." };
   const title = txt_(x.Title, 150);
   if (!title) return { ok: false, error: "Say what is being requested." };
-  const o = r ? Object.assign({}, r) : { ID: newId_("REQ"), Department: department, Status: "Submitted", Created: new Date(), "Created by": me.Name };
+  const o = r ? Object.assign({}, r) : { ID: newId_("REQ"), Department: department, Status: firstStatus_(me), Created: new Date(), "Created by": me.Name };
+  if (r && r.Status === "Returned" && !isFinance_(me)) o.Status = firstStatus_(me);   // corrected after being returned
   o.Title = title; o.Details = txt_(x.Details, 2000); o.Supplier = txt_(x.Supplier, 120);
   o.Currency = CURRENCIES.includes(x.Currency) ? x.Currency : "TZS"; o["Estimated amount"] = num_(x["Estimated amount"]);
   o["Needed by"] = toDate_(x["Needed by"]);
@@ -323,7 +334,8 @@ function saveRequisition_(me, x) {
   o["Plan item"] = line ? line.ID : "";
   o.Updated = new Date(); o["Updated by"] = me.Name;
   if (r) writeRow_("Requisitions", r._row, o); else sh_("Requisitions").appendRow(COLS.Requisitions.map(k => o[k] === undefined ? "" : o[k]));
-  if (!r) notify_(APPROVERS_ROLE_(), "", "New requisition to approve — " + department + ": " + title,
+  if (o.Status === "Awaiting head" && (!r || r.Status !== "Awaiting head")) notifyHead_(department, "Requisition to endorse — " + title, me.Name + " asked for: " + title + ". Endorse it so it goes to the Finance Manager.");
+  else if (!r || (r.Status === "Returned" && o.Status === "Submitted")) notify_(APPROVERS_ROLE_(), "", "New requisition to approve — " + department + ": " + title,
     me.Name + " (" + department + ") asked for: " + title + (o["Estimated amount"] !== "" ? " — about " + o.Currency + " " + Number(o["Estimated amount"]).toLocaleString() : "") + ".");
   audit_(me, r ? "Edit requisition" : "Add requisition", "Requisition " + o.ID + " (" + title + ")", department);
   return { ok: true, id: o.ID };
@@ -372,7 +384,8 @@ function remove_(me, kind, id, reason) {
   const _st = kind === "milestone" ? "Submitted" : null;
   if (kind === "plan" && !isFinance_(me) && r.Status !== "Draft") return { ok: false, error: "This plan line is approved — ask the Finance Manager to remove it." };
   const st = _st || (kind === "plan" ? "Submitted" : kind === "quote" ? ((rows_("Requisitions").find(x => x.ID === r["Requisition ID"]) || {}).Status) : r.Status);
-  if (!isFinance_(me) && kind !== "supplier" && st !== "Submitted") return { ok: false, error: "Finance is already handling this — ask finance to remove it." };
+  if (isUser_(me) && ["supplier", "plan", "milestone"].includes(kind)) return { ok: false, error: HEAD_ONLY_ };
+  if (!isFinance_(me) && kind !== "supplier" && !["Submitted", "Awaiting head", "Returned"].includes(st)) return { ok: false, error: "Finance is already handling this — ask finance to remove it." };
   reason = txt_(reason, 300);
   if (reason.length < 3) return { ok: false, error: "Give a reason for removing." };
   const cols = COLS[sheet], sh = sh_(sheet);
@@ -437,8 +450,8 @@ function saveUser_(me, u) {
   const name = txt_(u.name, 60).replace(/\s+/g, " ");
   if (name.split(" ").length < 2) return { ok: false, error: "Enter first and last name." };
   if (!ROLES.includes(u.role)) return { ok: false, error: "Pick a role." };
-  const dept = u.role === "staff" ? txt_(u.department, 40) : "";
-  if (u.role === "staff" && !DEPARTMENTS.includes(dept)) return { ok: false, error: "Staff need a department." };
+  const dept = ["staff", "user"].includes(u.role) ? txt_(u.department, 40) : "";
+  if (["staff", "user"].includes(u.role) && !DEPARTMENTS.includes(dept)) return { ok: false, error: "Pick their department." };
   const all = rows_("Users"), r = all.find(x => String(x.Name).toLowerCase() === name.toLowerCase());
   const sh = sh_("Users");
   if (r) {
@@ -779,6 +792,7 @@ function savePlanLine_(me, x) {
   const department = r ? r.Department : txt_(x.Department, 40);
   if (!DEPARTMENTS.includes(department)) return { ok: false, error: "Pick a department." };
   if (!canDept_(me, department)) return deny_();
+  if (isUser_(me)) return { ok: false, error: HEAD_ONLY_ };
   if (r && r.Status === "Approved" && !APPROVERS.includes(me.Role)) return { ok: false, error: "Approved plan lines can only be changed by the Finance Manager." };
   const item = txt_(x.Item, 150);
   if (!item) return { ok: false, error: "Say what will be bought." };
@@ -811,6 +825,7 @@ function saveMilestone_(me, x) {
   const sup = rows_("Suppliers").find(s => s.ID === x["Supplier ID"] && s.Removed !== true);
   if (!sup) return { ok: false, error: "Supplier not found." };
   if (!canDept_(me, sup.Department)) return deny_();
+  if (isUser_(me)) return { ok: false, error: HEAD_ONLY_ };
   const title = txt_(x.Title, 150);
   if (!title) return { ok: false, error: "Say what has to be delivered." };
   const o = { ID: newId_("MS"), "Supplier ID": sup.ID, Department: sup.Department, Title: title, "Due date": toDate_(x["Due date"]),
@@ -826,6 +841,7 @@ function setMilestone_(me, id, status, note) {
   if (!m) return { ok: false, error: "Milestone not found." };
   if (!canDept_(me, m.Department)) return deny_();
   if (!["Pending", "Delivered", "Accepted"].includes(status)) return { ok: false, error: "Unknown status." };
+  if (status === "Accepted" && isUser_(me)) return { ok: false, error: "The head of department accepts deliveries." };
   if (status === "Accepted" && m.Status !== "Delivered") return { ok: false, error: "Mark it delivered first." };
   const c = COLS.Milestones, sh = sh_("Milestones"), set = (k, v) => sh.getRange(m._row, c.indexOf(k) + 1).setValue(v);
   set("Status", status);
@@ -875,12 +891,13 @@ function orderCatalog_(me, id, qty, dept, planItem, note) {
   if (q === "" || q <= 0) return { ok: false, error: "Enter the quantity." };
   const line = rows_("Plan").find(l => l.ID === planItem && l.Department === department && l.Removed !== true);
   const o = { ID: newId_("REQ"), Department: department, Title: c.Item + " × " + q + " " + c.Unit, Supplier: c.Supplier, Currency: c.Currency,
-    "Estimated amount": Math.round(q * Number(c.Price) * 100) / 100, Status: "Submitted",
+    "Estimated amount": Math.round(q * Number(c.Price) * 100) / 100, Status: firstStatus_(me),
     Details: "From the catalogue: " + q + " " + c.Unit + " × " + c.Currency + " " + Number(c.Price).toLocaleString() + " (agreed price, " + c.Supplier + ")" + (note ? "\n" + txt_(note, 500) : ""),
     "Plan item": line ? line.ID : "", "Catalogue ID": c.ID, Created: new Date(), "Created by": me.Name, Updated: new Date(), "Updated by": me.Name };
   sh_("Requisitions").appendRow(COLS.Requisitions.map(k => o[k] === undefined ? "" : o[k]));
   audit_(me, "Order from catalogue", "Requisition " + o.ID + " (" + o.Title + ")", department + " · " + c.Currency + " " + o["Estimated amount"]);
-  notify_(APPROVERS_ROLE_(), "", "Catalogue order to approve — " + department + ": " + o.Title, me.Name + " (" + department + ") ordered " + o.Title + " from " + c.Supplier + " for " + c.Currency + " " + o["Estimated amount"].toLocaleString() + " (catalogue price).");
+  if (o.Status === "Awaiting head") notifyHead_(department, "Catalogue order to endorse — " + o.Title, me.Name + " ordered " + o.Title + " from " + c.Supplier + " (catalogue price). Endorse it so it goes to the Finance Manager.");
+  else notify_(APPROVERS_ROLE_(), "", "Catalogue order to approve — " + department + ": " + o.Title, me.Name + " (" + department + ") ordered " + o.Title + " from " + c.Supplier + " for " + c.Currency + " " + o["Estimated amount"].toLocaleString() + " (catalogue price).");
   return { ok: true, id: o.ID };
 }
 
@@ -924,4 +941,30 @@ function respondComplaint_(me, id, response, close) {
   if (inv && inv.Email) try { MailApp.sendEmail({ to: inv.Email, name: "ZCL Procurement", subject: "Response to your complaint: " + c.Subject,
     body: "Dear " + c.Supplier + ",\n\n" + response + "\n\nSee it on your tender page: " + APP_URL + "bid.html?t=" + c.Token + "\n\nZCL Procurement" }); } catch (e) {}
   return { ok: true };
+}
+
+/* ---------- Head of department endorses a department user's invoice / requisition ---------- */
+function endorse_(me, kind, id, ok, note) {
+  const sheet = { invoice: "Invoices", requisition: "Requisitions" }[kind];
+  if (!sheet) return { ok: false, error: "Unknown record." };
+  const r = rows_(sheet).find(x => x.ID === id && x.Removed !== true);
+  if (!r) return { ok: false, error: "Not found." };
+  if (!isHeadOf_(me, r.Department) && !isFinance_(me)) return { ok: false, error: "Only the head of " + r.Department + " endorses this." };
+  if (r.Status !== "Awaiting head") return { ok: false, error: "This is no longer waiting for the head." };
+  note = txt_(note, 1000);
+  if (!ok && note.length < 3) return { ok: false, error: "Say why it's being returned." };
+  const status = ok ? "Submitted" : (kind === "invoice" ? "Query raised" : "Returned");
+  writeRow_(sheet, r._row, Object.assign({}, r, { Status: status, "Finance note": ok ? (note ? "Head: " + note : r["Finance note"]) : "Head of department: " + note,
+    Updated: new Date(), "Updated by": me.Name }));
+  const what = kind === "invoice" ? "Invoice " + (r["Invoice number"] || id) + " from " + r.Supplier : "Requisition: " + r.Title;
+  audit_(me, ok ? "Endorse" : "Return to user", (kind === "invoice" ? "Invoice " : "Requisition ") + id, r.Department + (note ? " · " + note : ""));
+  if (ok) notify_(APPROVERS_ROLE_(), "", "To approve — " + r.Department + ": " + what, me.Name + " (head of " + r.Department + ") endorsed " + what + " — submitted by " + r["Created by"] + ".");
+  else notify_(null, r["Created by"], "Returned by your head of department: " + what, me.Name + " returned " + what + ".\n\nReason: " + note + "\n\nCorrect it and save — it goes back to your head.");
+  return { ok: true };
+}
+function notifyHead_(dept, subject, body) {
+  try {
+    const heads = rows_("Users").filter(u => u.Active === true && u.Role === "staff" && u.Department === dept && u.Email).map(u => u.Name);
+    heads.forEach(n => notify_(null, n, subject, body));
+  } catch (e) { Logger.log("notifyHead failed: " + e); }
 }

@@ -103,7 +103,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-04h";
+const APP_VERSION = "2026-12-04i";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -164,7 +164,8 @@ const SECS = [["invoices", "🧾 Invoices"], ["suppliers", "🤝 Suppliers"], ["
 const me = () => store.get("session", {});
 const isFin = () => ["finance", "finmanager", "admin"].includes(me().role);
 const canApprove = () => ["finmanager", "admin"].includes(me().role);
-const ROLE_NAME = { staff: "Head of department", finance: "Finance team", finmanager: "Finance Manager", admin: "Admin" };
+const isHead = () => me().role === "staff", isUser = () => me().role === "user";
+const ROLE_NAME = { staff: "Head of department", user: "Department user", finance: "Finance team", finmanager: "Finance Manager", admin: "Admin" };
 
 function route() {
   const s = me();
@@ -172,7 +173,7 @@ function route() {
   $("pinCard").classList.toggle("hidden", !(s.role && s.mustChange));
   $("app").classList.toggle("hidden", !(s.role && !s.mustChange));
   $("outBtn").classList.toggle("hidden", !s.role);
-  $("who").textContent = s.role ? `${s.name} · ${s.role === "staff" ? s.department : ROLE_NAME[s.role] || s.role}` : "";
+  $("who").textContent = s.role ? `${s.name} · ${s.role === "staff" ? "Head of " + s.department : s.role === "user" ? s.department : ROLE_NAME[s.role] || s.role}` : "";
   if (s.role && !s.mustChange) load();
 }
 async function load() {
@@ -207,13 +208,14 @@ function paint() {
 }
 // Finance sees how many items are waiting on them in each department
 function badge(d) {
-  if (!isFin() || !D.departments.includes(d)) return "";
+  if (!(isFin() || isHead()) || !D.departments.includes(d)) return "";
   const n = waitingOnMe(d).length;
   return n ? ` <small style="background:var(--stop);color:#fff;border-radius:999px;padding:1px 7px;margin-left:4px">${n}</small>` : "";
 }
 // What needs this person's action: the Finance Manager approves; the Finance team reviews new items and pays approved ones
 function waitingOnMe(d) {
   const inv = D.invoices.filter(i => !d || i.Department === d), req = D.requisitions.filter(r => !d || r.Department === d);
+  if (isHead()) return [...inv, ...req].filter(x => x.Status === "Awaiting head");   // the head endorses his department users' items
   if (canApprove()) return [...inv.filter(i => ["Submitted", "Under review"].includes(i.Status)), ...req.filter(r => r.Status === "Submitted")];
   return [...inv.filter(i => i.Status === "Submitted" || i.Status === "Approved"), ...req.filter(r => r.Status === "Approved")];
 }
@@ -361,8 +363,24 @@ async function removeItem(kind, id, btn) {
 }
 
 // ---- Status (finance) ----
-const ST_COLOR = { "Submitted": "var(--info)", "Under review": "var(--purple)", "Query raised": "var(--warn)", "Approved": "#2e9e8f",
+const ST_COLOR = { "Awaiting head": "var(--warn)", "Returned": "var(--warn)", "Submitted": "var(--info)", "Under review": "var(--purple)", "Query raised": "var(--warn)", "Approved": "#2e9e8f",
   "Paid": "var(--go)", "Rejected": "var(--stop)", "Ordered": "var(--purple)", "Closed": "var(--muted)" };
+// Head of department endorses (→ Finance Manager) or returns a department user's invoice / requisition
+function endorseBox(kind, rec) {
+  if (rec.Status !== "Awaiting head") return "";
+  if (!(isHead() && me().department === rec.Department) && !isFin())
+    return `<p class="small" style="color:var(--warn)">⏳ Waiting for the head of ${esc(rec.Department)} to endorse it before it goes to the Finance Manager.</p>`;
+  return `<div style="margin-top:12px;padding:12px;border:1px dashed var(--warn);border-radius:10px"><b class="small">Head of department</b>
+    <p class="muted small" style="margin:4px 0">${esc(rec["Created by"])} submitted this. Endorse it to send it to the Finance Manager, or return it with a note.</p>
+    <input id="en-${rec.ID}" placeholder="Note (required to return)">
+    <div class="row" style="margin-top:8px"><button class="chip" style="border-color:var(--go)" onclick="endorse('${kind}','${rec.ID}',true)">✓ Endorse → Finance Manager</button>
+      <button class="chip" style="border-color:var(--warn)" onclick="endorse('${kind}','${rec.ID}',false)">↩ Return to ${esc(rec["Created by"])}</button></div></div>`;
+}
+async function endorse(kind, id, ok) {
+  const r = await api("endorse", { kind, id, ok, note: $("en-" + id).value.trim() }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast(ok ? "Endorsed — sent to the Finance Manager." : "Returned with your note."); openId = id; load();
+}
 const pill = s => `<span class="pill" style="color:${ST_COLOR[s] || "var(--muted)"}">${esc(s)}</span>`;
 function statusBox(kind, rec) {
   if (!isFin()) return rec["Finance note"] ? `<p class="small" style="margin-top:10px">💬 <b>Finance:</b> ${esc(rec["Finance note"])}</p>` : "";
@@ -463,7 +481,7 @@ function flagBox(i) {
     <b class="small">⚠ Check before approving</b>${f.map(([k, t]) => `<div class="small" style="color:var(--${k});margin-top:4px">• ${esc(t)}</div>`).join("")}</div>` : "";
 }
 function invoiceCard(i) {
-  const editable = isFin() || ["Submitted", "Query raised"].includes(i.Status);
+  const editable = isFin() || ["Awaiting head", "Submitted", "Query raised"].includes(i.Status);
   const late = !["Paid", "Rejected"].includes(i.Status) && i["Due date"] && i["Due date"] < today0();
   return `<details class="item" ${openId === i.ID ? "open" : ""}><summary>
       <div><b>${esc(i.Supplier)}</b> ${i["Invoice number"] ? `<small class="muted">#${esc(i["Invoice number"])}</small>` : ""}<br>
@@ -471,14 +489,15 @@ function invoiceCard(i) {
       <div class="amt">${money(i.Currency, i.Amount)}<br>${flagsOf(i).some(x => x[0] === "stop") ? `<span class="pill" style="color:var(--stop)">⚠ check</span> ` : ""}${pill(i.Status)}</div></summary>
     <div class="body">
       ${flagBox(i)}
-      ${i.Status === "Query raised" && !isFin() ? `<p style="color:var(--warn)">❓ Finance asked: ${esc(i["Finance note"])}<br><small class="muted">Correct the invoice or attach what's missing, then Save — it goes back to finance.</small></p>` : ""}
+      ${i.Status === "Query raised" && !isFin() ? `<p style="color:var(--warn)">❓ ${/^Head of department/.test(i["Finance note"] || "") ? "" : "Finance asked: "}${esc(i["Finance note"])}<br><small class="muted">Correct the invoice or attach what's missing, then Save — it goes back${isUser() ? " to your head of department" : " to finance"}.</small></p>` : ""}
       ${form("invoice", i, !editable)}
       ${editable ? `<div class="err" id="er-invoice-${i.ID}"></div><button class="btn" id="sv-invoice-${i.ID}" onclick="saveItem('invoice','${i.ID}')">Save changes</button>` : ""}
       ${filesBox("invoice", i, editable || isFin())}
       ${i.Status === "Paid" ? `<p class="small" style="color:var(--go)">✅ Paid ${day(i["Paid date"])}${i["Payment ref"] ? " · ref " + esc(i["Payment ref"]) : ""}</p>` : ""}
       ${i["Approved by"] ? `<p class="muted small">Approved by ${esc(i["Approved by"])} · ${day(i.Approved)}</p>` : ""}
+      ${endorseBox("invoice", i)}
       ${statusBox("invoice", i)}
-      ${isFin() || i.Status === "Submitted" ? removeBox("invoice", i) : ""}
+      ${isFin() || ["Submitted", "Awaiting head"].includes(i.Status) ? removeBox("invoice", i) : ""}
       <p class="muted small">${esc(i.ID)} · added ${day(i.Created)} by ${esc(i["Created by"])}</p>
     </div></details>`;
 }
@@ -494,7 +513,7 @@ function paintSuppliers() {
   const exp = list.filter(s => /Expire/.test(contractState(s)[0])).length;
   $("sec").innerHTML = `<div class="card">
     <p class="muted small" style="margin-top:0">${list.length} supplier${list.length === 1 ? "" : "s"}${exp ? ` · <b style="color:var(--warn)">${exp} contract${exp === 1 ? "" : "s"} expired or expiring soon</b>` : ""}</p>
-    ${newBox("supplier", "Add a supplier")}
+    ${isUser() ? `<p class="muted small">Your head of department adds and edits suppliers.</p>` : newBox("supplier", "Add a supplier")}
     ${list.length ? list.map(supplierCard).join("") : `<p class="muted">No suppliers here yet.</p>`}</div>`;
 }
 // Contract spend (like NeST's e-Contract): invoiced and paid so far against the contract value
@@ -526,12 +545,12 @@ function docsBox(s) {
   const ic = { ok: "✅", soon: "⏳", expired: "⛔", missing: "▫️" };
   return `<label>Supplier documents</label>
     ${st.map(d => `<div class="small" style="padding:3px 0">${ic[d.state]} ${esc(d.type)} — <span style="color:${col[d.state]}">${esc(d.text)}</span></div>`).join("")}
-    <details style="margin-top:6px"><summary class="muted small" style="cursor:pointer">⬆ Upload a document</summary>
+    ${isUser() ? "" : `<details style="margin-top:6px"><summary class="muted small" style="cursor:pointer">⬆ Upload a document</summary>
       <div class="grid2"><div><label>Document</label><select id="dt-${s.ID}">${D.docTypes.map(t => `<option>${esc(t)}</option>`).join("")}</select></div>
         <div><label>Number</label><input id="dn-${s.ID}" placeholder="e.g. TIN 123-456-789"></div>
         <div><label>Expiry date</label><input id="de-${s.ID}" type="date"></div>
         <div><label>File</label><input id="df-${s.ID}" type="file" accept=".pdf,image/*"></div></div>
-      <button class="btn ghost" style="margin-top:8px" onclick="uploadDoc('${s.ID}')">Upload document</button></details>`;
+      <button class="btn ghost" style="margin-top:8px" onclick="uploadDoc('${s.ID}')">Upload document</button></details>`}`;
 }
 async function uploadDoc(id) {
   const f = $("df-" + id).files[0];
@@ -569,14 +588,14 @@ function milestonesBox(s) {
         <small class="muted">${m["Due date"] ? "due " + day(m["Due date"]) : "no due date"}${m.Accepted ? " · accepted by " + esc(m["Accepted by"]) : m.Delivered ? " · delivered " + day(m.Delivered) : ""}${inv ? " · 🧾 " + esc(inv.ID) + " " + esc(inv.Status) : ""}</small></span>
         <span class="amt">${m.Amount !== "" ? money(m.Currency, m.Amount) : ""}<br><span class="pill" style="color:${col[m.Status]}">${esc(m.Status)}</span></span>
         ${m.Status === "Pending" ? `<button class="chip" onclick="setMs('${m.ID}','Delivered','${s.ID}')">Delivered</button>` : ""}
-        ${m.Status === "Delivered" ? `<button class="chip" style="border-color:var(--go)" onclick="setMs('${m.ID}','Accepted','${s.ID}')">Accept</button>
+        ${m.Status === "Delivered" && !isUser() ? `<button class="chip" style="border-color:var(--go)" onclick="setMs('${m.ID}','Accepted','${s.ID}')">Accept</button>
           <button class="chip" onclick="setMs('${m.ID}','Pending','${s.ID}')">Not OK</button>` : ""}</div>`; }).join("") || `<p class="muted small" style="margin:4px 0">No milestones yet.</p>`}
-    <details style="margin-top:6px"><summary class="muted small" style="cursor:pointer">＋ Add a milestone</summary>
+    ${isUser() ? "" : `<details style="margin-top:6px"><summary class="muted small" style="cursor:pointer">＋ Add a milestone</summary>
       <div class="grid2"><div style="grid-column:1/-1"><label>Deliverable</label><input id="ms-t-${s.ID}" placeholder="e.g. Phase 1 — cabling of the main office"></div>
         <div><label>Due date</label><input id="ms-d-${s.ID}" type="date"></div>
         <div><label>Amount payable</label><input id="ms-a-${s.ID}" inputmode="decimal"></div>
         <div><label>Currency</label><select id="ms-c-${s.ID}">${D.currencies.map(c => `<option ${c === (s.Currency || "TZS") ? "selected" : ""}>${c}</option>`).join("")}</select></div></div>
-      <div class="err" id="ms-e-${s.ID}"></div><button class="btn ghost" onclick="addMs('${s.ID}')">Add milestone</button></details>`;
+      <div class="err" id="ms-e-${s.ID}"></div><button class="btn ghost" onclick="addMs('${s.ID}')">Add milestone</button></details>`}`;
 }
 async function addMs(sid) {
   const item = { "Supplier ID": sid, Title: $("ms-t-" + sid).value.trim(), "Due date": $("ms-d-" + sid).value, Amount: $("ms-a-" + sid).value.trim(), Currency: $("ms-c-" + sid).value };
@@ -623,8 +642,8 @@ function supplierCard(s) {
       ${milestonesBox(s)}
       ${ratingBox(s)}
       ${unpaid.length ? `<p class="small">🧾 ${unpaid.length} unpaid invoice${unpaid.length === 1 ? "" : "s"} from this supplier</p>` : ""}
-      ${form("supplier", s, false)}
-      <div class="err" id="er-supplier-${s.ID}"></div><button class="btn" id="sv-supplier-${s.ID}" onclick="saveItem('supplier','${s.ID}')">Save changes</button>
+      ${form("supplier", s, isUser())}
+      ${isUser() ? "" : `<div class="err" id="er-supplier-${s.ID}"></div><button class="btn" id="sv-supplier-${s.ID}" onclick="saveItem('supplier','${s.ID}')">Save changes</button>`}
       ${docsBox(s)}
       ${filesBox("supplier", s, true)}
       ${blockBox(s)}
@@ -641,7 +660,7 @@ function budgetOf(d, fy = D.fy) {
   if (!b) return null;
   const mine = D.requisitions.filter(r => r.Department === d && fyOf(r.Created) === fy && r.Currency === b.Currency);
   const committed = mine.filter(r => ["Approved", "Ordered", "Closed"].includes(r.Status)).reduce((t, r) => t + reqAmt(r), 0);
-  const pending = mine.filter(r => r.Status === "Submitted").reduce((t, r) => t + reqAmt(r), 0);
+  const pending = mine.filter(r => ["Submitted", "Awaiting head"].includes(r.Status)).reduce((t, r) => t + reqAmt(r), 0);
   return { cur: b.Currency, amount: Number(b.Amount || 0), committed, pending, left: Number(b.Amount || 0) - committed };
 }
 function budgetBar(d) {
@@ -663,7 +682,7 @@ function planBox(d) {
   const lines = D.plan.filter(l => l.Department === d && l["Financial year"] === D.fy);
   const drafts = lines.filter(l => l.Status === "Draft"), tot = {};
   lines.forEach(l => tot[l.Currency] = (tot[l.Currency] || 0) + Number(l["Estimated cost"] || 0));
-  const canEdit = isFin() || me().department === d;
+  const canEdit = isFin() || (isHead() && me().department === d);
   return `<details class="item" style="margin:0 0 10px" ${openId === "plan" ? "open" : ""}><summary>
       <div><b>📅 Procurement plan ${D.fy}</b><br><small class="muted">${lines.length} item${lines.length === 1 ? "" : "s"}${drafts.length ? ` · <b style="color:var(--warn)">${drafts.length} waiting for the Finance Manager</b>` : lines.length ? " · approved" : " · not prepared yet"}</small></div>
       <div class="amt">${Object.entries(tot).map(([c, n]) => money(c, n)).join("<br>") || "—"}</div></summary>
@@ -798,7 +817,7 @@ function paintRequisitions() {
     ${list.length ? list.map(reqCard).join("") : `<p class="muted">No requisitions here yet.</p>`}</div>`;
 }
 function reqCard(r) {
-  const editable = isFin() || r.Status === "Submitted";
+  const editable = isFin() || ["Submitted", "Awaiting head", "Returned"].includes(r.Status);
   return `<details class="item" ${openId === r.ID ? "open" : ""}><summary>
       <div><b>${esc(r.Title)}</b><br><small class="muted">${r["Needed by"] ? "Needed by " + day(r["Needed by"]) + " · " : ""}by ${esc(r["Created by"])}, ${day(r.Created)}</small></div>
       <div class="amt">${money(r.Currency, r["Estimated amount"])}<br>${reqFlags(r).some(x => x[0] === "stop") ? `<span class="pill" style="color:var(--stop)">⚠ check</span> ` : ""}${pill(r.Status)}</div></summary>
@@ -810,8 +829,10 @@ function reqCard(r) {
       ${tenderLink(r)}
       ${filesBox("requisition", r, editable || isFin())}
       ${r["Decided by"] ? `<p class="muted small">${esc(r.Status)} by ${esc(r["Decided by"])} · ${day(r.Decided)}</p>` : ""}
+      ${r.Status === "Returned" ? `<p style="color:var(--warn)">↩ ${esc(r["Finance note"])}<br><small class="muted">Correct it and Save — it goes back to your head of department.</small></p>` : ""}
+      ${endorseBox("requisition", r)}
       ${statusBox("requisition", r)}
-      ${isFin() || r.Status === "Submitted" ? removeBox("requisition", r) : ""}
+      ${isFin() || ["Submitted", "Awaiting head", "Returned"].includes(r.Status) ? removeBox("requisition", r) : ""}
       <p class="muted small">${esc(r.ID)}</p>
     </div></details>`;
 }
@@ -1098,11 +1119,11 @@ let users = [];
 async function paintUsers() {
   $("view").innerHTML = `<div class="card"><h2>Add or change an account</h2>
     <p class="muted small" style="margin-top:0">New accounts start with PIN 1234 and choose their own at first sign-in.
-      Add an email so they get alerts (new items to approve, approvals, queries). <b>Head of department</b> sees only their department · <b>Finance team</b> and <b>Finance Manager</b> see every department ·
+      Add an email so they get alerts (new items to approve, approvals, queries). <b>Department users</b> submit and their <b>head of department</b> endorses; both see only their department · <b>Finance team</b> and <b>Finance Manager</b> see every department ·
       only the <b>Finance Manager</b> approves.</p>
     <div class="grid2"><div><label>Full name</label><input id="uName" placeholder="First and last name"></div>
-      <div><label>Role</label><select id="uRole" onchange="$('uDeptBox').classList.toggle('hidden', this.value !== 'staff')">
-        <option value="staff">Head of department (one department)</option><option value="finance">Finance team (reviews &amp; pays)</option>
+      <div><label>Role</label><select id="uRole" onchange="$('uDeptBox').classList.toggle('hidden', !['staff','user'].includes(this.value))">
+        <option value="user">Department user (head endorses their items)</option><option value="staff">Head of department (one department)</option><option value="finance">Finance team (reviews &amp; pays)</option>
         <option value="finmanager">Finance Manager (approves)</option><option value="admin">Admin</option></select></div>
       <div id="uDeptBox"><label>Department</label><select id="uDept">${D.departments.map(d => `<option>${d}</option>`).join("")}</select></div>
       <div><label>Email (for alerts)</label><input id="uEmail" type="email" placeholder="name@zamcargo.co.tz"></div>
@@ -1113,14 +1134,14 @@ async function paintUsers() {
   if (!r.ok) return $("uList").innerHTML = `<p class="err">${esc(r.error)}</p>`;
   users = r.users;
   $("uList").innerHTML = users.map(u => `<div class="att" style="${u.active ? "" : "opacity:.5"}"><span class="nm"><b>${esc(u.name)}</b>
-      <small class="muted">· ${u.role === "staff" ? "Head of " + esc(u.department) : ROLE_NAME[u.role] || u.role}${u.email ? " · " + esc(u.email) : " · no email"}</small></span>
+      <small class="muted">· ${u.role === "staff" ? "Head of " + esc(u.department) : u.role === "user" ? esc(u.department) + " user" : ROLE_NAME[u.role] || u.role}${u.email ? " · " + esc(u.email) : " · no email"}</small></span>
       <button class="chip" onclick="editUser('${esc(u.name)}')">Edit</button>
       <button class="chip" onclick="toggleUser('${esc(u.name)}')">${u.active ? "Switch off" : "Switch on"}</button></div>`).join("");
 }
 function editUser(n) {
   const u = users.find(x => x.name === n); if (!u) return;
   $("uName").value = u.name; $("uRole").value = u.role; $("uEmail").value = u.email || ""; $("uDept").value = u.department || D.departments[0];
-  $("uDeptBox").classList.toggle("hidden", u.role !== "staff"); window.scrollTo({ top: 0, behavior: "smooth" });
+  $("uDeptBox").classList.toggle("hidden", !["staff", "user"].includes(u.role)); window.scrollTo({ top: 0, behavior: "smooth" });
 }
 async function saveUser() {
   const user = { name: $("uName").value.trim(), role: $("uRole").value, department: $("uDept").value, email: $("uEmail").value.trim(), resetPin: $("uReset").checked };
