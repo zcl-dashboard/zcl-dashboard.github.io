@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZCL Finance</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f1720">
+<style>
+  /* Same dark look as the other ZCL apps */
+  :root {
+    color-scheme: dark;
+    --bg: #0f1720; --card: #18232f; --line: #263544; --text: #eef3f7; --muted: #8fa3b5;
+    --brand: #f2a516; --go: #22b36b; --warn: #e0a106; --stop: #e5484d; --info: #3b82f6; --purple: #8b7cf6;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  header b { color: var(--brand); letter-spacing: .5px; } header small { color: var(--muted); }
+  main { max-width: 1000px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  input, select, textarea { width: 100%; padding: 12px; font: inherit; font-size: 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand); border-color: transparent; }
+  input:disabled, select:disabled, textarea:disabled { opacity: .7; }
+  .chip { padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+  .chip.on { background: var(--brand); color: #111; border-color: var(--brand); font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn { padding: 12px 18px; border: 0; border-radius: 12px; font: inherit; font-weight: 700; cursor: pointer; color: #fff; background: var(--go); }
+  .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--text); font-weight: 500; }
+  .btn.danger { background: transparent; border: 1px solid var(--stop); color: var(--stop); font-weight: 500; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+  @media (max-width: 640px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+  /* Department tabs (top) and section tabs (inside a department) */
+  .depts { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 12px; }
+  .depts button { flex: none; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
+  .depts button.on { background: var(--brand); color: #111; border-color: var(--brand); font-weight: 700; }
+  .secs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 14px; }
+  .secs button { padding: 11px 6px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+  .secs button.on { color: var(--text); border-color: var(--brand); background: var(--card); font-weight: 700; }
+  .muted { color: var(--muted); } .small { font-size: 13px; }
+  .pill { display: inline-block; font-size: 12px; padding: 3px 9px; border-radius: 999px; white-space: nowrap; border: 1px solid currentColor; }
+  .err { color: var(--stop); font-size: 14px; min-height: 18px; margin-top: 8px; }
+  .hidden { display: none !important; }
+  .item { border: 1px solid var(--line); border-radius: 12px; margin-top: 10px; background: var(--bg); }
+  .item > summary { list-style: none; cursor: pointer; padding: 12px 14px; display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+  .item > summary::-webkit-details-marker { display: none; }
+  .item[open] > summary { border-bottom: 1px solid var(--line); }
+  .item .body { padding: 4px 14px 14px; }
+  .amt { font-weight: 700; white-space: nowrap; text-align: right; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .stat { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  .stat b { display: block; font-size: 22px; margin-top: 2px; }
+  .att { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .att:last-child { border-bottom: 0; }
+  .att .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drop { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 12px; text-align: center; cursor: pointer; color: var(--muted); margin-top: 8px; font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); } th { color: var(--muted); font-weight: 500; }
+  #toast { position: fixed; left: 16px; right: 16px; bottom: 20px; max-width: 460px; margin: 0 auto; background: #2a3a4a; padding: 14px 16px;
+    border-radius: 12px; text-align: center; font-size: 15px; box-shadow: 0 6px 20px rgba(0,0,0,.4); z-index: 9; }
+  .login { max-width: 400px; margin: 40px auto; }
+  h2 { font-size: 18px; margin: 0 0 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div><b>ZCL FINANCE</b> <small>Finance management</small></div>
+  <div class="row"><small id="who"></small> <button class="chip hidden" id="outBtn" onclick="signOut()">Sign out</button></div>
+</header>
+<main>
+  <!-- Sign in -->
+  <div class="card login hidden" id="loginCard">
+    <h2>Sign in</h2>
+    <p class="muted small">Use the name and PIN Finance gave you.</p>
+    <label>Name</label><input id="lName" autocomplete="username" placeholder="First and last name">
+    <label>PIN</label><input id="lPin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="6">
+    <div class="err" id="lErr"></div>
+    <button class="btn" style="width:100%" id="lBtn" onclick="signIn()">Sign in</button>
+  </div>
+  <!-- First sign-in: choose own PIN -->
+  <div class="card login hidden" id="pinCard">
+    <h2>Choose your own PIN</h2>
+    <p class="muted small">4–6 digits. You'll use it every time you sign in.</p>
+    <label>New PIN</label><input id="p1" type="password" inputmode="numeric" maxlength="6">
+    <label>Same PIN again</label><input id="p2" type="password" inputmode="numeric" maxlength="6">
+    <div class="err" id="pErr"></div>
+    <button class="btn" style="width:100%" onclick="savePin()">Save PIN</button>
+  </div>
+
+  <!-- The app -->
+  <div id="app" class="hidden">
+    <div class="depts" id="depts"></div>
+    <div id="view"></div>
+  </div>
+</main>
+<div id="toast" class="hidden"></div>
+
+<script>
+// ---- Settings ----
+const API = "PASTE_FINANCE_WEB_APP_URL";   // the Apps Script web app (…/exec)
+const APP_VERSION = "2026-12-04a";
+
+// ---- Small helpers ----
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("zclfin_" + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("zclfin_" + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem("zclfin_" + k); } catch {} }
+};
+let toastT;
+function toast(t) { const el = $("toast"); el.textContent = t; el.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.add("hidden"), 3500); }
+async function api(action, data = {}) {
+  const s = store.get("session", {});
+  const r = await fetch(API, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ action, name: s.name, pin: s.pin, ...data }) });
+  return r.json();
+}
+const day = ms => ms ? new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
+const iso = ms => { if (!ms) return ""; const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const money = (cur, n) => n === "" || n == null ? "" : `${cur || ""} ${Number(n).toLocaleString("en-GB", { maximumFractionDigits: 2 })}`.trim();
+const today0 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+let armed = null;
+function armOrConfirm(btn, label) {
+  if (armed === btn) { armed = null; return true; }
+  armed = btn; const old = btn.textContent; btn.textContent = label;
+  setTimeout(() => { if (armed === btn) { armed = null; btn.textContent = old; } }, 4000);
+  return false;
+}
+
+// ---- Sign in ----
+async function signIn() {
+  const name = $("lName").value.trim().replace(/\s+/g, " "), pin = $("lPin").value.trim();
+  if (!name || !pin) return $("lErr").textContent = "Enter your name and PIN.";
+  $("lBtn").disabled = true; $("lErr").textContent = "";
+  store.set("session", { name, pin });
+  try {
+    const r = await api("login");
+    if (!r.ok) { store.del("session"); $("lErr").textContent = r.error; return; }
+    store.set("session", { name, pin, role: r.role, department: r.department, mustChange: r.mustChange });
+    $("lPin").value = ""; route();
+  } catch { store.del("session"); $("lErr").textContent = "No connection — try again."; }
+  finally { $("lBtn").disabled = false; }
+}
+async function savePin() {
+  const a = $("p1").value.trim(), b = $("p2").value.trim();
+  if (!/^\d{4,6}$/.test(a)) return $("pErr").textContent = "PIN must be 4–6 digits.";
+  if (a !== b) return $("pErr").textContent = "The two PINs don't match.";
+  const r = await api("changePin", { newPin: a }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("pErr").textContent = r.error;
+  const s = store.get("session"); s.pin = a; s.mustChange = false; store.set("session", s);
+  $("p1").value = $("p2").value = ""; toast("PIN saved."); route();
+}
+function signOut() { store.del("session"); D = null; route(); }
+
+// ---- State ----
+let D = null;                                  // everything the server sent for this user
+let dept = store.get("dept", ""), sec = store.get("sec", "invoices");
+const SECS = [["invoices", "🧾 Invoices"], ["suppliers", "🤝 Suppliers"], ["requisitions", "📝 Requisitions"]];
+const me = () => store.get("session", {});
+const isFin = () => ["finance", "finmanager", "admin"].includes(me().role);
+const canApprove = () => ["finmanager", "admin"].includes(me().role);
+const ROLE_NAME = { staff: "Head of department", finance: "Finance team", finmanager: "Finance Manager", admin: "Admin" };
+
+function route() {
+  const s = me();
+  $("loginCard").classList.toggle("hidden", !!s.role);
+  $("pinCard").classList.toggle("hidden", !(s.role && s.mustChange));
+  $("app").classList.toggle("hidden", !(s.role && !s.mustChange));
+  $("outBtn").classList.toggle("hidden", !s.role);
+  $("who").textContent = s.role ? `${s.name} · ${s.role === "staff" ? s.department : ROLE_NAME[s.role] || s.role}` : "";
+  if (s.role && !s.mustChange) load();
+}
+async function load() {
+  if (!D) $("view").innerHTML = `<p class="muted">Loading…</p>`;
+  try {
+    const r = await api("data");
+    if (!r.ok) { if (/PIN/.test(r.error)) return signOut(); return $("view").innerHTML = `<p class="err">${esc(r.error)}</p>`; }
+    D = r; paint();
+  } catch { $("view").innerHTML = `<p class="err">No connection — <button class="chip" onclick="load()">try again</button></p>`; }
+}
+
+// ---- Top tabs: one per department (staff see only theirs); Finance also gets an overview, admin gets users ----
+function tabsList() {
+  const t = [];
+  if (isFin()) t.push(["overview", "🏦 Overview"]);
+  D.departments.forEach(d => t.push([d, d]));
+  if (me().role === "admin") t.push(["users", "👥 Users"]);
+  return t;
+}
+function paint() {
+  const t = tabsList();
+  if (!t.some(x => x[0] === dept)) dept = t[0][0];
+  $("depts").innerHTML = t.map(([k, l]) => `<button class="${k === dept ? "on" : ""}" onclick="setDept('${k}')">${esc(l)}${badge(k)}</button>`).join("");
+  if (dept === "overview") return paintOverview();
+  if (dept === "users") return paintUsers();
+  $("view").innerHTML = `<div class="secs">${SECS.map(([k, l]) => `<button class="${k === sec ? "on" : ""}" onclick="setSec('${k}')">${l}</button>`).join("")}</div>
+    <div id="sec"></div>`;
+  ({ invoices: paintInvoices, suppliers: paintSuppliers, requisitions: paintRequisitions })[sec]();
+}
+// Finance sees how many items are waiting on them in each department
+function badge(d) {
+  if (!isFin() || !D.departments.includes(d)) return "";
+  const n = waitingOnMe(d).length;
+  return n ? ` <small style="background:var(--stop);color:#fff;border-radius:999px;padding:1px 7px;margin-left:4px">${n}</small>` : "";
+}
+// What needs this person's action: the Finance Manager approves; the Finance team reviews new items and pays approved ones
+function waitingOnMe(d) {
+  const inv = D.invoices.filter(i => !d || i.Department === d), req = D.requisitions.filter(r => !d || r.Department === d);
+  if (canApprove()) return [...inv.filter(i => ["Submitted", "Under review"].includes(i.Status)), ...req.filter(r => r.Status === "Submitted")];
+  return [...inv.filter(i => i.Status === "Submitted" || i.Status === "Approved"), ...req.filter(r => r.Status === "Approved")];
+}
+function setDept(k) { dept = k; store.set("dept", k); paint(); }
+function setSec(k) { sec = k; store.set("sec", k); paint(); }
+
+// ---- Forms: one field list per kind ----
+const F = {
+  supplier: [
+    ["Supplier", "text", "Supplier name *"], ["TIN / Reg no", "text"], ["Contact person", "text"], ["Phone", "tel"], ["Email", "email"],
+    ["Services", "area", "What they supply, e.g. internet, stationery, vehicle service"],
+    ["Contract number", "text"], ["Contract value", "num"], ["Contract start", "date"], ["Contract end", "date"],
+    ["Currency", "cur"], ["Payment terms (days)", "num", "e.g. 30"], ["Notes", "area"]
+  ],
+  invoice: [
+    ["Supplier ID", "sup"], ["Invoice number", "text"], ["Invoice date", "date"], ["Due date", "date", "Blank = from the supplier's payment terms"],
+    ["Currency", "cur"], ["Amount", "num", "Amount *"], ["Description", "area", "What the invoice is for"]
+  ],
+  requisition: [
+    ["Title", "text", "What is needed *"], ["Details", "area", "Quantity, specification, why it's needed"], ["Supplier", "text", "Preferred supplier (if any)"],
+    ["Currency", "cur"], ["Estimated amount", "num"], ["Needed by", "date"]
+  ]
+};
+function field(kind, id, [key, type, ph], val, locked) {
+  const fid = `f-${kind}-${id}-${key.replace(/\W/g, "")}`, dis = locked ? "disabled" : "";
+  const label = key === "Supplier ID" ? "Supplier" : key;
+  if (type === "area") return `<label>${esc(label)}</label><textarea id="${fid}" rows="2" ${dis} placeholder="${esc(ph || "")}">${esc(val)}</textarea>`;
+  if (type === "cur") return `<label>Currency</label><select id="${fid}" ${dis}>${D.currencies.map(c => `<option ${c === (val || "TZS") ? "selected" : ""}>${c}</option>`).join("")}</select>`;
+  if (type === "sup") {
+    const list = D.suppliers.filter(s => s.Department === dept);
+    return `<label>Supplier *</label><select id="${fid}" ${dis} onchange="$('${fid}-other').classList.toggle('hidden', this.value !== '')">
+        <option value="">— not in our supplier list (type below) —</option>
+        ${list.map(s => `<option value="${esc(s.ID)}" ${s.ID === val.id ? "selected" : ""}>${esc(s.Supplier)}</option>`).join("")}</select>
+      <input id="${fid}-other" class="${val.id || (!val.name && list.length) ? "hidden" : ""}" style="margin-top:6px" ${dis} placeholder="Supplier name" value="${esc(val.id ? "" : val.name)}">`;
+  }
+  const t = type === "num" ? `type="text" inputmode="decimal"` : `type="${type}"`;
+  return `<label>${esc(label)}</label><input id="${fid}" ${t} ${dis} placeholder="${esc(ph || "")}" value="${esc(type === "date" ? iso(val) : val)}">`;
+}
+function form(kind, rec, locked) {
+  const id = rec ? rec.ID : "new";
+  return `<div class="grid2">${F[kind].map(f => {
+    const v = f[1] === "sup" ? { id: rec ? rec["Supplier ID"] : "", name: rec ? rec.Supplier : "" } : rec ? rec[f[0]] ?? "" : "";
+    const wide = f[1] === "area" ? ' style="grid-column:1/-1"' : "";
+    return `<div${wide}>${field(kind, id, f, v, locked)}</div>`;
+  }).join("")}</div>`;
+}
+function readForm(kind, id) {
+  const o = {};
+  F[kind].forEach(([key, type]) => {
+    const fid = `f-${kind}-${id}-${key.replace(/\W/g, "")}`;
+    if (type === "sup") { o["Supplier ID"] = $(fid).value; o.Supplier = $(fid + "-other").value.trim(); }
+    else o[key] = $(fid).value.trim();
+  });
+  return o;
+}
+async function saveItem(kind, id) {
+  const item = readForm(kind, id), btn = $(`sv-${kind}-${id}`);
+  if (id === "new") item.Department = dept; else item.id = id;
+  btn.disabled = true; $(`er-${kind}-${id}`).textContent = "";
+  try {
+    const r = await api({ supplier: "saveSupplier", invoice: "saveInvoice", requisition: "saveRequisition" }[kind], { item });
+    if (!r.ok) return $(`er-${kind}-${id}`).textContent = r.error;
+    // A file picked on the "new" form is uploaded straight after saving
+    const f = $(`fl-${kind}-${id}`);
+    if (f && f.files[0]) await upload(kind, r.id, f.files[0], true);
+    toast(id === "new" ? "Saved." : "Changes saved."); openId = id === "new" ? "" : id; await load();
+  } catch { $(`er-${kind}-${id}`).textContent = "No connection — nothing saved."; }
+  finally { if (btn) btn.disabled = false; }
+}
+let openId = "";
+
+// ---- Files ----
+function filesOf(kind, id) { return D.files.filter(f => f.Kind === kind && f["Record ID"] === id); }
+function filesBox(kind, rec, canAdd) {
+  const list = filesOf(kind, rec.ID);
+  const what = { invoice: "the invoice (PDF or photo)", supplier: "the contract", requisition: "a quote or supporting document" }[kind];
+  return `<label>Files</label>
+    ${list.length ? list.map(f => `<div class="att"><span>📎</span><span class="nm">${esc(f.Name)} <small class="muted">· ${esc(f["Uploaded by"])}, ${day(f.Uploaded)}</small></span>
+      <button class="chip" onclick="openFile('${f["File ID"]}')">Open</button>
+      ${canAdd ? `<button class="chip" id="rf-${f["File ID"]}" onclick="dropFile('${f["File ID"]}', this)">✕</button>` : ""}</div>`).join("")
+      : `<p class="muted small" style="margin:4px 0">No file yet.</p>`}
+    ${canAdd ? `<label class="drop">⬆ Attach ${what}<input type="file" class="hidden" accept=".pdf,image/*,.doc,.docx,.xls,.xlsx"
+      onchange="upload('${kind}','${rec.ID}',this.files[0])"></label>` : ""}`;
+}
+function readFile(file) {
+  return new Promise((ok, fail) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(",")[1]); fr.onerror = fail; fr.readAsDataURL(file); });
+}
+async function upload(kind, id, file, quiet) {
+  if (!file) return;
+  if (file.size > 8 * 1024 * 1024) return toast("File is too big (max 8 MB).");
+  toast("Uploading " + file.name + "…");
+  try {
+    const r = await api("attach", { kind, id, file: { name: file.name, type: file.type, data: await readFile(file) } });
+    if (!r.ok) return toast(r.error);
+    if (!quiet) { toast("File attached."); openId = id; load(); }
+  } catch { toast("Upload failed — no connection."); }
+}
+async function openFile(fileId) {
+  toast("Opening…");
+  const r = await api("file", { fileId }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  const bytes = Uint8Array.from(atob(r.data), c => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: r.type }));
+  const a = document.createElement("a"); a.href = url; a.target = "_blank";
+  if (!/pdf|image/.test(r.type)) a.download = r.name;
+  a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+async function dropFile(fileId, btn) {
+  if (!armOrConfirm(btn, "Remove?")) return;
+  const r = await api("removeFile", { fileId }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast("File removed."); load();
+}
+
+// ---- Remove a record (kept in the Sheet, written to the audit log) ----
+function removeBox(kind, rec) {
+  return `<details style="margin-top:12px"><summary class="muted small" style="cursor:pointer">🗑 Remove</summary>
+    <input id="rr-${rec.ID}" style="margin-top:6px" placeholder="Reason (required), e.g. entered twice">
+    <button class="btn danger" style="margin-top:8px" onclick="removeItem('${kind}','${rec.ID}',this)">Remove</button></details>`;
+}
+async function removeItem(kind, id, btn) {
+  const reason = $("rr-" + id).value.trim();
+  if (reason.length < 3) return toast("Give a reason.");
+  if (!armOrConfirm(btn, "Tap again to remove")) return;
+  const r = await api("remove", { kind, id, reason }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast("Removed."); load();
+}
+
+// ---- Status (finance) ----
+const ST_COLOR = { "Submitted": "var(--info)", "Under review": "var(--purple)", "Query raised": "var(--warn)", "Approved": "#2e9e8f",
+  "Paid": "var(--go)", "Rejected": "var(--stop)", "Ordered": "var(--purple)", "Closed": "var(--muted)" };
+const pill = s => `<span class="pill" style="color:${ST_COLOR[s] || "var(--muted)"}">${esc(s)}</span>`;
+function statusBox(kind, rec) {
+  if (!isFin()) return rec["Finance note"] ? `<p class="small" style="margin-top:10px">💬 <b>Finance:</b> ${esc(rec["Finance note"])}</p>` : "";
+  const next = kind === "invoice"
+    ? { "Submitted": ["Under review", "Approved", "Query raised", "Rejected"], "Under review": ["Approved", "Query raised", "Rejected"],
+        "Query raised": ["Under review", "Rejected"], "Approved": ["Paid", "Query raised"], "Paid": [], "Rejected": ["Under review"] }[rec.Status] || []
+    : { "Submitted": ["Approved", "Rejected"], "Approved": ["Ordered", "Rejected"], "Ordered": ["Closed"], "Rejected": ["Submitted"], "Closed": [] }[rec.Status] || [];
+  // Only the Finance Manager (or admin) approves or rejects; the Finance team pays what has been approved
+  const mine = canApprove() ? next : next.filter(s => !["Approved", "Rejected"].includes(s));
+  const wait = !canApprove() && next.includes("Approved") ? `<p class="muted small" style="margin:6px 0 0">⏳ Waiting for the Finance Manager to approve.</p>` : "";
+  if (!mine.length) return (rec["Finance note"] ? `<p class="small" style="margin-top:10px">💬 ${esc(rec["Finance note"])}</p>` : "") + wait;
+  if (!next.length) return rec["Finance note"] ? `<p class="small" style="margin-top:10px">💬 ${esc(rec["Finance note"])}</p>` : "";
+  return `<div style="margin-top:12px;padding:12px;border:1px dashed var(--line);border-radius:10px">
+    <b class="small">${canApprove() ? "Finance Manager" : "Finance team"}</b>
+    <input id="fn-${rec.ID}" style="margin-top:6px" placeholder="Note (required for Query / Reject)" value="${esc(rec["Finance note"] || "")}">
+    ${mine.includes("Paid") ? `<div class="grid2"><div><label>Paid on</label><input id="pd-${rec.ID}" type="date" value="${iso(Date.now())}"></div>
+      <div><label>Payment reference</label><input id="pr-${rec.ID}" placeholder="e.g. bank ref / cheque no"></div></div>` : ""}
+    ${wait}<div class="row" style="margin-top:8px">${mine.map(s => `<button class="chip" style="border-color:${ST_COLOR[s]}" onclick="setStatus('${kind}','${rec.ID}','${s}')">→ ${s}</button>`).join("")}</div></div>`;
+}
+async function setStatus(kind, id, status) {
+  const extra = status === "Paid" ? { paidDate: $("pd-" + id).value, paymentRef: $("pr-" + id).value.trim() } : {};
+  const r = await api("setStatus", { kind, id, status, note: $("fn-" + id).value.trim(), extra }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast(status + "."); openId = id; load();
+}
+
+// ---- Section: Invoices ----
+function newBox(kind, title) {
+  return `<details class="item" ${openId === "new" ? "open" : ""}><summary><b>＋ ${title}</b></summary><div class="body">
+    ${form(kind, null, false)}
+    <label class="drop">📎 Attach file now (optional)<input type="file" id="fl-${kind}-new" accept=".pdf,image/*,.doc,.docx,.xls,.xlsx"
+      onchange="this.parentNode.firstChild.textContent = '📎 ' + (this.files[0] ? this.files[0].name : 'Attach file now (optional)')"></label>
+    <div class="err" id="er-${kind}-new"></div>
+    <button class="btn" id="sv-${kind}-new" onclick="saveItem('${kind}','new')">Save</button></div></details>`;
+}
+let invFilter = "Open";
+function paintInvoices() {
+  const all = D.invoices.filter(i => i.Department === dept).sort((a, b) => (b.Created || 0) - (a.Created || 0));
+  const open = s => !["Paid", "Rejected"].includes(s);
+  const list = all.filter(i => invFilter === "All" || (invFilter === "Open" ? open(i.Status) : i.Status === invFilter));
+  const owed = {}; all.filter(i => open(i.Status)).forEach(i => owed[i.Currency] = (owed[i.Currency] || 0) + Number(i.Amount || 0));
+  const overdue = all.filter(i => open(i.Status) && i["Due date"] && i["Due date"] < today0()).length;
+  $("sec").innerHTML = `<div class="card">
+    <div class="stats">
+      <div class="stat"><span class="muted small">Unpaid</span><b>${Object.keys(owed).length ? Object.entries(owed).map(([c, n]) => money(c, n)).join("<br>") : "—"}</b></div>
+      <div class="stat"><span class="muted small">Waiting for approval</span><b>${all.filter(i => ["Submitted", "Under review"].includes(i.Status)).length}</b></div>
+      <div class="stat"><span class="muted small">Approved, to pay</span><b>${all.filter(i => i.Status === "Approved").length}</b></div>
+      <div class="stat"><span class="muted small">Overdue</span><b style="color:${overdue ? "var(--stop)" : "inherit"}">${overdue}</b></div>
+    </div>
+    ${newBox("invoice", "Add an invoice")}
+    <div class="chips" style="margin-top:14px">${["Open", ...D.invStatuses, "All"].map(s => `<button class="chip ${s === invFilter ? "on" : ""}" onclick="invFilter='${s}';paint()">${s}</button>`).join("")}</div>
+    ${list.length ? list.map(invoiceCard).join("") : `<p class="muted">No invoices here yet.</p>`}</div>`;
+}
+function invoiceCard(i) {
+  const editable = isFin() || ["Submitted", "Query raised"].includes(i.Status);
+  const late = !["Paid", "Rejected"].includes(i.Status) && i["Due date"] && i["Due date"] < today0();
+  return `<details class="item" ${openId === i.ID ? "open" : ""}><summary>
+      <div><b>${esc(i.Supplier)}</b> ${i["Invoice number"] ? `<small class="muted">#${esc(i["Invoice number"])}</small>` : ""}<br>
+        <small class="muted">${i["Due date"] ? `Due ${day(i["Due date"])}` : "No due date"}${late ? ` · <b style="color:var(--stop)">overdue</b>` : ""} · by ${esc(i["Created by"])}</small></div>
+      <div class="amt">${money(i.Currency, i.Amount)}<br>${pill(i.Status)}</div></summary>
+    <div class="body">
+      ${i.Status === "Query raised" && !isFin() ? `<p style="color:var(--warn)">❓ Finance asked: ${esc(i["Finance note"])}<br><small class="muted">Correct the invoice or attach what's missing, then Save — it goes back to finance.</small></p>` : ""}
+      ${form("invoice", i, !editable)}
+      ${editable ? `<div class="err" id="er-invoice-${i.ID}"></div><button class="btn" id="sv-invoice-${i.ID}" onclick="saveItem('invoice','${i.ID}')">Save changes</button>` : ""}
+      ${filesBox("invoice", i, editable || isFin())}
+      ${i.Status === "Paid" ? `<p class="small" style="color:var(--go)">✅ Paid ${day(i["Paid date"])}${i["Payment ref"] ? " · ref " + esc(i["Payment ref"]) : ""}</p>` : ""}
+      ${i["Approved by"] ? `<p class="muted small">Approved by ${esc(i["Approved by"])} · ${day(i.Approved)}</p>` : ""}
+      ${statusBox("invoice", i)}
+      ${isFin() || i.Status === "Submitted" ? removeBox("invoice", i) : ""}
+      <p class="muted small">${esc(i.ID)} · added ${day(i.Created)} by ${esc(i["Created by"])}</p>
+    </div></details>`;
+}
+
+// ---- Section: Suppliers & contracts ----
+function contractState(s) {
+  if (!s["Contract end"]) return s["Contract number"] ? ["No end date", "var(--muted)"] : ["No contract", "var(--muted)"];
+  const left = Math.round((s["Contract end"] - today0()) / 86400000);
+  return left < 0 ? ["Expired", "var(--stop)"] : left <= 30 ? [`Expires in ${left} day${left === 1 ? "" : "s"}`, "var(--warn)"] : ["Active", "var(--go)"];
+}
+function paintSuppliers() {
+  const list = D.suppliers.filter(s => s.Department === dept).sort((a, b) => String(a.Supplier).localeCompare(b.Supplier));
+  const exp = list.filter(s => /Expire/.test(contractState(s)[0])).length;
+  $("sec").innerHTML = `<div class="card">
+    <p class="muted small" style="margin-top:0">${list.length} supplier${list.length === 1 ? "" : "s"}${exp ? ` · <b style="color:var(--warn)">${exp} contract${exp === 1 ? "" : "s"} expired or expiring soon</b>` : ""}</p>
+    ${newBox("supplier", "Add a supplier")}
+    ${list.length ? list.map(supplierCard).join("") : `<p class="muted">No suppliers here yet.</p>`}</div>`;
+}
+function supplierCard(s) {
+  const [st, col] = contractState(s);
+  const unpaid = D.invoices.filter(i => i["Supplier ID"] === s.ID && !["Paid", "Rejected"].includes(i.Status));
+  return `<details class="item" ${openId === s.ID ? "open" : ""}><summary>
+      <div><b>${esc(s.Supplier)}</b><br><small class="muted">${esc(s.Services || s["Contact person"] || "")}</small></div>
+      <div class="amt"><span class="pill" style="color:${col}">${st}</span>${s["Contract end"] ? `<br><small class="muted">to ${day(s["Contract end"])}</small>` : ""}</div></summary>
+    <div class="body">
+      ${unpaid.length ? `<p class="small">🧾 ${unpaid.length} unpaid invoice${unpaid.length === 1 ? "" : "s"} from this supplier</p>` : ""}
+      ${form("supplier", s, false)}
+      <div class="err" id="er-supplier-${s.ID}"></div><button class="btn" id="sv-supplier-${s.ID}" onclick="saveItem('supplier','${s.ID}')">Save changes</button>
+      ${filesBox("supplier", s, true)}
+      ${removeBox("supplier", s)}
+      <p class="muted small">${esc(s.ID)} · added ${day(s.Created)} by ${esc(s["Created by"])}</p>
+    </div></details>`;
+}
+
+// ---- Section: Requisitions ----
+function paintRequisitions() {
+  const list = D.requisitions.filter(r => r.Department === dept).sort((a, b) => (b.Created || 0) - (a.Created || 0));
+  $("sec").innerHTML = `<div class="card">
+    <p class="muted small" style="margin-top:0">${list.filter(r => r.Status === "Submitted").length} waiting for finance · ${list.length} in total</p>
+    ${newBox("requisition", "New requisition")}
+    ${list.length ? list.map(reqCard).join("") : `<p class="muted">No requisitions here yet.</p>`}</div>`;
+}
+function reqCard(r) {
+  const editable = isFin() || r.Status === "Submitted";
+  return `<details class="item" ${openId === r.ID ? "open" : ""}><summary>
+      <div><b>${esc(r.Title)}</b><br><small class="muted">${r["Needed by"] ? "Needed by " + day(r["Needed by"]) + " · " : ""}by ${esc(r["Created by"])}, ${day(r.Created)}</small></div>
+      <div class="amt">${money(r.Currency, r["Estimated amount"])}<br>${pill(r.Status)}</div></summary>
+    <div class="body">
+      ${form("requisition", r, !editable)}
+      ${editable ? `<div class="err" id="er-requisition-${r.ID}"></div><button class="btn" id="sv-requisition-${r.ID}" onclick="saveItem('requisition','${r.ID}')">Save changes</button>` : ""}
+      ${filesBox("requisition", r, editable || isFin())}
+      ${r["Decided by"] ? `<p class="muted small">${esc(r.Status)} by ${esc(r["Decided by"])} · ${day(r.Decided)}</p>` : ""}
+      ${statusBox("requisition", r)}
+      ${isFin() || r.Status === "Submitted" ? removeBox("requisition", r) : ""}
+      <p class="muted small">${esc(r.ID)}</p>
+    </div></details>`;
+}
+
+// ---- Finance overview: every department at a glance ----
+function paintOverview() {
+  const open = s => !["Paid", "Rejected"].includes(s);
+  const rows = D.departments.map(d => {
+    const inv = D.invoices.filter(i => i.Department === d), owed = {};
+    inv.filter(i => open(i.Status)).forEach(i => owed[i.Currency] = (owed[i.Currency] || 0) + Number(i.Amount || 0));
+    return { d, wait: inv.filter(i => ["Submitted", "Under review"].includes(i.Status)).length,
+      late: inv.filter(i => open(i.Status) && i["Due date"] && i["Due date"] < today0()).length,
+      owed: Object.entries(owed).map(([c, n]) => money(c, n)).join("<br>") || "—",
+      reqs: D.requisitions.filter(r => r.Department === d && r.Status === "Submitted").length,
+      exp: D.suppliers.filter(s => s.Department === d && /Expire/.test(contractState(s)[0])).length };
+  });
+  const mineNow = waitingOnMe("");
+  const due = D.invoices.filter(i => i.Status === "Approved").sort((a, b) => (a["Due date"] || 9e15) - (b["Due date"] || 9e15)).slice(0, 15);
+  $("view").innerHTML = `<div class="card"><h2>All departments</h2>
+    <div style="overflow-x:auto"><table><tr><th>Department</th><th>Waiting for approval</th><th>Overdue</th><th>Unpaid</th><th>Requisitions</th><th>Contracts expiring</th></tr>
+    ${rows.map(r => `<tr style="cursor:pointer" onclick="setDept('${r.d}')"><td><b>${esc(r.d)}</b></td><td>${r.wait || "—"}</td>
+      <td style="color:${r.late ? "var(--stop)" : "inherit"}">${r.late || "—"}</td><td>${r.owed}</td><td>${r.reqs || "—"}</td>
+      <td style="color:${r.exp ? "var(--warn)" : "inherit"}">${r.exp || "—"}</td></tr>`).join("")}</table></div>
+    <p class="muted small">Tap a department to open it.</p></div>
+    <div class="card"><h2>${canApprove() ? "Waiting for your approval" : "Waiting for you"}</h2>
+    ${mineNow.length ? mineNow.map(x => `<div class="att" style="cursor:pointer" onclick="jump('${x.Department}','${x.Title ? "requisitions" : "invoices"}','${x.ID}')">
+      <span class="nm"><b>${esc(x.Supplier && !x.Title ? x.Supplier : x.Title)}</b> <small class="muted">· ${esc(x.Department)} · ${x.Title ? "requisition" : "invoice"}</small></span>
+      <span class="amt">${money(x.Currency, x.Amount ?? x["Estimated amount"])}</span> ${pill(x.Status)}</div>`).join("")
+      : `<p class="muted">Nothing waiting for you. 👍</p>`}</div>
+    <div class="card"><h2>Approved — next to pay</h2><p class="muted small" style="margin-top:0">Approved by the Finance Manager, earliest due date first.</p>
+    ${due.length ? `<div style="overflow-x:auto"><table><tr><th>Due</th><th>Department</th><th>Supplier</th><th>Amount</th><th>Status</th></tr>
+      ${due.map(i => `<tr style="cursor:pointer" onclick="jump('${i.Department}','invoices','${i.ID}')">
+        <td style="color:${i["Due date"] && i["Due date"] < today0() ? "var(--stop)" : "inherit"}">${day(i["Due date"]) || "—"}</td>
+        <td>${esc(i.Department)}</td><td>${esc(i.Supplier)}</td><td class="amt" style="text-align:left">${money(i.Currency, i.Amount)}</td><td>${pill(i.Status)}</td></tr>`).join("")}</table></div>`
+      : `<p class="muted">Nothing approved and waiting to be paid.</p>`}</div>`;
+}
+function jump(d, s, id) { dept = d; sec = s; openId = id; invFilter = "All"; store.set("dept", d); store.set("sec", s); paint(); }
+
+// ---- Admin: user accounts ----
+let users = [];
+async function paintUsers() {
+  $("view").innerHTML = `<div class="card"><h2>Add or change an account</h2>
+    <p class="muted small" style="margin-top:0">New accounts start with PIN 1234 and choose their own at first sign-in.
+      <b>Head of department</b> sees only their department · <b>Finance team</b> and <b>Finance Manager</b> see every department ·
+      only the <b>Finance Manager</b> approves.</p>
+    <div class="grid2"><div><label>Full name</label><input id="uName" placeholder="First and last name"></div>
+      <div><label>Role</label><select id="uRole" onchange="$('uDeptBox').classList.toggle('hidden', this.value !== 'staff')">
+        <option value="staff">Head of department (one department)</option><option value="finance">Finance team (reviews &amp; pays)</option>
+        <option value="finmanager">Finance Manager (approves)</option><option value="admin">Admin</option></select></div>
+      <div id="uDeptBox"><label>Department</label><select id="uDept">${D.departments.map(d => `<option>${d}</option>`).join("")}</select></div>
+      <div><label>&nbsp;</label><label class="row" style="margin:0;color:var(--text)"><input type="checkbox" id="uReset" style="width:auto"> Reset PIN to 1234</label></div></div>
+    <div class="err" id="uErr"></div><button class="btn" onclick="saveUser()">Save account</button></div>
+    <div class="card"><h2>Accounts</h2><div id="uList"><p class="muted">Loading…</p></div></div>`;
+  const r = await api("listUsers").catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("uList").innerHTML = `<p class="err">${esc(r.error)}</p>`;
+  users = r.users;
+  $("uList").innerHTML = users.map(u => `<div class="att" style="${u.active ? "" : "opacity:.5"}"><span class="nm"><b>${esc(u.name)}</b>
+      <small class="muted">· ${u.role === "staff" ? "Head of " + esc(u.department) : ROLE_NAME[u.role] || u.role}</small></span>
+      <button class="chip" onclick="editUser('${esc(u.name)}')">Edit</button>
+      <button class="chip" onclick="toggleUser('${esc(u.name)}')">${u.active ? "Switch off" : "Switch on"}</button></div>`).join("");
+}
+function editUser(n) {
+  const u = users.find(x => x.name === n); if (!u) return;
+  $("uName").value = u.name; $("uRole").value = u.role; $("uDept").value = u.department || D.departments[0];
+  $("uDeptBox").classList.toggle("hidden", u.role !== "staff"); window.scrollTo({ top: 0, behavior: "smooth" });
+}
+async function saveUser() {
+  const user = { name: $("uName").value.trim(), role: $("uRole").value, department: $("uDept").value, resetPin: $("uReset").checked };
+  const r = await api("saveUser", { user }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("uErr").textContent = r.error;
+  toast("Account saved."); paintUsers();
+}
+async function toggleUser(n) {
+  const r = await api("toggleUser", { target: n }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  paintUsers();
+}
+
+$("lPin").addEventListener("keydown", e => { if (e.key === "Enter") signIn(); });
+route();
+
+// ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
+async function checkForUpdate() {
+  try {
+    const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
+    const m = html.match(/APP_VERSION = "([^"]+)"/);
+    if (m && m[1] !== APP_VERSION) location.reload();
+  } catch {}
+}
+setInterval(checkForUpdate, 5 * 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
+</script>
+</body>
+</html>
