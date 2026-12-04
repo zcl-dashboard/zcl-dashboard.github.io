@@ -103,7 +103,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-04e";
+const APP_VERSION = "2026-12-04f";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -181,7 +181,7 @@ async function load() {
     const r = await api("data");
     if (!r.ok) { if (/PIN/.test(r.error)) return signOut(); return $("view").innerHTML = `<p class="err">${esc(r.error)}</p>`; }
     // Older backends don't send budgets / quotes / tenders yet — fill in empty lists so the page still works
-    D = Object.assign({ budgets: [], quotes: [], tenders: [], bids: [], invites: [], scores: [], clarifications: [], people: [], canTender: false, fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
+    D = Object.assign({ plan: [], methods: ["Quotations (3 quotes)", "Tender", "Single source", "Framework / catalogue"], budgets: [], quotes: [], tenders: [], bids: [], invites: [], scores: [], clarifications: [], people: [], canTender: false, fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
   } catch { return $("view").innerHTML = `<p class="err">No connection — <button class="chip" onclick="load()">try again</button></p>`; }
   try { paint(); }
   catch (e) { console.error(e); $("view").innerHTML = `<p class="err">Something went wrong showing this page (${esc(e.message)}). <button class="chip" onclick="load()">Reload</button></p>`; }
@@ -233,6 +233,7 @@ const F = {
     ["Currency", "cur"], ["Amount", "num", "Amount *"], ["Description", "area", "What the invoice is for"]
   ],
   requisition: [
+    ["Plan item", "plan"],
     ["Title", "text", "What is needed *"], ["Details", "area", "Quantity, specification, why it's needed"], ["Supplier", "text", "Preferred supplier (if any)"],
     ["Currency", "cur"], ["Estimated amount", "num"], ["Needed by", "date"]
   ]
@@ -242,6 +243,13 @@ function field(kind, id, [key, type, ph], val, locked) {
   const label = key === "Supplier ID" ? "Supplier" : key;
   if (type === "area") return `<label>${esc(label)}</label><textarea id="${fid}" rows="2" ${dis} placeholder="${esc(ph || "")}">${esc(val)}</textarea>`;
   if (type === "cur") return `<label>Currency</label><select id="${fid}" ${dis}>${D.currencies.map(c => `<option ${c === (val || "TZS") ? "selected" : ""}>${c}</option>`).join("")}</select>`;
+  if (type === "plan") {
+    const lines = D.plan.filter(l => l.Department === dept && l.Status === "Approved" && l["Financial year"] === D.fy);
+    return `<label>Procurement plan item</label><select id="${fid}" ${dis} onchange="const l=D.plan.find(x=>x.ID===this.value);const t=$('${fid.replace("Planitem", "Title")}');if(l&&t&&!t.value)t.value=l.Item">
+      <option value="">— Not in the plan (unplanned / emergency) —</option>
+      ${lines.map(l => `<option value="${esc(l.ID)}" ${l.ID === val ? "selected" : ""}>${esc(l.Item)} — ${money(l.Currency, l["Estimated cost"])}${l.Quarter ? " · " + esc(l.Quarter) : ""}</option>`).join("")}
+      ${val && !lines.some(l => l.ID === val) ? `<option value="${esc(val)}" selected>${esc(val)}</option>` : ""}</select>`;
+  }
   if (type === "sup") {
     const list = D.suppliers.filter(s => s.Department === dept);
     return `<label>Supplier *</label><select id="${fid}" ${dis} onchange="$('${fid}-other').classList.toggle('hidden', this.value !== '')">
@@ -569,10 +577,69 @@ function budgetBar(d) {
       <div style="position:absolute;inset:0 auto 0 0;width:${pc(b.committed)}%;background:${b.left < 0 ? "var(--stop)" : "var(--brand)"}"></div></div>
     <div class="muted small" style="margin-top:4px">🟧 approved ${money(b.cur, b.committed)} · 🟦 waiting ${money(b.cur, b.pending)}</div></div>`;
 }
-// Requisition checks: budget, quotations, blocked supplier
+// ---- Annual procurement plan (like NeST's APP): what the department plans to buy this financial year ----
+const QUARTERS = ["Q1 (Jul–Sep)", "Q2 (Oct–Dec)", "Q3 (Jan–Mar)", "Q4 (Apr–Jun)"];
+function planUse(l) { return D.requisitions.filter(r => r["Plan item"] === l.ID && r.Status !== "Rejected" && r.Currency === l.Currency).reduce((t, r) => t + reqAmt(r), 0); }
+function planBox(d) {
+  const lines = D.plan.filter(l => l.Department === d && l["Financial year"] === D.fy);
+  const drafts = lines.filter(l => l.Status === "Draft"), tot = {};
+  lines.forEach(l => tot[l.Currency] = (tot[l.Currency] || 0) + Number(l["Estimated cost"] || 0));
+  const canEdit = isFin() || me().department === d;
+  return `<details class="item" style="margin:0 0 10px" ${openId === "plan" ? "open" : ""}><summary>
+      <div><b>📅 Procurement plan ${D.fy}</b><br><small class="muted">${lines.length} item${lines.length === 1 ? "" : "s"}${drafts.length ? ` · <b style="color:var(--warn)">${drafts.length} waiting for the Finance Manager</b>` : lines.length ? " · approved" : " · not prepared yet"}</small></div>
+      <div class="amt">${Object.entries(tot).map(([c, n]) => money(c, n)).join("<br>") || "—"}</div></summary>
+    <div class="body">
+      <p class="muted small">List what ${esc(d)} plans to buy this financial year. Once the Finance Manager approves the plan, each requisition is linked to a plan item —
+        anything outside the plan is flagged as <b>unplanned</b>.</p>
+      ${lines.length ? `<div style="overflow-x:auto"><table><tr><th>Item</th><th>Qty</th><th>When</th><th>How</th><th>Planned</th><th>Requested so far</th><th></th></tr>
+        ${lines.map(l => { const u = planUse(l), over = u > Number(l["Estimated cost"]);
+          return `<tr><td><b>${esc(l.Item)}</b>${l.Category ? `<br><small class="muted">${esc(l.Category)}</small>` : ""}</td><td>${esc(l.Quantity)}</td><td>${esc(l.Quarter)}</td>
+            <td class="small">${esc(l.Method)}</td><td class="amt" style="text-align:left">${money(l.Currency, l["Estimated cost"])}</td>
+            <td style="color:${over ? "var(--stop)" : "inherit"}">${u ? money(l.Currency, u) : "—"}</td>
+            <td>${l.Status === "Draft" ? `<span class="pill" style="color:var(--warn)">draft</span>` : `<span class="pill" style="color:var(--go)">✓</span>`}
+              ${canEdit && (l.Status === "Draft" || canApprove()) ? `<button class="chip" onclick="dropPlan('${l.ID}',this)">✕</button>` : ""}</td></tr>`; }).join("")}</table></div>` : ""}
+      ${canEdit ? `<details style="margin-top:8px" ${openId === "plan" ? "open" : ""}><summary class="muted small" style="cursor:pointer">＋ Add a plan item</summary>
+        <div class="grid2"><div style="grid-column:1/-1"><label>Item / service</label><input id="pl-item" placeholder="e.g. 20 laptops for new staff"></div>
+          <div><label>Category</label><input id="pl-cat" placeholder="e.g. ICT equipment"></div>
+          <div><label>Quantity</label><input id="pl-qty" placeholder="e.g. 20"></div>
+          <div><label>Estimated cost</label><input id="pl-cost" inputmode="decimal"></div>
+          <div><label>Currency</label><select id="pl-cur">${D.currencies.map(c => `<option>${c}</option>`).join("")}</select></div>
+          <div><label>Quarter</label><select id="pl-q"><option value="">—</option>${QUARTERS.map(q => `<option>${q}</option>`).join("")}</select></div>
+          <div><label>How it will be bought</label><select id="pl-m">${D.methods.map(m => `<option>${esc(m)}</option>`).join("")}</select></div></div>
+        <div class="err" id="pl-err"></div><button class="btn ghost" onclick="addPlan('${d}')">Add to plan</button></details>` : ""}
+      ${canApprove() && drafts.length ? `<button class="btn" style="margin-top:10px" onclick="approvePlan('${d}',this)">✓ Approve ${drafts.length} plan item${drafts.length === 1 ? "" : "s"}</button>` : ""}
+    </div></details>`;
+}
+async function addPlan(d) {
+  const item = { Department: d, "Financial year": D.fy, Item: $("pl-item").value.trim(), Category: $("pl-cat").value.trim(), Quantity: $("pl-qty").value.trim(),
+    "Estimated cost": $("pl-cost").value.trim(), Currency: $("pl-cur").value, Quarter: $("pl-q").value, Method: $("pl-m").value };
+  const r = await api("savePlanLine", { item }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("pl-err").textContent = r.error;
+  toast("Added to the plan."); openId = "plan"; load();
+}
+async function approvePlan(d, btn) {
+  if (!armOrConfirm(btn, "Tap again to approve")) return;
+  const r = await api("approvePlan", { department: d, fy: D.fy }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast(`Plan approved (${r.count} item${r.count === 1 ? "" : "s"}).`); openId = "plan"; load();
+}
+async function dropPlan(id, btn) {
+  if (!armOrConfirm(btn, "Remove?")) return;
+  const r = await api("remove", { kind: "plan", id, reason: "removed from plan" }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast("Removed from the plan."); openId = "plan"; load();
+}
+
+// Requisition checks: plan, budget, quotations, blocked supplier
 function reqFlags(r) {
   const f = [];
   if (!["Submitted", "Approved"].includes(r.Status)) return f;
+  const line = r["Plan item"] && D.plan.find(l => l.ID === r["Plan item"]);
+  if (!line) f.push(["warn", "Not in the procurement plan (unplanned)"]);
+  else {
+    if (line.Status !== "Approved") f.push(["warn", "Its plan item isn't approved yet"]);
+    if (line.Currency === r.Currency && planUse(line) > Number(line["Estimated cost"])) f.push(["warn", `Requests for “${esc(line.Item)}” total ${money(line.Currency, planUse(line))} — over the planned ${money(line.Currency, line["Estimated cost"])}`]);
+  }
   const b = budgetOf(r.Department, fyOf(r.Created));
   if (!b) f.push(["warn", `No ${fyOf(r.Created)} budget set for ${r.Department}`]);
   else if (r.Currency === b.Cur || r.Currency === b.cur) {
@@ -644,6 +711,7 @@ function reqFlagBox(r) {
 function paintRequisitions() {
   const list = D.requisitions.filter(r => r.Department === dept).sort((a, b) => (b.Created || 0) - (a.Created || 0));
   $("sec").innerHTML = `<div class="card">
+    ${planBox(dept)}
     ${budgetBar(dept)}
     <p class="muted small" style="margin-top:0">${list.filter(r => r.Status === "Submitted").length} waiting for finance · ${list.length} in total</p>
     ${newBox("requisition", "New requisition")}
@@ -685,10 +753,11 @@ function paintOverview() {
   const mineNow = waitingOnMe("");
   const due = D.invoices.filter(i => i.Status === "Approved").sort((a, b) => (a["Due date"] || 9e15) - (b["Due date"] || 9e15)).slice(0, 15);
   $("view").innerHTML = `<div class="card"><h2>All departments</h2>
-    <div style="overflow-x:auto"><table><tr><th>Department</th><th>Waiting for approval</th><th>Overdue</th><th>Unpaid</th><th>Requisitions</th><th>Contracts expiring</th><th>⚠ Red flags</th></tr>
+    <div style="overflow-x:auto"><table><tr><th>Department</th><th>Waiting for approval</th><th>Overdue</th><th>Unpaid</th><th>Requisitions</th><th>Contracts expiring</th><th>Plan ${D.fy}</th><th>⚠ Red flags</th></tr>
     ${rows.map(r => `<tr style="cursor:pointer" onclick="setDept('${r.d}')"><td><b>${esc(r.d)}</b></td><td>${r.wait || "—"}</td>
       <td style="color:${r.late ? "var(--stop)" : "inherit"}">${r.late || "—"}</td><td>${r.owed}</td><td>${r.reqs || "—"}</td>
       <td style="color:${r.exp ? "var(--warn)" : "inherit"}">${r.exp || "—"}</td>
+      <td>${(p => !p.length ? "—" : p.some(l => l.Status === "Draft") ? `<span style="color:var(--warn)">${p.filter(l => l.Status === "Draft").length} to approve</span>` : "✓ approved")(D.plan.filter(l => l.Department === r.d && l["Financial year"] === D.fy))}</td>
       <td style="color:${r.flags ? "var(--stop)" : "inherit"}">${r.flags || "—"}</td></tr>`).join("")}</table></div>
     <p class="muted small">Tap a department to open it.</p></div>
     <div class="card"><h2>${canApprove() ? "Waiting for your approval" : "Waiting for you"}</h2>

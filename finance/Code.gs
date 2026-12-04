@@ -47,7 +47,7 @@ const COLS = {
                  "Amount", "Description", "Status", "Finance note", "Approved by", "Approved", "Paid date", "Payment ref",
                  "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason"],
   Requisitions: ["ID", "Department", "Title", "Details", "Supplier", "Currency", "Estimated amount", "Needed by", "Status",
-                 "Finance note", "Decided by", "Decided", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason"],
+                 "Finance note", "Decided by", "Decided", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason", "Plan item"],
   Files:        ["File ID", "Kind", "Record ID", "Department", "Name", "Type", "Size (KB)", "Uploaded", "Uploaded by", "Removed", "Removed by",
                  "Doc type", "Doc number", "Expiry"],
   Budgets:      ["Department", "Financial year", "Currency", "Amount", "Updated", "Updated by"],
@@ -62,6 +62,9 @@ const COLS = {
                  "Notes", "Submitted", "Withdrawn"],
   Scores:       ["Bid ID", "Tender ID", "Evaluator", "Score", "Comment", "When"],
   Clarifications: ["ID", "Tender ID", "Question", "Asked", "Answer", "Answered", "Answered by"],
+  // Annual procurement plan (NeST APP): what each department plans to buy in the financial year; Finance Manager approves
+  Plan:         ["ID", "Department", "Financial year", "Item", "Category", "Quantity", "Currency", "Estimated cost", "Quarter",
+                 "Method", "Status", "Approved by", "Approved", "Created", "Created by", "Removed", "Removed reason"],
   Audit:        ["When", "By", "Action", "Record", "Details"]
 };
 const DATE_COLS = ["Contract start", "Contract end", "Invoice date", "Due date", "Paid date", "Needed by", "Approved", "Decided",
@@ -72,7 +75,7 @@ const FILE_TYPES = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png":
   "application/vnd.ms-excel": "xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx" };
 const TZ = "Africa/Dar_es_Salaam";
 const DOC_TYPES = ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Certificate of incorporation", "Other"];
-const SCHEMA = "3";   // bump when columns are added, so existing Sheets get the new headers
+const SCHEMA = "4";   // bump when columns are added, so existing Sheets get the new headers
 const APP_URL = "https://zcl-dashboard.github.io/finance/";
 
 /* ---------- Setup ---------- */
@@ -124,6 +127,8 @@ function doPost(e) {
       saveQuote:      () => saveQuote_(me, b.item || {}),
       selectQuote:    () => selectQuote_(me, b.id),
       setBlocked:     () => setBlocked_(me, b.id, b.blocked === true, b.reason),
+      savePlanLine:   () => savePlanLine_(me, b.item || {}),
+      approvePlan:    () => approvePlan_(me, b.department, b.fy),
       createTender:   () => createTender_(me, b.item || {}),
       inviteSupplier: () => inviteSupplier_(me, b.id, b.invite || {}),
       toggleInvite:   () => toggleInvite_(me, b.token),
@@ -192,7 +197,7 @@ function clean_(r) {
   Object.keys(r).forEach(k => { if (k === "_row" || k === "PIN hash") return; o[k] = r[k] instanceof Date ? r[k].getTime() : r[k]; });
   return o;
 }
-const SHEET_OF = { supplier: "Suppliers", invoice: "Invoices", requisition: "Requisitions", quote: "Quotes", tender: "Tenders" };
+const SHEET_OF = { supplier: "Suppliers", invoice: "Invoices", requisition: "Requisitions", quote: "Quotes", tender: "Tenders", plan: "Plan" };
 // Financial year July–June, e.g. "2026/27"
 function fyOf_(d) { d = d instanceof Date ? d : new Date(d || Date.now()); const y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return y + "/" + String(y + 1).slice(2); }
 
@@ -210,7 +215,8 @@ function data_(me) {
     files: rows_("Files").filter(f => f.Removed !== true && canDept_(me, f.Department) && (f.Kind !== "bid" || sealedOpen_(f["Record ID"]))).map(clean_),
     budgets: rows_("Budgets").filter(x => canDept_(me, x.Department)).map(clean_),
     quotes: rows_("Quotes").filter(vis).map(clean_),
-    fy: fyOf_(new Date()), docTypes: DOC_TYPES,
+    plan: rows_("Plan").filter(vis).map(clean_),
+    fy: fyOf_(new Date()), docTypes: DOC_TYPES, methods: METHODS,
     ...tenderData_(me),
     people: rows_("Users").filter(u => u.Active === true).map(u => ({ name: u.Name, role: u.Role, department: u.Department }))
   };
@@ -286,6 +292,8 @@ function saveRequisition_(me, x) {
   o.Title = title; o.Details = txt_(x.Details, 2000); o.Supplier = txt_(x.Supplier, 120);
   o.Currency = CURRENCIES.includes(x.Currency) ? x.Currency : "TZS"; o["Estimated amount"] = num_(x["Estimated amount"]);
   o["Needed by"] = toDate_(x["Needed by"]);
+  const line = rows_("Plan").find(l => l.ID === x["Plan item"] && l.Removed !== true && l.Department === department);
+  o["Plan item"] = line ? line.ID : "";
   o.Updated = new Date(); o["Updated by"] = me.Name;
   if (r) writeRow_("Requisitions", r._row, o); else sh_("Requisitions").appendRow(COLS.Requisitions.map(k => o[k] === undefined ? "" : o[k]));
   if (!r) notify_(APPROVERS_ROLE_(), "", "New requisition to approve — " + department + ": " + title,
@@ -333,7 +341,8 @@ function remove_(me, kind, id, reason) {
   if (!r) return { ok: false, error: "Not found." };
   if (!canDept_(me, r.Department)) return deny_();
   // Staff may withdraw their department's items only before finance has acted on them
-  const st = kind === "quote" ? ((rows_("Requisitions").find(x => x.ID === r["Requisition ID"]) || {}).Status) : r.Status;
+  if (kind === "plan" && !isFinance_(me) && r.Status !== "Draft") return { ok: false, error: "This plan line is approved — ask the Finance Manager to remove it." };
+  const st = kind === "plan" ? "Submitted" : kind === "quote" ? ((rows_("Requisitions").find(x => x.ID === r["Requisition ID"]) || {}).Status) : r.Status;
   if (!isFinance_(me) && kind !== "supplier" && st !== "Submitted") return { ok: false, error: "Finance is already handling this — ask finance to remove it." };
   reason = txt_(reason, 300);
   if (reason.length < 3) return { ok: false, error: "Give a reason for removing." };
@@ -729,4 +738,39 @@ function askQuestion_(token, question) {
   sh_("Audit").appendRow([new Date(), i.Supplier + " (supplier)", "Ask question", "Tender " + t.ID, question.slice(0, 80)]);
   notify_(null, t["Created by"], "Question on tender: " + t.Title, "A bidder asked: " + question + "\n\nAnswer it in ZCL Finance → " + t.Department + " → Tenders.");
   return { ok: true };
+}
+
+/* ---------- Annual procurement plan ---------- */
+const METHODS = ["Quotations (3 quotes)", "Tender", "Single source", "Framework / catalogue"];
+function savePlanLine_(me, x) {
+  let r = null;
+  if (x.id) { r = rows_("Plan").find(l => l.ID === x.id && l.Removed !== true); if (!r) return { ok: false, error: "Plan line not found." }; }
+  const department = r ? r.Department : txt_(x.Department, 40);
+  if (!DEPARTMENTS.includes(department)) return { ok: false, error: "Pick a department." };
+  if (!canDept_(me, department)) return deny_();
+  if (r && r.Status === "Approved" && !APPROVERS.includes(me.Role)) return { ok: false, error: "Approved plan lines can only be changed by the Finance Manager." };
+  const item = txt_(x.Item, 150);
+  if (!item) return { ok: false, error: "Say what will be bought." };
+  const cost = num_(x["Estimated cost"]);
+  if (cost === "" || cost <= 0) return { ok: false, error: "Enter the estimated cost." };
+  const fy = r ? r["Financial year"] : (/^\d{4}\/\d{2}$/.test(String(x["Financial year"] || "")) ? x["Financial year"] : fyOf_(new Date()));
+  const o = r ? Object.assign({}, r) : { ID: newId_("APP"), Department: department, "Financial year": fy, Status: "Draft", Created: new Date(), "Created by": me.Name };
+  o.Item = item; o.Category = txt_(x.Category, 60); o.Quantity = txt_(x.Quantity, 40);
+  o.Currency = CURRENCIES.includes(x.Currency) ? x.Currency : "TZS"; o["Estimated cost"] = cost;
+  o.Quarter = ["Q1 (Jul–Sep)", "Q2 (Oct–Dec)", "Q3 (Jan–Mar)", "Q4 (Apr–Jun)"].includes(x.Quarter) ? x.Quarter : "";
+  o.Method = METHODS.includes(x.Method) ? x.Method : "";
+  if (r) writeRow_("Plan", r._row, o); else sh_("Plan").appendRow(COLS.Plan.map(k => o[k] === undefined ? "" : o[k]));
+  audit_(me, r ? "Edit plan line" : "Add plan line", "Plan " + department + " " + fy, item + " · " + o.Currency + " " + cost + (r && r.Status === "Approved" ? " (approved line changed)" : ""));
+  return { ok: true, id: o.ID };
+}
+function approvePlan_(me, dept, fy) {
+  if (!APPROVERS.includes(me.Role)) return { ok: false, error: "Only the Finance Manager approves the procurement plan." };
+  const lines = rows_("Plan").filter(l => l.Department === dept && l["Financial year"] === fy && l.Removed !== true && l.Status === "Draft");
+  if (!lines.length) return { ok: false, error: "No new plan lines to approve." };
+  const c = COLS.Plan, sh = sh_("Plan");
+  lines.forEach(l => sh.getRange(l._row, c.indexOf("Status") + 1, 1, 3).setValues([["Approved", me.Name, new Date()]]));
+  const total = {}; lines.forEach(l => total[l.Currency] = (total[l.Currency] || 0) + Number(l["Estimated cost"] || 0));
+  audit_(me, "Approve plan", "Plan " + dept + " " + fy, lines.length + " line(s) · " + Object.keys(total).map(k => k + " " + total[k]).join(", "));
+  notify_(null, lines[0]["Created by"], "Procurement plan approved — " + dept + " " + fy, me.Name + " approved " + lines.length + " line(s) of the " + dept + " procurement plan for " + fy + ".");
+  return { ok: true, count: lines.length };
 }
