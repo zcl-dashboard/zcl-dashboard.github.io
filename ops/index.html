@@ -236,6 +236,7 @@
       <button data-tab="machines" onclick="setTab('machines')">🚜 Machines</button>
       <button data-tab="team" onclick="setTab('team')">👥 Team</button>
       <button data-tab="records" onclick="setTab('records')" class="admin-only hidden">🛠 Records</button>
+      <button data-tab="audit" onclick="setTab('audit')" class="admin-only hidden">🧾 Audit</button>
     </nav>
 
     <!-- ORDERS -->
@@ -288,6 +289,18 @@
         <div id="custList"></div>
         <div class="err" id="custErr"></div>
         <button class="big ghost" id="custAll" style="border-color:var(--stop);color:var(--stop)" onclick="removeCustomers(null)">Remove all customers</button>
+      </details>
+    </div>
+    <div class="card admin-card" data-tabs="orders">
+      <details>
+        <summary style="cursor:pointer"><b>🧹 Clear all work orders</b></summary>
+        <small class="muted">Removes every order and all recorded work, empties Live and sets busy machines back to Available —
+          e.g. to start fresh after a demo. Nothing is erased: rows are marked "Removed" in the Sheet and the clear-out
+          goes into 🧾 Audit with who, when and why. Customers, users and machines stay.</small>
+        <label>Reason (required)</label>
+        <input id="clearReason" placeholder="e.g. fresh start after demo">
+        <div class="err" id="clearErr"></div>
+        <button class="big ghost" id="clearAllBtn" style="border-color:var(--stop);color:var(--stop)" onclick="clearAllWork()">🧹 Clear all work orders</button>
       </details>
     </div>
     <div class="card" data-tabs="orders">
@@ -363,11 +376,14 @@
       <small class="muted">Tap a work order to edit it or its containers. Every change needs a reason and is kept in the Audit tab of the Sheet. Removed records disappear from reports but are never erased.</small>
       <div id="recList"></div>
     </div>
-    <div class="card" data-tabs="records">
+    <!-- AUDIT (admin only): every removal, correction and comment, with who, when and why -->
+    <div class="card" data-tabs="audit">
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <b>Change history</b> <button class="chip" onclick="renderAudit()">↻ Load</button>
+        <b>🧾 Audit log</b> <button class="chip" onclick="renderAudit()">↻ Refresh</button>
       </div>
-      <div id="auditList"><p class="muted">Tap Load to see the latest 100 changes.</p></div>
+      <small class="muted">The latest 100 changes: removals, clear-outs, corrections, comments. Also kept in the Audit tab of the Sheet.</small>
+      <input id="auditFind" placeholder="Search: name, order, customer, reason…" style="margin-top:8px" oninput="paintAudit()">
+      <div id="auditList"><p class="muted">Loading…</p></div>
     </div>
 
     <!-- MACHINES -->
@@ -2099,17 +2115,41 @@ function removeCtr(id, i) {
   if (!armOrConfirm($(`rmc-${id}-${i}`), "Tap again to remove")) return;
   sendEdit({ kind: "container", wo: id, no: jobById(id).containers[i].no, reason, remove: true }, "Container removed from reports.");
 }
+let auditRows = [];
 async function renderAudit() {
   $("auditList").innerHTML = `<p class="muted">Loading…</p>`;
   try {
     const r = await api("auditLog");
     if (!r.ok) return $("auditList").innerHTML = `<p class="muted">${esc(r.error)}</p>`;
-    $("auditList").innerHTML = r.rows.length ? r.rows.map(a => `<div class="job" style="display:block;font-size:14px">
-      <b>${esc(a[2])}</b> · ${esc(a[3])} ${a[4] ? "· " + esc(a[4]) : ""}<br>
+    auditRows = r.rows; paintAudit();
+  } catch { $("auditList").innerHTML = `<p class="muted">No connection.</p>`; }
+}
+function paintAudit() {
+  const q = ($("auditFind").value || "").trim().toLowerCase();
+  const list = q ? auditRows.filter(a => a.join(" ").toLowerCase().includes(q)) : auditRows;
+  const color = { Remove: "var(--stop)", "Clear all": "var(--stop)" };
+  $("auditList").innerHTML = list.length ? list.map(a => `<div class="job" style="display:block;font-size:14px">
+      <b style="color:${color[a[2]] || "var(--text)"}">${esc(a[2])}</b> · ${esc(a[3])} ${a[4] ? "· " + esc(a[4]) : ""}<br>
       ${a[5] || a[6] ? `<span class="muted">${esc(a[5]) || "—"} → ${esc(a[6]) || "—"}</span><br>` : ""}
       <small class="muted">${new Date(a[0]).toLocaleString("en-GB")} · ${esc(a[1])} · “${esc(a[7])}”</small></div>`).join("")
-      : `<p class="muted">No changes yet.</p>`;
-  } catch { $("auditList").innerHTML = `<p class="muted">No connection.</p>`; }
+    : `<p class="muted">${q ? "Nothing matches." : "No changes yet."}</p>`;
+}
+// Admin: remove every order and all recorded work in one go (soft remove + audit)
+async function clearAllWork() {
+  const reason = $("clearReason").value.trim();
+  if (reason.length < 3) { $("clearErr").textContent = "Give a reason (it goes into the audit log)."; return $("clearReason").focus(); }
+  $("clearErr").textContent = "";
+  const btn = $("clearAllBtn");
+  if (!armOrConfirm(btn, "Tap again to clear EVERYTHING")) return;
+  btn.disabled = true;
+  try {
+    const r = await api("clearAll", { reason });
+    if (!r.ok) { $("clearErr").textContent = r.error; return; }
+    store.set("deskOrders", []); $("clearReason").value = "";
+    toast(`Cleared: ${r.orders} order${r.orders === 1 ? "" : "s"}, ${r.workOrders} work order${r.workOrders === 1 ? "" : "s"}. Logged in 🧾 Audit.`);
+    renderOrders();
+  } catch { $("clearErr").textContent = "No connection — nothing was cleared."; }
+  finally { btn.disabled = false; btn.textContent = btn.dataset.label || "🧹 Clear all work orders"; }
 }
 
 // ---- Supervisor tabs ----
@@ -2122,6 +2162,7 @@ function setTab(t) {
     el.classList.toggle("hidden", !el.dataset.tabs.split(" ").includes(t)));
   if (t === "records") recPeople = [];   // reload names when opening Records
   if (t === "team") renderUsers();
+  else if (t === "audit") renderAudit();
   else if (t === "orders") renderOrders();
   else if (t === "machines") { renderMachines(); renderSuper(); }
   else refreshSuper();  // fresh data each time a tab opens; also decides the trend card
@@ -2291,7 +2332,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-04a";
+const APP_VERSION = "2026-12-04b";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
