@@ -48,7 +48,7 @@ const COLS = {
                  "Amount", "Description", "Status", "Finance note", "Approved by", "Approved", "Paid date", "Payment ref",
                  "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason", "Milestone ID"],
   Requisitions: ["ID", "Department", "Title", "Details", "Supplier", "Currency", "Estimated amount", "Needed by", "Status",
-                 "Finance note", "Decided by", "Decided", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason", "Plan item"],
+                 "Finance note", "Decided by", "Decided", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason", "Plan item", "Catalogue ID"],
   Files:        ["File ID", "Kind", "Record ID", "Department", "Name", "Type", "Size (KB)", "Uploaded", "Uploaded by", "Removed", "Removed by",
                  "Doc type", "Doc number", "Expiry"],
   Budgets:      ["Department", "Financial year", "Currency", "Amount", "Updated", "Updated by"],
@@ -69,6 +69,13 @@ const COLS = {
   // Contract milestones (NeST e-Contract): deliverables with due dates; delivered → accepted; invoices link to them
   Milestones:   ["ID", "Supplier ID", "Department", "Title", "Due date", "Currency", "Amount", "Status", "Delivered", "Delivered by",
                  "Accepted", "Accepted by", "Notes", "Created", "Created by", "Removed", "Removed reason"],
+  // e-Catalogue: common items at agreed prices; ordering one creates a requisition (no quotations needed)
+  Catalogue:    ["ID", "Item", "Category", "Unit", "Supplier", "Supplier ID", "Currency", "Price", "Valid until", "Active",
+                 "Created", "Created by", "Updated", "Updated by"],
+  // Supplier performance: departments rate delivery after each job
+  Ratings:      ["ID", "Supplier ID", "Department", "Stars", "On time", "Comment", "Ref", "Created", "Created by"],
+  // Complaints from bidders (raised on their private tender link); Finance responds
+  Complaints:   ["ID", "Tender ID", "Department", "Supplier", "Token", "Subject", "Details", "Status", "Response", "Responded by", "Responded", "Created"],
   Audit:        ["When", "By", "Action", "Record", "Details"]
 };
 const DATE_COLS = ["Contract start", "Contract end", "Invoice date", "Due date", "Paid date", "Needed by", "Approved", "Decided",
@@ -79,7 +86,7 @@ const FILE_TYPES = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png":
   "application/vnd.ms-excel": "xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx" };
 const TZ = "Africa/Dar_es_Salaam";
 const DOC_TYPES = ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Certificate of incorporation", "Other"];
-const SCHEMA = "5";   // bump when columns are added, so existing Sheets get the new headers
+const SCHEMA = "6";   // bump when columns are added, so existing Sheets get the new headers
 const APP_URL = "https://zcl-dashboard.github.io/finance/";
 
 /* ---------- Setup ---------- */
@@ -112,6 +119,7 @@ function doPost(e) {
     if (b.action === "submitBid") return out_(submitBid_(b.token, b.bid || {}, b.files || []));
     if (b.action === "withdrawBid") return out_(withdrawBid_(b.token));
     if (b.action === "askQuestion") return out_(askQuestion_(b.token, b.question));
+    if (b.action === "raiseComplaint") return out_(raiseComplaint_(b.token, b.subject, b.details));
     const me = auth_(b.name, b.pin);
     if (!me) return out_({ ok: false, error: "Wrong name or PIN." });
     const A = {
@@ -133,6 +141,11 @@ function doPost(e) {
       setBlocked:     () => setBlocked_(me, b.id, b.blocked === true, b.reason),
       savePlanLine:   () => savePlanLine_(me, b.item || {}),
       saveMilestone:  () => saveMilestone_(me, b.item || {}),
+      saveCatalogItem:() => saveCatalogItem_(me, b.item || {}),
+      toggleCatalogItem: () => toggleCatalogItem_(me, b.id),
+      orderCatalog:   () => orderCatalog_(me, b.id, b.quantity, b.department, b.planItem, b.note),
+      rateSupplier:   () => rateSupplier_(me, b.item || {}),
+      respondComplaint: () => respondComplaint_(me, b.id, b.response, b.close === true),
       setMilestone:   () => setMilestone_(me, b.id, b.status, b.note),
       approvePlan:    () => approvePlan_(me, b.department, b.fy),
       createTender:   () => createTender_(me, b.item || {}),
@@ -223,6 +236,9 @@ function data_(me) {
     quotes: rows_("Quotes").filter(vis).map(clean_),
     plan: rows_("Plan").filter(vis).map(clean_),
     milestones: rows_("Milestones").filter(vis).map(clean_),
+    catalogue: rows_("Catalogue").map(clean_),
+    ratings: rows_("Ratings").map(clean_),
+    complaints: rows_("Complaints").filter(c => canDept_(me, c.Department)).map(c => clean_(Object.assign({}, c, { Token: "" }))),
     fy: fyOf_(new Date()), docTypes: DOC_TYPES, methods: METHODS,
     ...tenderData_(me),
     people: rows_("Users").filter(u => u.Active === true).map(u => ({ name: u.Name, role: u.Role, department: u.Department }))
@@ -699,7 +715,9 @@ function tenderPortal_(token) {
       submitted: mine.Submitted instanceof Date ? mine.Submitted.getTime() : "", files: myFiles } : null,
     // Questions and answers are shared with every bidder; who asked is never shown
     clarifications: rows_("Clarifications").filter(q => q["Tender ID"] === t.ID).map(q => ({ q: q.Question, a: q.Answer || "", asked: q.Asked instanceof Date ? q.Asked.getTime() : "" })),
-    currencies: CURRENCIES };
+    currencies: CURRENCIES,
+    complaints: rows_("Complaints").filter(c => c.Token === token).map(c => ({ subject: c.Subject, details: c.Details, status: c.Status, response: c.Response || "",
+      created: c.Created instanceof Date ? c.Created.getTime() : "" })) };
 }
 function submitBid_(token, x, files) {
   const i = invite_(token);
@@ -816,5 +834,94 @@ function setMilestone_(me, id, status, note) {
   if (status === "Pending") { set("Delivered", ""); set("Delivered by", ""); set("Accepted", ""); set("Accepted by", ""); }
   if (note) set("Notes", txt_(note, 500));
   audit_(me, "Milestone " + status.toLowerCase(), "Milestone " + id + " (" + m.Title + ")", m.Status + " → " + status + (note ? " · " + note : ""));
+  return { ok: true };
+}
+
+/* ---------- e-Catalogue ---------- */
+const CATALOG_MAKERS_ = me => isFinance_(me) || (me.Role === "staff" && me.Department === "Procurement");
+function saveCatalogItem_(me, x) {
+  if (!CATALOG_MAKERS_(me)) return { ok: false, error: "Only Finance or Procurement manage the catalogue." };
+  let r = null;
+  if (x.id) { r = rows_("Catalogue").find(c => c.ID === x.id); if (!r) return { ok: false, error: "Item not found." }; }
+  const item = txt_(x.Item, 150), price = num_(x.Price);
+  if (!item) return { ok: false, error: "Name the item." };
+  if (price === "" || price <= 0) return { ok: false, error: "Enter the agreed price." };
+  const sup = rows_("Suppliers").find(s => s.ID === x["Supplier ID"] && s.Removed !== true);
+  const supplier = sup ? sup.Supplier : txt_(x.Supplier, 120);
+  if (!supplier) return { ok: false, error: "Pick the supplier." };
+  const o = r ? Object.assign({}, r) : { ID: newId_("CAT"), Active: true, Created: new Date(), "Created by": me.Name };
+  Object.assign(o, { Item: item, Category: txt_(x.Category, 60), Unit: txt_(x.Unit, 30) || "each", Supplier: supplier, "Supplier ID": sup ? sup.ID : "",
+    Currency: CURRENCIES.includes(x.Currency) ? x.Currency : "TZS", Price: price, "Valid until": toDate_(x["Valid until"]), Updated: new Date(), "Updated by": me.Name });
+  if (r) writeRow_("Catalogue", r._row, o); else sh_("Catalogue").appendRow(COLS.Catalogue.map(k => o[k] === undefined ? "" : o[k]));
+  audit_(me, r ? "Edit catalogue item" : "Add catalogue item", "Catalogue " + o.ID + " (" + item + ")", supplier + " · " + o.Currency + " " + price + " / " + o.Unit + (r ? " (was " + r.Currency + " " + r.Price + ")" : ""));
+  return { ok: true, id: o.ID };
+}
+function toggleCatalogItem_(me, id) {
+  if (!CATALOG_MAKERS_(me)) return deny_();
+  const r = rows_("Catalogue").find(c => c.ID === id);
+  if (!r) return { ok: false, error: "Item not found." };
+  sh_("Catalogue").getRange(r._row, COLS.Catalogue.indexOf("Active") + 1).setValue(r.Active !== true);
+  audit_(me, r.Active === true ? "Withdraw catalogue item" : "Restore catalogue item", "Catalogue " + id + " (" + r.Item + ")", "");
+  return { ok: true };
+}
+// Ordering from the catalogue makes a requisition at the agreed price — it then goes through the normal approval, budget and plan checks
+function orderCatalog_(me, id, qty, dept, planItem, note) {
+  const c = rows_("Catalogue").find(x => x.ID === id && x.Active === true);
+  if (!c) return { ok: false, error: "This item is no longer in the catalogue." };
+  if (c["Valid until"] instanceof Date && c["Valid until"].getTime() < Date.now() - 86400000) return { ok: false, error: "The agreed price has expired — ask Procurement to update it." };
+  const department = seesAll_(me) ? txt_(dept, 40) : me.Department;
+  if (!DEPARTMENTS.includes(department) || !canDept_(me, department)) return deny_();
+  const q = num_(qty);
+  if (q === "" || q <= 0) return { ok: false, error: "Enter the quantity." };
+  const line = rows_("Plan").find(l => l.ID === planItem && l.Department === department && l.Removed !== true);
+  const o = { ID: newId_("REQ"), Department: department, Title: c.Item + " × " + q + " " + c.Unit, Supplier: c.Supplier, Currency: c.Currency,
+    "Estimated amount": Math.round(q * Number(c.Price) * 100) / 100, Status: "Submitted",
+    Details: "From the catalogue: " + q + " " + c.Unit + " × " + c.Currency + " " + Number(c.Price).toLocaleString() + " (agreed price, " + c.Supplier + ")" + (note ? "\n" + txt_(note, 500) : ""),
+    "Plan item": line ? line.ID : "", "Catalogue ID": c.ID, Created: new Date(), "Created by": me.Name, Updated: new Date(), "Updated by": me.Name };
+  sh_("Requisitions").appendRow(COLS.Requisitions.map(k => o[k] === undefined ? "" : o[k]));
+  audit_(me, "Order from catalogue", "Requisition " + o.ID + " (" + o.Title + ")", department + " · " + c.Currency + " " + o["Estimated amount"]);
+  notify_(APPROVERS_ROLE_(), "", "Catalogue order to approve — " + department + ": " + o.Title, me.Name + " (" + department + ") ordered " + o.Title + " from " + c.Supplier + " for " + c.Currency + " " + o["Estimated amount"].toLocaleString() + " (catalogue price).");
+  return { ok: true, id: o.ID };
+}
+
+/* ---------- Supplier ratings ---------- */
+function rateSupplier_(me, x) {
+  const sup = rows_("Suppliers").find(s => s.ID === x["Supplier ID"] && s.Removed !== true);
+  if (!sup) return { ok: false, error: "Supplier not found." };
+  if (!canDept_(me, sup.Department)) return deny_();
+  const stars = num_(x.Stars);
+  if (![1, 2, 3, 4, 5].includes(stars)) return { ok: false, error: "Give 1 to 5 stars." };
+  if (stars <= 2 && txt_(x.Comment, 10).length < 3) return { ok: false, error: "Say what went wrong (needed for 1–2 stars)." };
+  const o = [newId_("RT"), sup.ID, sup.Department, stars, x["On time"] === "No" ? "No" : x["On time"] === "Yes" ? "Yes" : "", txt_(x.Comment, 500), txt_(x.Ref, 60), new Date(), me.Name];
+  sh_("Ratings").appendRow(o);
+  audit_(me, "Rate supplier", "Supplier " + sup.ID + " (" + sup.Supplier + ")", stars + "★" + (o[4] ? " · on time: " + o[4] : "") + (o[5] ? " · " + o[5] : ""));
+  return { ok: true };
+}
+
+/* ---------- Complaints from bidders ---------- */
+function raiseComplaint_(token, subject, details) {
+  const i = invite_(token);
+  if (!i) return { ok: false, error: "This link is not valid." };
+  const t = tender_(i["Tender ID"]);
+  if (!t) return { ok: false, error: "Tender not found." };
+  subject = txt_(subject, 150); details = txt_(details, 3000);
+  if (subject.length < 3 || details.length < 10) return { ok: false, error: "Give a subject and explain the complaint." };
+  if (rows_("Complaints").filter(c => c.Token === token).length >= 5) return { ok: false, error: "Too many complaints on this tender — contact ZCL Procurement directly." };
+  sh_("Complaints").appendRow([newId_("CMP"), t.ID, t.Department, i.Supplier, token, subject, details, "Open", "", "", "", new Date()]);
+  sh_("Audit").appendRow([new Date(), i.Supplier + " (supplier)", "Complaint", "Tender " + t.ID + " (" + t.Title + ")", subject]);
+  notify_(APPROVERS_ROLE_(), "", "Complaint on tender " + t.Title + " from " + i.Supplier, subject + "\n\n" + details + "\n\nRespond in ZCL Finance → Overview → Complaints.");
+  return { ok: true };
+}
+function respondComplaint_(me, id, response, close) {
+  if (!isFinance_(me)) return { ok: false, error: "Only Finance responds to complaints." };
+  const c = rows_("Complaints").find(x => x.ID === id);
+  if (!c) return { ok: false, error: "Complaint not found." };
+  response = txt_(response, 3000);
+  if (response.length < 3) return { ok: false, error: "Write the response." };
+  sh_("Complaints").getRange(c._row, COLS.Complaints.indexOf("Status") + 1, 1, 4).setValues([[close ? "Closed" : "Responded", response, me.Name, new Date()]]);
+  audit_(me, close ? "Close complaint" : "Respond to complaint", "Complaint " + id + " (" + c.Supplier + ")", response.slice(0, 120));
+  const inv = rows_("Invites").find(x => x.Token === c.Token);
+  if (inv && inv.Email) try { MailApp.sendEmail({ to: inv.Email, name: "ZCL Procurement", subject: "Response to your complaint: " + c.Subject,
+    body: "Dear " + c.Supplier + ",\n\n" + response + "\n\nSee it on your tender page: " + APP_URL + "bid.html?t=" + c.Token + "\n\nZCL Procurement" }); } catch (e) {}
   return { ok: true };
 }

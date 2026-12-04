@@ -95,6 +95,13 @@ function paint() {
     ${P.clarifications.map(q => `<div class="q"><div class="small">❓ ${esc(q.q)}</div><div class="small" style="margin-top:4px;color:${q.a ? "var(--go)" : "var(--muted)"}">${q.a ? "💬 " + esc(q.a) : "Waiting for an answer"}</div></div>`).join("") || `<p class="muted small">No questions yet.</p>`}
     ${open ? `<label>Ask a question</label><textarea id="q" rows="2"></textarea><div class="err" id="qerr"></div><button class="btn ghost" onclick="ask()">Send question</button>` : ""}
   </div>
+  <div class="card"><h2>Complaints</h2>
+    <p class="muted small" style="margin-top:0">If you believe this tender was handled unfairly, tell ZCL Finance here. Only ZCL sees complaints.</p>
+    ${(P.complaints || []).map(c => `<div class="q"><b class="small">${esc(c.subject)}</b> <span class="pill" style="color:var(--muted)">${esc(c.status)}</span>
+      <div class="small muted" style="white-space:pre-wrap">${esc(c.details)}</div>${c.response ? `<div class="small" style="margin-top:4px;color:var(--go)">💬 ${esc(c.response)}</div>` : ""}</div>`).join("")}
+    <details style="margin-top:8px"><summary class="muted small" style="cursor:pointer">Raise a complaint</summary>
+      <label>Subject</label><input id="cs"><label>Details</label><textarea id="cd" rows="3"></textarea>
+      <div class="err" id="cerr"></div><button class="btn ghost" onclick="complain()">Send complaint</button></details></div>
   <p class="muted small" style="text-align:center">This link is private to ${esc(P.supplier)}. Please don't share it.</p>`;
 }
 function readFile(f) { return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = no; r.readAsDataURL(f); }); }
@@ -121,6 +128,11 @@ async function withdraw() {
 async function ask() {
   const r = await api("askQuestion", { question: $("q").value.trim() }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return $("qerr").textContent = r.error;
+  load();
+}
+async function complain() {
+  const r = await api("raiseComplaint", { subject: $("cs").value.trim(), details: $("cd").value.trim() }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("cerr").textContent = r.error;
   load();
 }
 setInterval(() => { if (P && P.tender && $("left")) $("left").textContent = left(P.tender.closing); }, 30000);

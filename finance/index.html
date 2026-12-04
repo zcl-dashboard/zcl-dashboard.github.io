@@ -37,7 +37,7 @@
   .depts { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 12px; }
   .depts button { flex: none; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
   .depts button.on { background: var(--brand); color: #111; border-color: var(--brand); font-weight: 700; }
-  .secs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 14px; }
+  .secs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 14px; }
   @media (max-width: 520px) { .secs button { font-size: 12px; padding: 10px 2px; } }
   .secs button { padding: 11px 6px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
   .secs button.on { color: var(--text); border-color: var(--brand); background: var(--card); font-weight: 700; }
@@ -103,7 +103,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-04g";
+const APP_VERSION = "2026-12-04h";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -160,7 +160,7 @@ function signOut() { store.del("session"); D = null; route(); }
 // ---- State ----
 let D = null;                                  // everything the server sent for this user
 let dept = store.get("dept", ""), sec = store.get("sec", "invoices");
-const SECS = [["invoices", "🧾 Invoices"], ["suppliers", "🤝 Suppliers"], ["requisitions", "📝 Requisitions"], ["tenders", "📣 Tenders"]];
+const SECS = [["invoices", "🧾 Invoices"], ["suppliers", "🤝 Suppliers"], ["requisitions", "📝 Requisitions"], ["tenders", "📣 Tenders"], ["catalogue", "🛒 Catalogue"]];
 const me = () => store.get("session", {});
 const isFin = () => ["finance", "finmanager", "admin"].includes(me().role);
 const canApprove = () => ["finmanager", "admin"].includes(me().role);
@@ -181,7 +181,7 @@ async function load() {
     const r = await api("data");
     if (!r.ok) { if (/PIN/.test(r.error)) return signOut(); return $("view").innerHTML = `<p class="err">${esc(r.error)}</p>`; }
     // Older backends don't send budgets / quotes / tenders yet — fill in empty lists so the page still works
-    D = Object.assign({ milestones: [], plan: [], methods: ["Quotations (3 quotes)", "Tender", "Single source", "Framework / catalogue"], budgets: [], quotes: [], tenders: [], bids: [], invites: [], scores: [], clarifications: [], people: [], canTender: false, fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
+    D = Object.assign({ catalogue: [], ratings: [], complaints: [], milestones: [], plan: [], methods: ["Quotations (3 quotes)", "Tender", "Single source", "Framework / catalogue"], budgets: [], quotes: [], tenders: [], bids: [], invites: [], scores: [], clarifications: [], people: [], canTender: false, fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
   } catch { return $("view").innerHTML = `<p class="err">No connection — <button class="chip" onclick="load()">try again</button></p>`; }
   try { paint(); }
   catch (e) { console.error(e); $("view").innerHTML = `<p class="err">Something went wrong showing this page (${esc(e.message)}). <button class="chip" onclick="load()">Reload</button></p>`; }
@@ -203,7 +203,7 @@ function paint() {
   if (dept === "users") return paintUsers();
   $("view").innerHTML = `<div class="secs">${SECS.map(([k, l]) => `<button class="${k === sec ? "on" : ""}" onclick="setSec('${k}')">${l}</button>`).join("")}</div>
     <div id="sec"></div>`;
-  ({ invoices: paintInvoices, suppliers: paintSuppliers, requisitions: paintRequisitions, tenders: paintTenders })[sec]();
+  ({ invoices: paintInvoices, suppliers: paintSuppliers, requisitions: paintRequisitions, tenders: paintTenders, catalogue: paintCatalogue })[sec]();
 }
 // Finance sees how many items are waiting on them in each department
 function badge(d) {
@@ -444,6 +444,7 @@ function flagsOf(i) {
       f.push(["stop", `Invoices total ${money(i.Currency, u.invoiced)} — over the contract value of ${money(sup.Currency || i.Currency, u.value)}`]);
   }
   if (sup && sup.Blocked === true) f.push(["stop", "Supplier is BLOCKED by Finance: " + (sup["Blocked reason"] || "")]);
+  if (sup && (r => r.n >= 2 && r.avg < 2.5)(ratingOf(sup))) f.push(["warn", `Poorly rated supplier (${ratingOf(sup).avg.toFixed(1)}★ from ${ratingOf(sup).n} ratings)`]);
   if (sup && guaranteeState(sup)[0] === "expired") f.push(["warn", "Performance guarantee expired " + day(sup["Guarantee expiry"])]);
   const ms = i["Milestone ID"] && D.milestones.find(m => m.ID === i["Milestone ID"]);
   if (ms) {
@@ -590,17 +591,37 @@ async function setMs(id, status, sid) {
   if (!r.ok) return toast(r.error);
   toast(status === "Accepted" ? "Accepted — it can now be invoiced and paid." : status === "Delivered" ? "Marked delivered — waiting for acceptance." : "Sent back to Pending."); openId = sid; load();
 }
+// ---- Supplier performance ratings ----
+function ratingOf(s) { const l = D.ratings.filter(r => r["Supplier ID"] === s.ID); return { n: l.length, avg: l.length ? l.reduce((t, r) => t + Number(r.Stars), 0) / l.length : 0, late: l.filter(r => r["On time"] === "No").length, list: l }; }
+const stars = n => "★★★★★".slice(0, Math.round(n)) + "☆☆☆☆☆".slice(0, 5 - Math.round(n));
+function ratingBox(s) {
+  const r = ratingOf(s);
+  return `<label>⭐ Performance ${r.n ? `<b style="color:${r.avg < 2.5 ? "var(--stop)" : r.avg < 3.5 ? "var(--warn)" : "var(--go)"}">${r.avg.toFixed(1)}</b> from ${r.n} rating${r.n === 1 ? "" : "s"}${r.late ? ` · late ${r.late}×` : ""}` : "— not rated yet"}</label>
+    ${r.list.slice(-3).reverse().map(x => `<div class="small" style="padding:3px 0"><span style="color:var(--brand)">${stars(x.Stars)}</span> ${x["On time"] === "No" ? "⏰ late · " : ""}${esc(x.Comment || "")} <small class="muted">— ${esc(x["Created by"])}, ${day(x.Created)}</small></div>`).join("")}
+    <details style="margin-top:4px"><summary class="muted small" style="cursor:pointer">＋ Rate this supplier</summary>
+      <div class="grid2"><div><label>Stars</label><select id="rt-s-${s.ID}">${[5, 4, 3, 2, 1].map(n => `<option value="${n}">${stars(n)} ${n}</option>`).join("")}</select></div>
+        <div><label>Delivered on time?</label><select id="rt-o-${s.ID}"><option>Yes</option><option>No</option></select></div>
+        <div style="grid-column:1/-1"><label>Comment (needed for 1–2 stars)</label><input id="rt-c-${s.ID}" placeholder="e.g. good quality, slow to respond"></div></div>
+      <div class="err" id="rt-e-${s.ID}"></div><button class="btn ghost" onclick="rate('${s.ID}')">Save rating</button></details>`;
+}
+async function rate(sid) {
+  const item = { "Supplier ID": sid, Stars: $("rt-s-" + sid).value, "On time": $("rt-o-" + sid).value, Comment: $("rt-c-" + sid).value.trim() };
+  const r = await api("rateSupplier", { item }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("rt-e-" + sid).textContent = r.error;
+  toast("Rating saved."); openId = sid; load();
+}
 function supplierCard(s) {
   const [st, col] = contractState(s);
   const unpaid = D.invoices.filter(i => i["Supplier ID"] === s.ID && !["Paid", "Rejected"].includes(i.Status));
   return `<details class="item" ${openId === s.ID ? "open" : ""}><summary>
-      <div><b>${esc(s.Supplier)}</b><br><small class="muted">${esc(s.Services || s["Contact person"] || "")}</small></div>
+      <div><b>${esc(s.Supplier)}</b> ${(r => r.n ? `<small style="color:var(--brand)">★ ${r.avg.toFixed(1)}</small>` : "")(ratingOf(s))}<br><small class="muted">${esc(s.Services || s["Contact person"] || "")}</small></div>
       <div class="amt">${s.Blocked === true ? `<span class="pill" style="color:var(--stop)">⛔ Blocked</span><br>` : ""}${docState(s).some(d => d.state === "expired" || d.state === "missing") ? `<span class="pill" style="color:var(--warn)">docs</span> ` : ""}${guaranteeState(s)[0] === "expired" ? `<span class="pill" style="color:var(--stop)">🛡 expired</span> ` : ""}${D.milestones.some(m => m["Supplier ID"] === s.ID && msLate(m)) ? `<span class="pill" style="color:var(--stop)">late</span> ` : ""}<span class="pill" style="color:${col}">${st}</span>${(u => u.value ? `<br><small class="muted">${Math.round(u.invoiced / u.value * 100)}% used</small>` : "")(contractUse(s))}${s["Contract end"] ? `<br><small class="muted">to ${day(s["Contract end"])}</small>` : ""}</div></summary>
     <div class="body">
       ${useBox(s)}
       ${s["Guarantee number"] || s["Guarantee expiry"] ? `<p class="small">🛡 Performance guarantee ${esc(s["Guarantee number"] || "")} ${s["Guarantee amount"] !== "" ? money(s.Currency, s["Guarantee amount"]) : ""}
         <span class="pill" style="color:${guaranteeState(s)[1]}">${guaranteeState(s)[0]}${s["Guarantee expiry"] ? " · " + day(s["Guarantee expiry"]) : ""}</span></p>` : ""}
       ${milestonesBox(s)}
+      ${ratingBox(s)}
       ${unpaid.length ? `<p class="small">🧾 ${unpaid.length} unpaid invoice${unpaid.length === 1 ? "" : "s"} from this supplier</p>` : ""}
       ${form("supplier", s, false)}
       <div class="err" id="er-supplier-${s.ID}"></div><button class="btn" id="sv-supplier-${s.ID}" onclick="saveItem('supplier','${s.ID}')">Save changes</button>
@@ -704,6 +725,7 @@ function reqFlags(r) {
     const already = r.Status === "Approved" ? reqAmt(r) : 0;
     if (reqAmt(r) > b.left + already) f.push(["stop", `Over budget: ${money(b.cur, reqAmt(r))} asked, ${money(b.cur, Math.max(0, b.left + already))} left`]);
   } else f.push(["warn", `Budget is in ${b.cur}, this requisition is in ${r.Currency} — check by hand`]);
+  if (r["Catalogue ID"]) return f;   // catalogue order: agreed price, no quotations needed
   const qs = quotesOf(r.ID);
   if (qs.length < 3) f.push(["warn", `${qs.length} quotation${qs.length === 1 ? "" : "s"} — get at least 3`]);
   const sel = qs.find(q => q.Selected === true), low = cheapest(qs);
@@ -784,7 +806,7 @@ function reqCard(r) {
       ${reqFlagBox(r)}
       ${form("requisition", r, !editable)}
       ${editable ? `<div class="err" id="er-requisition-${r.ID}"></div><button class="btn" id="sv-requisition-${r.ID}" onclick="saveItem('requisition','${r.ID}')">Save changes</button>` : ""}
-      ${quotesBox(r, editable)}
+      ${r["Catalogue ID"] ? `<p class="small">🛒 Catalogue order at the agreed price — no quotations needed.</p>` : quotesBox(r, editable)}
       ${tenderLink(r)}
       ${filesBox("requisition", r, editable || isFin())}
       ${r["Decided by"] ? `<p class="muted small">${esc(r.Status)} by ${esc(r["Decided by"])} · ${day(r.Decided)}</p>` : ""}
@@ -830,6 +852,7 @@ function paintOverview() {
         <td style="color:${i["Due date"] && i["Due date"] < today0() ? "var(--stop)" : "inherit"}">${day(i["Due date"]) || "—"}</td>
         <td>${esc(i.Department)}</td><td>${esc(i.Supplier)}</td><td class="amt" style="text-align:left">${money(i.Currency, i.Amount)}</td><td>${pill(i.Status)}</td></tr>`).join("")}</table></div>`
       : `<p class="muted">Nothing approved and waiting to be paid.</p>`}</div>
+    ${complaintsCard()}
     <div class="card"><h2>Budgets ${D.fy}</h2><p class="muted small" style="margin-top:0">Financial year July–June. Approved requisitions count against the budget.
       ${canApprove() ? "Only the Finance Manager can change these." : ""}</p>
       ${D.departments.map(d => { const b = budgetOf(d), raw = D.budgets.find(x => x.Department === d && x["Financial year"] === D.fy);
@@ -838,11 +861,79 @@ function paintOverview() {
             <input id="ba-${d}" inputmode="decimal" style="flex:1;min-width:120px" placeholder="Budget amount" value="${raw ? raw.Amount : ""}">
             <button class="chip" onclick="saveBudget('${d}')">Save</button></div>` : ""}</div>`; }).join("")}</div>`;
 }
+function complaintsCard() {
+  const list = D.complaints.slice().sort((a, b) => (a.Status === "Closed") - (b.Status === "Closed") || (b.Created || 0) - (a.Created || 0));
+  if (!list.length) return "";
+  const open = list.filter(c => c.Status !== "Closed").length;
+  return `<div class="card"><h2>📣 Supplier complaints ${open ? `<span class="pill" style="color:var(--stop)">${open} open</span>` : ""}</h2>
+    ${list.map(c => { const t = D.tenders.find(x => x.ID === c["Tender ID"]) || {};
+      return `<div class="sub" style="margin-top:8px"><b>${esc(c.Subject)}</b> <span class="pill" style="color:${c.Status === "Open" ? "var(--stop)" : c.Status === "Responded" ? "var(--warn)" : "var(--muted)"}">${esc(c.Status)}</span><br>
+        <small class="muted">${esc(c.Supplier)} · tender “${esc(t.Title || c["Tender ID"])}” (${esc(c.Department)}) · ${day(c.Created)}</small>
+        <p class="small" style="white-space:pre-wrap">${esc(c.Details)}</p>
+        ${c.Response ? `<p class="small" style="color:var(--go)">💬 ${esc(c.Response)} <small class="muted">— ${esc(c["Responded by"])}</small></p>` : ""}
+        ${c.Status !== "Closed" ? `<textarea id="cr-${c.ID}" rows="2" placeholder="Response to the supplier (they see it on their link${c.Status === "Open" ? " and by email" : ""})"></textarea>
+          <div class="row" style="margin-top:6px"><button class="chip" onclick="respond('${c.ID}',false)">Send response</button><button class="chip" onclick="respond('${c.ID}',true)">Respond &amp; close</button></div>` : ""}</div>`; }).join("")}</div>`;
+}
+async function respond(id, close) {
+  const r = await api("respondComplaint", { id, response: $("cr-" + id).value.trim(), close }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast(close ? "Responded and closed." : "Response sent."); load();
+}
 async function saveBudget(d) {
   const r = await api("saveBudget", { budget: { department: d, fy: D.fy, currency: $("bc-" + d).value, amount: $("ba-" + d).value.trim() } }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return toast(r.error);
   toast(d + " budget saved."); load();
 }
+// ================= e-Catalogue: common items at agreed prices =================
+const canCatalog = () => isFin() || (me().role === "staff" && me().department === "Procurement");
+let catQ = "";
+function paintCatalogue() {
+  const q = catQ.toLowerCase(), plan = D.plan.filter(l => l.Department === dept && l.Status === "Approved" && l["Financial year"] === D.fy);
+  const items = D.catalogue.filter(c => (c.Active === true || canCatalog()) && (!q || [c.Item, c.Category, c.Supplier].join(" ").toLowerCase().includes(q)))
+    .sort((a, b) => String(a.Category).localeCompare(b.Category) || String(a.Item).localeCompare(b.Item));
+  const expired = c => c["Valid until"] && c["Valid until"] < today0();
+  $("sec").innerHTML = `<div class="card">
+    <p class="muted small" style="margin-top:0">Common items at prices already agreed with a supplier. Ordering one creates a requisition for ${esc(dept)} —
+      it still needs the Finance Manager's approval, but <b>no quotations</b>.</p>
+    <input id="catq" placeholder="Search: toner, paper, tyres…" value="${esc(catQ)}" oninput="catQ=this.value;paintCatalogue();this.focus();this.setSelectionRange(this.value.length,this.value.length)">
+    ${canCatalog() ? `<details class="item"><summary><b>＋ Add a catalogue item</b></summary><div class="body"><div class="grid2">
+        <div><label>Item</label><input id="ct-i" placeholder="e.g. HP 85A toner"></div><div><label>Category</label><input id="ct-c" placeholder="e.g. Stationery"></div>
+        <div><label>Unit</label><input id="ct-u" placeholder="each / box / ream"></div>
+        <div><label>Supplier</label><select id="ct-s">${D.suppliers.filter(x => x.Blocked !== true).map(x => `<option value="${esc(x.ID)}">${esc(x.Supplier)} (${esc(x.Department)})</option>`).join("")}</select></div>
+        <div><label>Agreed price (per unit)</label><input id="ct-p" inputmode="decimal"></div>
+        <div><label>Currency</label><select id="ct-cur">${D.currencies.map(c => `<option>${c}</option>`).join("")}</select></div>
+        <div><label>Price valid until</label><input id="ct-v" type="date"></div></div>
+      <div class="err" id="ct-e"></div><button class="btn" onclick="addCat()">Add to catalogue</button></div></details>` : ""}
+    ${items.length ? items.map(c => `<div class="item" style="padding:12px 14px;${c.Active === true ? "" : "opacity:.5"}">
+        <div style="display:flex;justify-content:space-between;gap:10px"><div><b>${esc(c.Item)}</b> <small class="muted">${esc(c.Category || "")}</small><br>
+          <small class="muted">${esc(c.Supplier)}${c["Valid until"] ? " · price valid to " + day(c["Valid until"]) : ""}</small>
+          ${expired(c) ? ` <span class="pill" style="color:var(--stop)">price expired</span>` : ""}${c.Active === true ? "" : ` <span class="pill">withdrawn</span>`}</div>
+          <div class="amt">${money(c.Currency, c.Price)}<br><small class="muted">per ${esc(c.Unit)}</small></div></div>
+        ${c.Active === true && !expired(c) ? `<div class="row" style="margin-top:8px"><input id="cq-${c.ID}" inputmode="decimal" style="width:90px" placeholder="Qty">
+          ${plan.length ? `<select id="cp-${c.ID}" style="flex:1;min-width:140px"><option value="">— not in the plan —</option>${plan.map(l => `<option value="${esc(l.ID)}">${esc(l.Item)}</option>`).join("")}</select>` : ""}
+          <button class="chip" style="border-color:var(--go)" onclick="orderCat('${c.ID}')">🛒 Order</button></div>` : ""}
+        ${canCatalog() ? `<button class="chip" style="margin-top:6px" onclick="toggleCat('${c.ID}')">${c.Active === true ? "Withdraw" : "Restore"}</button>` : ""}</div>`).join("")
+      : `<p class="muted">${q ? "Nothing matches." : "The catalogue is empty." + (canCatalog() ? " Add the items you buy often." : " Procurement adds the items bought often.")}</p>`}</div>`;
+}
+async function addCat() {
+  const item = { Item: $("ct-i").value.trim(), Category: $("ct-c").value.trim(), Unit: $("ct-u").value.trim(), "Supplier ID": $("ct-s").value,
+    Price: $("ct-p").value.trim(), Currency: $("ct-cur").value, "Valid until": $("ct-v").value };
+  const r = await api("saveCatalogItem", { item }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("ct-e").textContent = r.error;
+  toast("Added to the catalogue."); load();
+}
+async function toggleCat(id) {
+  const r = await api("toggleCatalogItem", { id }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error); load();
+}
+async function orderCat(id) {
+  const qty = $("cq-" + id).value.trim();
+  if (!qty) return toast("Enter the quantity.");
+  const r = await api("orderCatalog", { id, quantity: qty, department: dept, planItem: $("cp-" + id) ? $("cp-" + id).value : "" }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast("Ordered — a requisition is waiting for the Finance Manager."); jump(dept, "requisitions", r.id); load();
+}
+
 // ================= Tenders (NeST-style e-tendering) =================
 const T_COLOR = { Open: "var(--info)", Evaluation: "var(--purple)", Awarded: "var(--go)", Cancelled: "var(--muted)" };
 let newTenderReq = "";
@@ -917,6 +1008,7 @@ function tenderCard(t) {
         ${t.Status === "Awarded" ? `<br><small>${esc(t["Awarded to"])}<br>${money(t.Currency, t["Award amount"])}</small>` : ""}</div></summary>
     <div class="body">
       <p class="small" style="white-space:pre-wrap">${esc(t.Description)}</p>
+      ${(n => n ? `<p class="small" style="color:var(--stop)">📣 ${n} open complaint${n === 1 ? "" : "s"} from bidders — answer them in 🏦 Overview.</p>` : "")(D.complaints.filter(c => c["Tender ID"] === t.ID && c.Status !== "Closed").length)}
       <p class="muted small">Requisition ${esc(t["Requisition ID"])} · committee: ${esc(t.Committee)} · pass mark ${esc(t["Pass mark"])}${t["Award note"] ? " · " + esc(t["Award note"]) : ""}</p>
 
       <label>Invited suppliers (${inv.length})</label>
