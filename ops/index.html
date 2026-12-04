@@ -1199,7 +1199,7 @@ function teamPicker(x) {
   // Operators: the ones the supervisor named, else the clerk's crew that can drive these machines
   let ops = names(x.operator).length ? names(x.operator)
     : (me.role === "clerk" ? crewOf(me.name) : crewPlusFree(x.clerk)).filter(u => !types.length || types.some(t => fitsMachine(u, t))).map(u => u.name);
-  if (me.role === "clerk") { const crew = crewOf(me.name).map(u => u.name); ops = ops.filter(n => crew.includes(n)); }
+  // Operators the supervisor named on the order are always allowed, even if they are not in this clerk's crew list
   const freeOps = ops.filter(n => !busyOps.has(n));
   const msState = orderMs.map(n => { const m = machines.find(y => y.name === n); return { n, down: m && (m.status === "Breakdown" || m.status === "Service") ? m.status : "", busy: busyMs.has(n) }; });
   const freeMs = msState.filter(m => !m.down && !m.busy);
@@ -2291,7 +2291,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-02g";
+const APP_VERSION = "2026-12-04a";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
