@@ -37,10 +37,12 @@
   .depts { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 12px; }
   .depts button { flex: none; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
   .depts button.on { background: var(--brand); color: #111; border-color: var(--brand); font-weight: 700; }
-  .secs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 14px; }
+  .secs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 14px; }
+  @media (max-width: 520px) { .secs button { font-size: 12px; padding: 10px 2px; } }
   .secs button { padding: 11px 6px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
   .secs button.on { color: var(--text); border-color: var(--brand); background: var(--card); font-weight: 700; }
   .muted { color: var(--muted); } .small { font-size: 13px; }
+  .sub { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
   .pill { display: inline-block; font-size: 12px; padding: 3px 9px; border-radius: 999px; white-space: nowrap; border: 1px solid currentColor; }
   .err { color: var(--stop); font-size: 14px; min-height: 18px; margin-top: 8px; }
   .hidden { display: none !important; }
@@ -101,7 +103,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-04d";
+const APP_VERSION = "2026-12-04e";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -158,7 +160,7 @@ function signOut() { store.del("session"); D = null; route(); }
 // ---- State ----
 let D = null;                                  // everything the server sent for this user
 let dept = store.get("dept", ""), sec = store.get("sec", "invoices");
-const SECS = [["invoices", "🧾 Invoices"], ["suppliers", "🤝 Suppliers"], ["requisitions", "📝 Requisitions"]];
+const SECS = [["invoices", "🧾 Invoices"], ["suppliers", "🤝 Suppliers"], ["requisitions", "📝 Requisitions"], ["tenders", "📣 Tenders"]];
 const me = () => store.get("session", {});
 const isFin = () => ["finance", "finmanager", "admin"].includes(me().role);
 const canApprove = () => ["finmanager", "admin"].includes(me().role);
@@ -178,8 +180,8 @@ async function load() {
   try {
     const r = await api("data");
     if (!r.ok) { if (/PIN/.test(r.error)) return signOut(); return $("view").innerHTML = `<p class="err">${esc(r.error)}</p>`; }
-    // Older backends don't send budgets / quotes yet — fill in empty lists so the page still works
-    D = Object.assign({ budgets: [], quotes: [], fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
+    // Older backends don't send budgets / quotes / tenders yet — fill in empty lists so the page still works
+    D = Object.assign({ budgets: [], quotes: [], tenders: [], bids: [], invites: [], scores: [], clarifications: [], people: [], canTender: false, fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
   } catch { return $("view").innerHTML = `<p class="err">No connection — <button class="chip" onclick="load()">try again</button></p>`; }
   try { paint(); }
   catch (e) { console.error(e); $("view").innerHTML = `<p class="err">Something went wrong showing this page (${esc(e.message)}). <button class="chip" onclick="load()">Reload</button></p>`; }
@@ -201,7 +203,7 @@ function paint() {
   if (dept === "users") return paintUsers();
   $("view").innerHTML = `<div class="secs">${SECS.map(([k, l]) => `<button class="${k === sec ? "on" : ""}" onclick="setSec('${k}')">${l}</button>`).join("")}</div>
     <div id="sec"></div>`;
-  ({ invoices: paintInvoices, suppliers: paintSuppliers, requisitions: paintRequisitions })[sec]();
+  ({ invoices: paintInvoices, suppliers: paintSuppliers, requisitions: paintRequisitions, tenders: paintTenders })[sec]();
 }
 // Finance sees how many items are waiting on them in each department
 function badge(d) {
@@ -657,6 +659,7 @@ function reqCard(r) {
       ${form("requisition", r, !editable)}
       ${editable ? `<div class="err" id="er-requisition-${r.ID}"></div><button class="btn" id="sv-requisition-${r.ID}" onclick="saveItem('requisition','${r.ID}')">Save changes</button>` : ""}
       ${quotesBox(r, editable)}
+      ${tenderLink(r)}
       ${filesBox("requisition", r, editable || isFin())}
       ${r["Decided by"] ? `<p class="muted small">${esc(r.Status)} by ${esc(r["Decided by"])} · ${day(r.Decided)}</p>` : ""}
       ${statusBox("requisition", r)}
@@ -712,6 +715,162 @@ async function saveBudget(d) {
   if (!r.ok) return toast(r.error);
   toast(d + " budget saved."); load();
 }
+// ================= Tenders (NeST-style e-tendering) =================
+const T_COLOR = { Open: "var(--info)", Evaluation: "var(--purple)", Awarded: "var(--go)", Cancelled: "var(--muted)" };
+let newTenderReq = "";
+const BID_LINK = t => location.href.replace(/[^/]*([?#].*)?$/, "") + "bid.html?t=" + t;
+function tenderOf(reqId) { return D.tenders.find(t => t["Requisition ID"] === reqId && t.Status !== "Cancelled"); }
+function tenderLink(r) {
+  const t = tenderOf(r.ID);
+  if (t) return `<p class="small">📣 Tender <a href="#" onclick="jump('${r.Department}','tenders','${t.ID}');return false" style="color:var(--brand)">${esc(t.ID)}</a> · ${esc(t.Status)}</p>`;
+  if (r.Status !== "Approved" || !D.canTender) return "";
+  return `<button class="chip" style="margin-top:8px" onclick="newTenderReq='${r.ID}';openId='new';setSec('tenders')">📣 Put out to tender</button>`;
+}
+function closingText(t) {
+  if (!t.Closing) return "";
+  const left = t.Closing - Date.now();
+  if (left <= 0) return "closed " + new Date(t.Closing).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+  const d = Math.floor(left / 86400000), h = Math.floor(left % 86400000 / 3600000);
+  return `closes ${new Date(t.Closing).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })} · ${d ? d + "d " : ""}${h}h left`;
+}
+function paintTenders() {
+  const list = D.tenders.filter(t => t.Department === dept).sort((a, b) => (b.Created || 0) - (a.Created || 0));
+  const reqs = D.requisitions.filter(r => r.Department === dept && r.Status === "Approved" && !tenderOf(r.ID));
+  const committee = D.people.filter(p => ["finance", "finmanager", "admin"].includes(p.role) || p.department === dept);
+  $("sec").innerHTML = `<div class="card">
+    <p class="muted small" style="margin-top:0">Approved requisitions can go out to tender: suppliers bid on a private link, bids stay <b>sealed</b> until
+      the closing time, the committee scores them, and the Finance Manager awards.</p>
+    ${D.canTender ? `<details class="item" ${openId === "new" ? "open" : ""}><summary><b>＋ New tender</b></summary><div class="body">
+      ${reqs.length ? `<label>For requisition</label><select id="tn-req" onchange="const r=D.requisitions.find(x=>x.ID===this.value);if(r){$('tn-title').value=r.Title;$('tn-desc').value=r.Details||'';$('tn-cur').value=r.Currency||'TZS'}">
+          ${reqs.map(r => `<option value="${r.ID}" ${r.ID === newTenderReq ? "selected" : ""}>${esc(r.Title)} — ${money(r.Currency, r["Estimated amount"])}</option>`).join("")}</select>
+        <div class="grid2"><div><label>Tender title</label><input id="tn-title"></div>
+          <div><label>Closing date & time</label><input id="tn-close" type="datetime-local"></div>
+          <div style="grid-column:1/-1"><label>What suppliers must supply (specification, quantities, delivery place)</label><textarea id="tn-desc" rows="4"></textarea></div>
+          <div><label>Bid currency</label><select id="tn-cur">${D.currencies.map(c => `<option>${c}</option>`).join("")}</select></div>
+          <div><label>Technical pass mark (0–100)</label><input id="tn-pass" inputmode="numeric" value="70"></div></div>
+        <label>Evaluation committee <small class="muted">(they score the bids after opening)</small></label>
+        ${committee.map(p => `<label class="row" style="margin:4px 0;color:var(--text)"><input type="checkbox" class="tn-com" value="${esc(p.name)}" style="width:auto">
+          ${esc(p.name)} <small class="muted">${p.role === "staff" ? "Head of " + esc(p.department) : esc(ROLE_NAME[p.role] || p.role)}</small></label>`).join("")}
+        <div class="err" id="tn-err"></div><button class="btn" onclick="createTender()">Create tender</button>`
+      : `<p class="muted">No approved requisitions waiting for a tender in ${esc(dept)}. The Finance Manager approves a requisition first.</p>`}
+      </div></details>` : ""}
+    ${list.length ? list.map(tenderCard).join("") : `<p class="muted">No tenders in ${esc(dept)} yet.</p>`}</div>`;
+  if ($("tn-req")) $("tn-req").dispatchEvent(new Event("change"));
+  if ($("tn-close") && !$("tn-close").value) { const d = new Date(Date.now() + 7 * 86400000); d.setHours(10, 0, 0, 0);
+    $("tn-close").value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+}
+async function createTender() {
+  const item = { "Requisition ID": $("tn-req").value, Title: $("tn-title").value.trim(), Description: $("tn-desc").value.trim(), Currency: $("tn-cur").value,
+    Closing: $("tn-close").value ? new Date($("tn-close").value).toISOString() : "", "Pass mark": $("tn-pass").value,
+    Committee: [...document.querySelectorAll(".tn-com:checked")].map(b => b.value).join(", ") };
+  const r = await api("createTender", { item }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("tn-err").textContent = r.error;
+  newTenderReq = ""; openId = r.id; toast("Tender created — now invite suppliers."); load();
+}
+// Ranking (NeST: technical pass mark, then lowest price wins)
+function rankBids(t) {
+  const bids = D.bids.filter(b => b["Tender ID"] === t.ID && !b.sealed);
+  const pass = Number(t["Pass mark"] || 0);
+  const rows = bids.map(b => { const sc = D.scores.filter(s => s["Bid ID"] === b.ID); const avg = sc.length ? sc.reduce((x, s) => x + Number(s.Score), 0) / sc.length : null;
+    return { b, sc, avg, passes: avg === null ? null : avg >= pass }; });
+  const ranked = rows.filter(r => r.passes).sort((x, y) => Number(x.b.Amount) - Number(y.b.Amount));
+  ranked.forEach((r, i) => r.rank = i + 1);
+  return rows.sort((x, y) => (x.rank || 99) - (y.rank || 99) || Number(x.b.Amount) - Number(y.b.Amount));
+}
+function tenderCard(t) {
+  const inv = D.invites.filter(i => i["Tender ID"] === t.ID), qs = D.clarifications.filter(q => q["Tender ID"] === t.ID);
+  const bids = D.bids.filter(b => b["Tender ID"] === t.ID), sealed = bids.some(b => b.sealed) || (t.Status === "Open");
+  const myName = me().name, onCommittee = String(t.Committee || "").split(",").map(x => x.trim()).includes(myName);
+  const ranking = sealed ? [] : rankBids(t);
+  const pend = qs.filter(q => !q.Answer).length;
+  return `<details class="item" ${openId === t.ID ? "open" : ""}><summary>
+      <div><b>${esc(t.Title)}</b><br><small class="muted">${esc(closingText(t))} · ${t.bidCount} bid${t.bidCount === 1 ? "" : "s"}${pend ? ` · <b style="color:var(--warn)">${pend} question${pend === 1 ? "" : "s"} to answer</b>` : ""}</small></div>
+      <div class="amt"><span class="pill" style="color:${T_COLOR[t.Status] || "var(--muted)"}">${esc(t.Status)}</span>
+        ${t.Status === "Awarded" ? `<br><small>${esc(t["Awarded to"])}<br>${money(t.Currency, t["Award amount"])}</small>` : ""}</div></summary>
+    <div class="body">
+      <p class="small" style="white-space:pre-wrap">${esc(t.Description)}</p>
+      <p class="muted small">Requisition ${esc(t["Requisition ID"])} · committee: ${esc(t.Committee)} · pass mark ${esc(t["Pass mark"])}${t["Award note"] ? " · " + esc(t["Award note"]) : ""}</p>
+
+      <label>Invited suppliers (${inv.length})</label>
+      ${inv.map(i => { const has = bids.some(b => b.Supplier === i.Supplier);
+        return `<div class="att" style="${i.Active === true ? "" : "opacity:.5"}"><span class="nm"><b>${esc(i.Supplier)}</b>
+          <small class="muted">${has ? "✅ bid in" : i["Last seen"] ? "👀 opened the link " + day(i["Last seen"]) : "not opened yet"}${i.Email ? " · " + esc(i.Email) : ""}</small></span>
+          ${t.Status === "Open" && i.Active === true ? `<button class="chip" onclick="copyLink('${i.Token}')">🔗 Copy link</button>` : ""}
+          ${t.Status === "Open" && D.canTender ? `<button class="chip" onclick="toggleInvite('${i.Token}','${t.ID}')">${i.Active === true ? "Cancel" : "Restore"}</button>` : ""}</div>`; }).join("")
+        || `<p class="muted small" style="margin:4px 0">Nobody invited yet.</p>`}
+      ${t.Status === "Open" && D.canTender ? `<details style="margin-top:6px"><summary class="muted small" style="cursor:pointer">＋ Invite a supplier</summary>
+        <div class="grid2"><div><label>Supplier</label><select id="iv-s-${t.ID}" onchange="$('iv-n-${t.ID}').classList.toggle('hidden', this.value !== '')">
+            <option value="">— not on our list (type below) —</option>${D.suppliers.filter(s => s.Blocked !== true).map(s => `<option value="${esc(s.ID)}">${esc(s.Supplier)} (${esc(s.Department)})</option>`).join("")}</select>
+            <input id="iv-n-${t.ID}" style="margin-top:6px" placeholder="Supplier name"></div>
+          <div><label>Email (they get the link by email)</label><input id="iv-e-${t.ID}" type="email" placeholder="optional — or copy the link"></div></div>
+        <div class="err" id="iv-err-${t.ID}"></div><button class="btn ghost" onclick="inviteSupplier('${t.ID}')">Invite</button></details>` : ""}
+
+      <label>Questions from bidders (${qs.length}) <small class="muted">— answers are shown to every bidder; who asked is never shown</small></label>
+      ${qs.map(q => `<div class="sub" style="margin-top:6px"><div class="small">❓ ${esc(q.Question)}</div>
+        ${q.Answer ? `<div class="small" style="margin-top:4px;color:var(--go)">💬 ${esc(q.Answer)} <small class="muted">— ${esc(q["Answered by"])}</small></div>`
+          : D.canTender ? `<div class="row" style="margin-top:6px"><input id="qa-${q.ID}" style="flex:1" placeholder="Answer"><button class="chip" onclick="answerQ('${q.ID}','${t.ID}')">Send</button></div>` : `<small class="muted">not answered yet</small>`}</div>`).join("")
+        || `<p class="muted small" style="margin:4px 0">No questions.</p>`}
+
+      <label>Bids</label>
+      ${sealed ? `<div class="sub">🔒 <b>${bids.length} sealed bid${bids.length === 1 ? "" : "s"}</b> — prices and documents open automatically at the closing time.
+          ${bids.map(b => `<div class="small muted">• ${esc(b.Supplier)} · received ${new Date(b.Submitted).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}</div>`).join("")}</div>`
+        : bids.length ? `<p class="muted small" style="margin:0">Opened ${t.Opened ? new Date(t.Opened).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : ""}.
+            Bids scoring at least ${esc(t["Pass mark"])} are ranked by price — lowest wins.</p>
+          ${ranking.map(r => bidRow(t, r, onCommittee)).join("")}` : `<p class="muted small">No bids were received.</p>`}
+
+      ${t.Status === "Evaluation" && canApprove() && ranking.length ? `<p class="small" style="margin-top:10px">${ranking[0].rank ? `🏆 Recommended: <b>${esc(ranking[0].b.Supplier)}</b> at ${money(ranking[0].b.Currency, ranking[0].b.Amount)}`
+          : "Waiting for the committee's scores before a recommendation."}</p>
+        <input id="aw-note-${t.ID}" placeholder="Award note (required if you don't pick the recommended bid)">` : ""}
+      ${["Open", "Evaluation"].includes(t.Status) && (D.canTender || canApprove()) ? `<details style="margin-top:12px"><summary class="muted small" style="cursor:pointer">✕ Cancel this tender</summary>
+        <input id="tc-${t.ID}" style="margin-top:6px" placeholder="Reason (required)"><button class="btn danger" style="margin-top:8px" onclick="cancelTender('${t.ID}',this)">Cancel tender</button></details>` : ""}
+      <p class="muted small">${esc(t.ID)} · created ${day(t.Created)} by ${esc(t["Created by"])}</p>
+    </div></details>`;
+}
+function bidRow(t, r, onCommittee) {
+  const b = r.b, mine = r.sc.find(s => s.Evaluator === me().name);
+  const rec = r.rank === 1, files = filesOf("bid", b.ID);
+  return `<div class="sub" style="margin-top:8px;${rec ? "border:1px solid var(--go)" : ""}">
+    <div style="display:flex;justify-content:space-between;gap:8px"><div><b>${r.rank ? "#" + r.rank + " " : ""}${esc(b.Supplier)}</b> ${rec ? `<span class="pill" style="color:var(--go)">🏆 lowest passing</span>` : ""}
+      ${r.passes === false ? `<span class="pill" style="color:var(--stop)">below pass mark</span>` : ""}<br>
+      <small class="muted">${b["Delivery (days)"] ? "delivery " + b["Delivery (days)"] + " days · " : ""}${b["Valid (days)"] ? "valid " + b["Valid (days)"] + " days · " : ""}${esc(b.Notes || "")}</small></div>
+      <div class="amt">${money(b.Currency, b.Amount)}<br><small class="muted">${r.avg === null ? "not scored" : "score " + Math.round(r.avg) + " (" + r.sc.length + ")"}</small></div></div>
+    ${files.map(f => `<button class="chip" style="margin-top:6px" onclick="openFile('${f["File ID"]}')">📎 ${esc(f.Name)}</button>`).join(" ")}
+    ${r.sc.length ? `<div class="muted small" style="margin-top:4px">${r.sc.map(s => `${esc(s.Evaluator)}: ${s.Score}${s.Comment ? " — " + esc(s.Comment) : ""}`).join(" · ")}</div>` : ""}
+    ${t.Status === "Evaluation" && onCommittee ? `<div class="row" style="margin-top:6px"><input id="sc-${b.ID}" inputmode="numeric" style="width:90px" placeholder="0–100" value="${mine ? mine.Score : ""}">
+      <input id="scc-${b.ID}" style="flex:1;min-width:120px" placeholder="Comment" value="${esc(mine ? mine.Comment : "")}"><button class="chip" onclick="scoreBid('${b.ID}','${t.ID}')">Save score</button></div>` : ""}
+    ${t.Status === "Evaluation" && canApprove() ? `<button class="chip" style="margin-top:6px;border-color:var(--go)" onclick="award('${t.ID}','${b.ID}',${rec},this)">🏆 Award to ${esc(b.Supplier)}</button>` : ""}
+  </div>`;
+}
+async function tcall(action, data, okMsg, id) {
+  const r = await api(action, data).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) { toast(r.error); return r; }
+  if (okMsg) toast(okMsg); openId = id; load(); return r;
+}
+function copyLink(token) {
+  const link = BID_LINK(token);
+  (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(() => toast("Link copied — send it to the supplier (WhatsApp / email)."),
+    () => prompt("Copy this link and send it to the supplier:", link));
+}
+async function inviteSupplier(id) {
+  const invite = { "Supplier ID": $("iv-s-" + id).value, Supplier: $("iv-n-" + id).value.trim(), Email: $("iv-e-" + id).value.trim() };
+  const r = await api("inviteSupplier", { id, invite }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("iv-err-" + id).textContent = r.error;
+  toast(invite.Email ? "Invited — the link was emailed." : "Invited — tap 🔗 Copy link to send it."); openId = id; load();
+}
+const toggleInvite = (token, id) => tcall("toggleInvite", { token }, "Invitation updated.", id);
+const answerQ = (qid, id) => tcall("answerQuestion", { id: qid, answer: $("qa-" + qid).value.trim() }, "Answer sent to all bidders.", id);
+const scoreBid = (bidId, id) => tcall("scoreBid", { bidId, score: $("sc-" + bidId).value.trim(), comment: $("scc-" + bidId).value.trim() }, "Score saved.", id);
+async function award(id, bidId, recommended, btn) {
+  const note = ($("aw-note-" + id) || {}).value?.trim() || "";
+  if (!recommended && note.length < 3) return toast("You're not picking the recommended bid — write the reason in the award note.");
+  if (!armOrConfirm(btn, "Tap again to award")) return;
+  tcall("awardTender", { id, bidId, note }, "Awarded — every bidder is notified.", id);
+}
+function cancelTender(id, btn) {
+  if (!armOrConfirm(btn, "Tap again to cancel")) return;
+  tcall("cancelTender", { id, reason: $("tc-" + id).value.trim() }, "Tender cancelled.", id);
+}
+
 function jump(d, s, id) { dept = d; sec = s; openId = id; invFilter = "All"; store.set("dept", d); store.set("sec", s); paint(); }
 
 // ---- Admin: user accounts ----

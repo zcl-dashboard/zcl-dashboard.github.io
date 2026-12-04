@@ -53,6 +53,15 @@ const COLS = {
   Budgets:      ["Department", "Financial year", "Currency", "Amount", "Updated", "Updated by"],
   Quotes:       ["ID", "Requisition ID", "Department", "Supplier", "Supplier ID", "Currency", "Amount", "Valid until", "Notes",
                  "Selected", "Created", "Created by", "Removed", "Removed reason"],
+  // Tenders (NeST e-tendering): invite suppliers by private link, sealed bids open at closing time, committee scores, award
+  Tenders:      ["ID", "Requisition ID", "Department", "Title", "Description", "Currency", "Closing", "Status", "Committee",
+                 "Pass mark", "Opened", "Awarded bid", "Awarded to", "Award amount", "Award note", "Awarded by", "Awarded",
+                 "Created", "Created by", "Removed", "Removed reason"],
+  Invites:      ["Token", "Tender ID", "Department", "Supplier", "Supplier ID", "Email", "Active", "Created", "Created by", "Last seen"],
+  Bids:         ["ID", "Tender ID", "Token", "Department", "Supplier", "Currency", "Amount", "Delivery (days)", "Valid (days)",
+                 "Notes", "Submitted", "Withdrawn"],
+  Scores:       ["Bid ID", "Tender ID", "Evaluator", "Score", "Comment", "When"],
+  Clarifications: ["ID", "Tender ID", "Question", "Asked", "Answer", "Answered", "Answered by"],
   Audit:        ["When", "By", "Action", "Record", "Details"]
 };
 const DATE_COLS = ["Contract start", "Contract end", "Invoice date", "Due date", "Paid date", "Needed by", "Approved", "Decided",
@@ -63,7 +72,7 @@ const FILE_TYPES = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png":
   "application/vnd.ms-excel": "xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx" };
 const TZ = "Africa/Dar_es_Salaam";
 const DOC_TYPES = ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Certificate of incorporation", "Other"];
-const SCHEMA = "2";   // bump when columns are added, so existing Sheets get the new headers
+const SCHEMA = "3";   // bump when columns are added, so existing Sheets get the new headers
 const APP_URL = "https://zcl-dashboard.github.io/finance/";
 
 /* ---------- Setup ---------- */
@@ -91,6 +100,11 @@ function doPost(e) {
   try {
     lock.waitLock(20000);
     if (PropertiesService.getScriptProperties().getProperty("SCHEMA") !== SCHEMA) setup();
+    // Supplier side: a private tender link instead of a name and PIN
+    if (b.action === "tenderPortal") return out_(tenderPortal_(b.token));
+    if (b.action === "submitBid") return out_(submitBid_(b.token, b.bid || {}, b.files || []));
+    if (b.action === "withdrawBid") return out_(withdrawBid_(b.token));
+    if (b.action === "askQuestion") return out_(askQuestion_(b.token, b.question));
     const me = auth_(b.name, b.pin);
     if (!me) return out_({ ok: false, error: "Wrong name or PIN." });
     const A = {
@@ -110,6 +124,13 @@ function doPost(e) {
       saveQuote:      () => saveQuote_(me, b.item || {}),
       selectQuote:    () => selectQuote_(me, b.id),
       setBlocked:     () => setBlocked_(me, b.id, b.blocked === true, b.reason),
+      createTender:   () => createTender_(me, b.item || {}),
+      inviteSupplier: () => inviteSupplier_(me, b.id, b.invite || {}),
+      toggleInvite:   () => toggleInvite_(me, b.token),
+      answerQuestion: () => answerQuestion_(me, b.id, b.answer),
+      scoreBid:       () => scoreBid_(me, b.bidId, b.score, b.comment),
+      awardTender:    () => awardTender_(me, b.id, b.bidId, b.note),
+      cancelTender:   () => cancelTender_(me, b.id, b.reason),
       saveUser:       () => saveUser_(me, b.user || {}),
       toggleUser:     () => toggleUser_(me, b.target)
     };
@@ -171,7 +192,7 @@ function clean_(r) {
   Object.keys(r).forEach(k => { if (k === "_row" || k === "PIN hash") return; o[k] = r[k] instanceof Date ? r[k].getTime() : r[k]; });
   return o;
 }
-const SHEET_OF = { supplier: "Suppliers", invoice: "Invoices", requisition: "Requisitions", quote: "Quotes" };
+const SHEET_OF = { supplier: "Suppliers", invoice: "Invoices", requisition: "Requisitions", quote: "Quotes", tender: "Tenders" };
 // Financial year July–June, e.g. "2026/27"
 function fyOf_(d) { d = d instanceof Date ? d : new Date(d || Date.now()); const y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return y + "/" + String(y + 1).slice(2); }
 
@@ -185,10 +206,13 @@ function data_(me) {
     suppliers: rows_("Suppliers").filter(vis).map(clean_),
     invoices: rows_("Invoices").filter(vis).map(clean_),
     requisitions: rows_("Requisitions").filter(vis).map(clean_),
-    files: rows_("Files").filter(f => f.Removed !== true && canDept_(me, f.Department)).map(clean_),
+    // Bid files stay sealed until the tender's closing time, like the bids themselves
+    files: rows_("Files").filter(f => f.Removed !== true && canDept_(me, f.Department) && (f.Kind !== "bid" || sealedOpen_(f["Record ID"]))).map(clean_),
     budgets: rows_("Budgets").filter(x => canDept_(me, x.Department)).map(clean_),
     quotes: rows_("Quotes").filter(vis).map(clean_),
-    fy: fyOf_(new Date()), docTypes: DOC_TYPES
+    fy: fyOf_(new Date()), docTypes: DOC_TYPES,
+    ...tenderData_(me),
+    people: rows_("Users").filter(u => u.Active === true).map(u => ({ name: u.Name, role: u.Role, department: u.Department }))
   };
 }
 
@@ -349,6 +373,7 @@ function attach_(me, kind, id, file, meta) {
 function file_(me, fileId) {
   const a = rows_("Files").find(f => f["File ID"] === fileId && f.Removed !== true);
   if (!a || !canDept_(me, a.Department)) return { ok: false, error: "File not found." };
+  if (a.Kind === "bid" && !sealedOpen_(a["Record ID"])) return { ok: false, error: "Bids are sealed until the closing time." };
   const blob = DriveApp.getFileById(fileId).getBlob();
   return { ok: true, name: a.Name, type: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
 }
@@ -473,4 +498,235 @@ function notify_(roles, name, subject, body) {
     MailApp.sendEmail({ to: to.join(","), subject: "[ZCL Finance] " + subject, name: "ZCL Finance",
       body: body + "\n\nOpen ZCL Finance: " + APP_URL + "\n\n— Sent automatically by ZCL Finance. Please don't reply." });
   } catch (e) { Logger.log("notify failed: " + e); }
+}
+
+/* ================= Tenders (NeST-style e-tendering) =================
+ * 1. Finance (or Procurement) turns an APPROVED requisition into a tender with a closing date/time and a committee.
+ * 2. Suppliers are invited with a private link (no account). On the link they see the tender, ask questions
+ *    (answers are shared with every bidder, the asker stays anonymous) and submit / replace their bid until closing.
+ * 3. Bids are SEALED: staff see only how many came in until the closing time; then all open together.
+ * 4. The committee gives each bid a technical score; bids at/above the pass mark are ranked by price (lowest first).
+ * 5. The Finance Manager awards (a note is required if it isn't the top-ranked bid). Every bidder sees the outcome on their link.
+ */
+const TENDER_MAKERS_ = me => isFinance_(me) || (me.Role === "staff" && me.Department === "Procurement");
+function isOpen_(t) { return t.Closing instanceof Date && Date.now() >= t.Closing.getTime(); }
+function sealedOpen_(bidId) {
+  const bid = rows_("Bids").find(x => x.ID === bidId); if (!bid) return false;
+  const t = rows_("Tenders").find(x => x.ID === bid["Tender ID"]); return !!t && isOpen_(t);
+}
+function tenderData_(me) {
+  const tenders = rows_("Tenders").filter(t => t.Removed !== true && canDept_(me, t.Department));
+  // The first time anyone looks after the closing time, record the opening (the "tender opening report")
+  tenders.forEach(t => {
+    if (isOpen_(t) && !t.Opened && t.Status === "Open") {
+      const sh = sh_("Tenders"), c = COLS.Tenders;
+      sh.getRange(t._row, c.indexOf("Status") + 1).setValue("Evaluation");
+      sh.getRange(t._row, c.indexOf("Opened") + 1).setValue(new Date());
+      t.Status = "Evaluation"; t.Opened = new Date();
+      const n = rows_("Bids").filter(x => x["Tender ID"] === t.ID && x.Withdrawn !== true).length;
+      sh_("Audit").appendRow([new Date(), "System", "Open bids", "Tender " + t.ID + " (" + t.Title + ")", n + " bid(s) opened at closing time"]);
+    }
+  });
+  const ids = tenders.map(t => t.ID), open = {};
+  tenders.forEach(t => open[t.ID] = isOpen_(t));
+  const bids = rows_("Bids").filter(x => ids.includes(x["Tender ID"]) && x.Withdrawn !== true);
+  return {
+    tenders: tenders.map(t => Object.assign(clean_(t), { bidCount: bids.filter(x => x["Tender ID"] === t.ID).length })),
+    // Sealed: before closing only the bidder's name is known, never the price
+    bids: bids.map(x => open[x["Tender ID"]] ? clean_(Object.assign({}, x, { Token: "" }))
+      : { ID: x.ID, "Tender ID": x["Tender ID"], Supplier: x.Supplier, Submitted: x.Submitted instanceof Date ? x.Submitted.getTime() : x.Submitted, sealed: true }),
+    invites: rows_("Invites").filter(x => ids.includes(x["Tender ID"])).map(clean_),
+    scores: rows_("Scores").filter(x => ids.includes(x["Tender ID"]) && open[x["Tender ID"]]).map(clean_),
+    clarifications: rows_("Clarifications").filter(x => ids.includes(x["Tender ID"])).map(clean_),
+    canTender: TENDER_MAKERS_(me)
+  };
+}
+function tender_(id) { return rows_("Tenders").find(t => t.ID === id && t.Removed !== true); }
+function createTender_(me, x) {
+  if (!TENDER_MAKERS_(me)) return { ok: false, error: "Only Finance or Procurement can create tenders." };
+  const req = rows_("Requisitions").find(r => r.ID === x["Requisition ID"] && r.Removed !== true);
+  if (!req) return { ok: false, error: "Pick the requisition this tender is for." };
+  if (req.Status !== "Approved") return { ok: false, error: "The Finance Manager must approve the requisition first." };
+  if (rows_("Tenders").some(t => t["Requisition ID"] === req.ID && t.Removed !== true && t.Status !== "Cancelled")) return { ok: false, error: "This requisition already has a tender." };
+  const closing = x.Closing ? new Date(x.Closing) : null;
+  if (!closing || isNaN(closing) || closing.getTime() < Date.now() + 3600000) return { ok: false, error: "Closing time must be at least an hour from now." };
+  const committee = String(x.Committee || "").split(",").map(n => n.trim()).filter(Boolean);
+  if (!committee.length) return { ok: false, error: "Pick at least one evaluator." };
+  const o = { ID: newId_("TND"), "Requisition ID": req.ID, Department: req.Department, Title: txt_(x.Title, 150) || req.Title,
+    Description: txt_(x.Description, 3000) || req.Details, Currency: CURRENCIES.includes(x.Currency) ? x.Currency : req.Currency || "TZS",
+    Closing: closing, Status: "Open", Committee: committee.join(", "), "Pass mark": num_(x["Pass mark"]) === "" ? 70 : num_(x["Pass mark"]),
+    Created: new Date(), "Created by": me.Name };
+  sh_("Tenders").appendRow(COLS.Tenders.map(k => o[k] === undefined ? "" : o[k]));
+  audit_(me, "Create tender", "Tender " + o.ID + " (" + o.Title + ")", req.Department + " · closes " + Utilities.formatDate(closing, TZ, "d MMM yyyy HH:mm") + " · committee " + o.Committee);
+  return { ok: true, id: o.ID };
+}
+function inviteSupplier_(me, id, x) {
+  if (!TENDER_MAKERS_(me)) return deny_();
+  const t = tender_(id);
+  if (!t || t.Status !== "Open" || isOpen_(t)) return { ok: false, error: "Tender is not open for invitations." };
+  const sup = rows_("Suppliers").find(s => s.ID === x["Supplier ID"] && s.Removed !== true);
+  if (sup && sup.Blocked === true) return { ok: false, error: sup.Supplier + " is blocked." };
+  const name = sup ? sup.Supplier : txt_(x.Supplier, 120);
+  if (!name) return { ok: false, error: "Pick or type the supplier." };
+  if (rows_("Invites").some(i => i["Tender ID"] === id && String(i.Supplier).toLowerCase() === name.toLowerCase())) return { ok: false, error: name + " is already invited." };
+  const email = txt_(x.Email, 120) || (sup ? String(sup.Email || "") : "");
+  const token = Utilities.getUuid().replace(/-/g, "");
+  sh_("Invites").appendRow([token, id, t.Department, name, sup ? sup.ID : "", email, true, new Date(), me.Name, ""]);
+  audit_(me, "Invite supplier", "Tender " + id + " (" + t.Title + ")", name);
+  if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    try {
+      MailApp.sendEmail({ to: email, name: "ZCL Procurement", subject: "Invitation to tender: " + t.Title + " (Zambia Cargo & Logistics)",
+        body: "Dear " + name + ",\n\nZambia Cargo & Logistics invites you to submit a bid for: " + t.Title + ".\n\nClosing: " +
+          Utilities.formatDate(t.Closing, TZ, "EEEE d MMMM yyyy, HH:mm") + " (East Africa Time).\n\nSee the details, ask questions and submit your bid here:\n" +
+          APP_URL + "bid.html?t=" + token + "\n\nThis link is private to your company — please don't share it.\n\nZCL Procurement" });
+    } catch (e) { Logger.log("invite mail failed: " + e); }
+  }
+  return { ok: true, token };
+}
+function toggleInvite_(me, token) {
+  if (!TENDER_MAKERS_(me)) return deny_();
+  const i = rows_("Invites").find(x => x.Token === token);
+  if (!i) return { ok: false, error: "Invitation not found." };
+  sh_("Invites").getRange(i._row, COLS.Invites.indexOf("Active") + 1).setValue(i.Active !== true);
+  audit_(me, i.Active === true ? "Cancel invitation" : "Restore invitation", "Tender " + i["Tender ID"], i.Supplier);
+  return { ok: true };
+}
+function answerQuestion_(me, qid, answer) {
+  if (!TENDER_MAKERS_(me)) return deny_();
+  const q = rows_("Clarifications").find(x => x.ID === qid);
+  if (!q) return { ok: false, error: "Question not found." };
+  answer = txt_(answer, 2000);
+  if (answer.length < 2) return { ok: false, error: "Type the answer." };
+  sh_("Clarifications").getRange(q._row, 5, 1, 3).setValues([[answer, new Date(), me.Name]]);
+  audit_(me, "Answer question", "Tender " + q["Tender ID"], q.Question.slice(0, 80));
+  return { ok: true };
+}
+function scoreBid_(me, bidId, score, comment) {
+  const bid = rows_("Bids").find(x => x.ID === bidId && x.Withdrawn !== true);
+  if (!bid) return { ok: false, error: "Bid not found." };
+  const t = tender_(bid["Tender ID"]);
+  if (!t || !isOpen_(t)) return { ok: false, error: "Bids are still sealed." };
+  if (t.Status !== "Evaluation") return { ok: false, error: "Evaluation is finished." };
+  if (!String(t.Committee).split(",").map(n => n.trim()).includes(me.Name)) return { ok: false, error: "Only the evaluation committee scores bids." };
+  const n = num_(score);
+  if (n === "" || n < 0 || n > 100) return { ok: false, error: "Score from 0 to 100." };
+  const old = rows_("Scores").find(x => x["Bid ID"] === bidId && x.Evaluator === me.Name);
+  const row = [bidId, t.ID, me.Name, n, txt_(comment, 500), new Date()];
+  if (old) sh_("Scores").getRange(old._row, 1, 1, row.length).setValues([row]); else sh_("Scores").appendRow(row);
+  audit_(me, "Score bid", "Tender " + t.ID + " · " + bid.Supplier, (old ? old.Score + " → " : "") + n);
+  return { ok: true };
+}
+function awardTender_(me, id, bidId, note) {
+  if (!APPROVERS.includes(me.Role)) return { ok: false, error: "Only the Finance Manager awards tenders." };
+  const t = tender_(id);
+  if (!t || t.Status !== "Evaluation") return { ok: false, error: "Tender is not ready to award." };
+  const bid = rows_("Bids").find(x => x.ID === bidId && x["Tender ID"] === id && x.Withdrawn !== true);
+  if (!bid) return { ok: false, error: "Bid not found." };
+  const c = COLS.Tenders, sh = sh_("Tenders");
+  const vals = { Status: "Awarded", "Awarded bid": bid.ID, "Awarded to": bid.Supplier, "Award amount": bid.Amount, "Award note": txt_(note, 1000), "Awarded by": me.Name, Awarded: new Date() };
+  Object.keys(vals).forEach(k => sh.getRange(t._row, c.indexOf(k) + 1).setValue(vals[k]));
+  // The requisition now carries the winning supplier and price, and moves to Ordered
+  const req = rows_("Requisitions").find(r => r.ID === t["Requisition ID"]);
+  if (req) writeRow_("Requisitions", req._row, Object.assign({}, req, { Supplier: bid.Supplier, Currency: bid.Currency, "Estimated amount": bid.Amount,
+    Status: "Ordered", Updated: new Date(), "Updated by": me.Name }));
+  audit_(me, "Award tender", "Tender " + id + " (" + t.Title + ")", bid.Supplier + " · " + bid.Currency + " " + bid.Amount + (note ? " · " + note : ""));
+  // Notices to every bidder (award / regret), like NeST's notice of intention to award
+  rows_("Invites").filter(i => i["Tender ID"] === id && i.Email).forEach(i => {
+    const won = i.Token === bid.Token;
+    try {
+      MailApp.sendEmail({ to: i.Email, name: "ZCL Procurement", subject: (won ? "Award: " : "Tender result: ") + t.Title,
+        body: "Dear " + i.Supplier + ",\n\n" + (won ? "We are pleased to inform you that your bid for " + t.Title + " has been accepted. ZCL Procurement will contact you about the order / contract."
+          : "Thank you for bidding for " + t.Title + ". The tender has been awarded to " + bid.Supplier + ". We hope to work with you on future tenders.") +
+          "\n\nDetails: " + APP_URL + "bid.html?t=" + i.Token + "\n\nZCL Procurement" });
+    } catch (e) { Logger.log("award mail failed: " + e); }
+  });
+  return { ok: true };
+}
+function cancelTender_(me, id, reason) {
+  if (!APPROVERS.includes(me.Role) && !TENDER_MAKERS_(me)) return deny_();
+  const t = tender_(id);
+  if (!t || t.Status === "Awarded") return { ok: false, error: "Can't cancel this tender." };
+  reason = txt_(reason, 300);
+  if (reason.length < 3) return { ok: false, error: "Give a reason." };
+  const c = COLS.Tenders;
+  sh_("Tenders").getRange(t._row, c.indexOf("Status") + 1).setValue("Cancelled");
+  sh_("Tenders").getRange(t._row, c.indexOf("Award note") + 1).setValue("Cancelled: " + reason);
+  audit_(me, "Cancel tender", "Tender " + id + " (" + t.Title + ")", reason);
+  return { ok: true };
+}
+
+/* ---------- Supplier side (private link, no account) ---------- */
+function invite_(token) {
+  if (!/^[a-f0-9]{32}$/.test(String(token || ""))) return null;
+  const i = rows_("Invites").find(x => x.Token === token);
+  return i && i.Active === true ? i : null;
+}
+function tenderPortal_(token) {
+  const i = invite_(token);
+  if (!i) return { ok: false, error: "This link is not valid or has been cancelled." };
+  const t = tender_(i["Tender ID"]);
+  if (!t) return { ok: false, error: "This tender is no longer available." };
+  sh_("Invites").getRange(i._row, COLS.Invites.indexOf("Last seen") + 1).setValue(new Date());
+  const mine = rows_("Bids").find(b => b.Token === token && b.Withdrawn !== true);
+  const myFiles = mine ? rows_("Files").filter(f => f.Kind === "bid" && f["Record ID"] === mine.ID && f.Removed !== true).map(f => f.Name) : [];
+  return { ok: true, supplier: i.Supplier,
+    tender: { id: t.ID, title: t.Title, description: t.Description, currency: t.Currency, closing: t.Closing instanceof Date ? t.Closing.getTime() : "",
+      status: t.Status === "Open" && isOpen_(t) ? "Evaluation" : t.Status,
+      result: t.Status === "Awarded" ? { won: mine && mine.ID === t["Awarded bid"], to: t["Awarded to"], amount: t["Award amount"], currency: t.Currency } : null },
+    bid: mine ? { amount: mine.Amount, currency: mine.Currency, delivery: mine["Delivery (days)"], valid: mine["Valid (days)"], notes: mine.Notes,
+      submitted: mine.Submitted instanceof Date ? mine.Submitted.getTime() : "", files: myFiles } : null,
+    // Questions and answers are shared with every bidder; who asked is never shown
+    clarifications: rows_("Clarifications").filter(q => q["Tender ID"] === t.ID).map(q => ({ q: q.Question, a: q.Answer || "", asked: q.Asked instanceof Date ? q.Asked.getTime() : "" })),
+    currencies: CURRENCIES };
+}
+function submitBid_(token, x, files) {
+  const i = invite_(token);
+  if (!i) return { ok: false, error: "This link is not valid or has been cancelled." };
+  const t = tender_(i["Tender ID"]);
+  if (!t || t.Status !== "Open" || isOpen_(t)) return { ok: false, error: "This tender has closed — late bids can't be accepted." };
+  const amount = num_(x.amount);
+  if (amount === "" || amount <= 0) return { ok: false, error: "Enter your total bid price." };
+  if (!files.length && !rows_("Bids").some(b => b.Token === token && b.Withdrawn !== true)) return { ok: false, error: "Attach your bid document (PDF)." };
+  // A new submission replaces the old one (the old one is kept, marked withdrawn)
+  rows_("Bids").filter(b => b.Token === token && b.Withdrawn !== true).forEach(b => sh_("Bids").getRange(b._row, COLS.Bids.indexOf("Withdrawn") + 1).setValue(true));
+  const old = rows_("Bids").filter(b => b.Token === token).pop();
+  const id = newId_("BID");
+  sh_("Bids").appendRow([id, t.ID, token, t.Department, i.Supplier, CURRENCIES.includes(x.currency) ? x.currency : t.Currency, amount,
+    num_(x.delivery), num_(x.valid), txt_(x.notes, 1000), new Date(), false]);
+  // Files from the earlier submission carry over unless new ones are sent
+  if (!files.length && old) rows_("Files").filter(f => f.Kind === "bid" && f["Record ID"] === old.ID && f.Removed !== true)
+    .forEach(f => sh_("Files").appendRow([f["File ID"], "bid", id, t.Department, f.Name, f.Type, f["Size (KB)"], f.Uploaded, f["Uploaded by"], "", "", "", "", ""]));
+  for (const file of files.slice(0, 5)) {
+    if (!file || !file.data || !FILE_TYPES[file.type]) continue;
+    const bytes = Utilities.base64Decode(file.data);
+    if (bytes.length > MAX_FILE_MB * 1024 * 1024) return { ok: false, error: file.name + " is too big (max " + MAX_FILE_MB + " MB)." };
+    const name = txt_(file.name, 120).replace(/[\\/:*?"<>|]+/g, " ");
+    const f = folder_().createFile(Utilities.newBlob(bytes, file.type, t.Department + " · " + t.ID + " · " + i.Supplier + " · " + name));
+    sh_("Files").appendRow([f.getId(), "bid", id, t.Department, name, file.type, Math.round(bytes.length / 1024), new Date(), i.Supplier + " (supplier)", "", "", "", "", ""]);
+  }
+  sh_("Audit").appendRow([new Date(), i.Supplier + " (supplier)", old ? "Replace bid" : "Submit bid", "Tender " + t.ID + " (" + t.Title + ")", "sealed until closing"]);
+  return { ok: true };
+}
+function withdrawBid_(token) {
+  const i = invite_(token);
+  if (!i) return { ok: false, error: "This link is not valid." };
+  const t = tender_(i["Tender ID"]);
+  if (!t || t.Status !== "Open" || isOpen_(t)) return { ok: false, error: "The tender has closed." };
+  const b = rows_("Bids").find(x => x.Token === token && x.Withdrawn !== true);
+  if (!b) return { ok: false, error: "No bid to withdraw." };
+  sh_("Bids").getRange(b._row, COLS.Bids.indexOf("Withdrawn") + 1).setValue(true);
+  sh_("Audit").appendRow([new Date(), i.Supplier + " (supplier)", "Withdraw bid", "Tender " + t.ID, ""]);
+  return { ok: true };
+}
+function askQuestion_(token, question) {
+  const i = invite_(token);
+  if (!i) return { ok: false, error: "This link is not valid." };
+  const t = tender_(i["Tender ID"]);
+  if (!t || t.Status !== "Open" || isOpen_(t)) return { ok: false, error: "The tender has closed." };
+  question = txt_(question, 1000);
+  if (question.length < 5) return { ok: false, error: "Type your question." };
+  sh_("Clarifications").appendRow([newId_("Q"), t.ID, question, new Date(), "", "", ""]);
+  sh_("Audit").appendRow([new Date(), i.Supplier + " (supplier)", "Ask question", "Tender " + t.ID, question.slice(0, 80)]);
+  notify_(null, t["Created by"], "Question on tender: " + t.Title, "A bidder asked: " + question + "\n\nAnswer it in ZCL Finance → " + t.Department + " → Tenders.");
+  return { ok: true };
 }
