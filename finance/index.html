@@ -101,7 +101,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-04a";
+const APP_VERSION = "2026-12-04b";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -394,14 +394,50 @@ function paintInvoices() {
     <div class="chips" style="margin-top:14px">${["Open", ...D.invStatuses, "All"].map(s => `<button class="chip ${s === invFilter ? "on" : ""}" onclick="invFilter='${s}';paint()">${s}</button>`).join("")}</div>
     ${list.length ? list.map(invoiceCard).join("") : `<p class="muted">No invoices here yet.</p>`}</div>`;
 }
+// ---- Red flags (like NeST's irregularity alerts): checked on every invoice, shown before anyone approves ----
+const live = i => !["Rejected"].includes(i.Status);
+// How much of a contract has been invoiced and paid (only invoices in the contract's currency count)
+function contractUse(s) {
+  const inv = D.invoices.filter(i => i["Supplier ID"] === s.ID && live(i) && (!s.Currency || i.Currency === s.Currency));
+  const sum = l => l.reduce((t, i) => t + Number(i.Amount || 0), 0);
+  return { invoiced: sum(inv), paid: sum(inv.filter(i => i.Status === "Paid")), value: Number(s["Contract value"] || 0) };
+}
+function flagsOf(i) {
+  const f = [];
+  if (i.Status === "Paid" || i.Status === "Rejected") return f;
+  const sup = D.suppliers.find(s => s.ID === i["Supplier ID"]);
+  const norm = v => String(v || "").replace(/[\s-]/g, "").toUpperCase();
+  if (i["Invoice number"]) {
+    const dup = D.invoices.find(x => x.ID !== i.ID && live(x) && norm(x["Invoice number"]) === norm(i["Invoice number"]) &&
+      (x["Supplier ID"] && x["Supplier ID"] === i["Supplier ID"] || String(x.Supplier).toLowerCase() === String(i.Supplier).toLowerCase()));
+    if (dup) f.push(["stop", `Same invoice number as ${dup.ID} (${dup.Status}) — possible duplicate`]);
+  } else f.push(["warn", "No invoice number"]);
+  if (!sup) f.push(["warn", "Supplier is not on the department's supplier list"]);
+  else {
+    const at = i["Invoice date"] || i.Created;
+    if (!sup["Contract end"] && !sup["Contract number"]) f.push(["warn", "No contract recorded with this supplier"]);
+    else if (sup["Contract end"] && at > sup["Contract end"] + 86399999) f.push(["stop", `Invoice dated after the contract ended (${day(sup["Contract end"])})`]);
+    const u = contractUse(sup);
+    if (u.value && (!sup.Currency || sup.Currency === i.Currency) && u.invoiced > u.value)
+      f.push(["stop", `Invoices total ${money(i.Currency, u.invoiced)} — over the contract value of ${money(sup.Currency || i.Currency, u.value)}`]);
+  }
+  if (!filesOf("invoice", i.ID).length) f.push(["warn", "No invoice copy attached"]);
+  return f;
+}
+function flagBox(i) {
+  const f = flagsOf(i);
+  return f.length ? `<div style="margin:8px 0;padding:10px 12px;border-radius:10px;background:rgba(229,72,77,.08);border:1px solid ${f.some(x => x[0] === "stop") ? "var(--stop)" : "var(--warn)"}">
+    <b class="small">⚠ Check before approving</b>${f.map(([k, t]) => `<div class="small" style="color:var(--${k});margin-top:4px">• ${esc(t)}</div>`).join("")}</div>` : "";
+}
 function invoiceCard(i) {
   const editable = isFin() || ["Submitted", "Query raised"].includes(i.Status);
   const late = !["Paid", "Rejected"].includes(i.Status) && i["Due date"] && i["Due date"] < today0();
   return `<details class="item" ${openId === i.ID ? "open" : ""}><summary>
       <div><b>${esc(i.Supplier)}</b> ${i["Invoice number"] ? `<small class="muted">#${esc(i["Invoice number"])}</small>` : ""}<br>
         <small class="muted">${i["Due date"] ? `Due ${day(i["Due date"])}` : "No due date"}${late ? ` · <b style="color:var(--stop)">overdue</b>` : ""} · by ${esc(i["Created by"])}</small></div>
-      <div class="amt">${money(i.Currency, i.Amount)}<br>${pill(i.Status)}</div></summary>
+      <div class="amt">${money(i.Currency, i.Amount)}<br>${flagsOf(i).some(x => x[0] === "stop") ? `<span class="pill" style="color:var(--stop)">⚠ check</span> ` : ""}${pill(i.Status)}</div></summary>
     <div class="body">
+      ${flagBox(i)}
       ${i.Status === "Query raised" && !isFin() ? `<p style="color:var(--warn)">❓ Finance asked: ${esc(i["Finance note"])}<br><small class="muted">Correct the invoice or attach what's missing, then Save — it goes back to finance.</small></p>` : ""}
       ${form("invoice", i, !editable)}
       ${editable ? `<div class="err" id="er-invoice-${i.ID}"></div><button class="btn" id="sv-invoice-${i.ID}" onclick="saveItem('invoice','${i.ID}')">Save changes</button>` : ""}
@@ -428,13 +464,26 @@ function paintSuppliers() {
     ${newBox("supplier", "Add a supplier")}
     ${list.length ? list.map(supplierCard).join("") : `<p class="muted">No suppliers here yet.</p>`}</div>`;
 }
+// Contract spend (like NeST's e-Contract): invoiced and paid so far against the contract value
+function useBox(s) {
+  const u = contractUse(s), cur = s.Currency || "";
+  if (!u.value) return u.invoiced ? `<p class="small">Invoiced so far: <b>${money(cur, u.invoiced)}</b> · paid ${money(cur, u.paid)}</p>` : "";
+  const pc = n => Math.min(100, Math.round(n / u.value * 100)), over = u.invoiced > u.value;
+  return `<div style="margin:8px 0"><div class="small" style="display:flex;justify-content:space-between"><span>Contract used</span>
+      <span><b style="color:${over ? "var(--stop)" : "inherit"}">${money(cur, u.invoiced)}</b> of ${money(cur, u.value)}</span></div>
+    <div style="height:10px;border-radius:6px;background:var(--line);overflow:hidden;margin-top:4px;position:relative">
+      <div style="position:absolute;inset:0 auto 0 0;width:${pc(u.invoiced)}%;background:${over ? "var(--stop)" : "var(--warn)"};opacity:.6"></div>
+      <div style="position:absolute;inset:0 auto 0 0;width:${pc(u.paid)}%;background:var(--go)"></div></div>
+    <div class="muted small" style="margin-top:4px">🟩 paid ${money(cur, u.paid)} · 🟨 invoiced, not yet paid ${money(cur, u.invoiced - u.paid)} · left ${money(cur, Math.max(0, u.value - u.invoiced))}${over ? ` · <b style="color:var(--stop)">over by ${money(cur, u.invoiced - u.value)}</b>` : ""}</div></div>`;
+}
 function supplierCard(s) {
   const [st, col] = contractState(s);
   const unpaid = D.invoices.filter(i => i["Supplier ID"] === s.ID && !["Paid", "Rejected"].includes(i.Status));
   return `<details class="item" ${openId === s.ID ? "open" : ""}><summary>
       <div><b>${esc(s.Supplier)}</b><br><small class="muted">${esc(s.Services || s["Contact person"] || "")}</small></div>
-      <div class="amt"><span class="pill" style="color:${col}">${st}</span>${s["Contract end"] ? `<br><small class="muted">to ${day(s["Contract end"])}</small>` : ""}</div></summary>
+      <div class="amt"><span class="pill" style="color:${col}">${st}</span>${(u => u.value ? `<br><small class="muted">${Math.round(u.invoiced / u.value * 100)}% used</small>` : "")(contractUse(s))}${s["Contract end"] ? `<br><small class="muted">to ${day(s["Contract end"])}</small>` : ""}</div></summary>
     <div class="body">
+      ${useBox(s)}
       ${unpaid.length ? `<p class="small">🧾 ${unpaid.length} unpaid invoice${unpaid.length === 1 ? "" : "s"} from this supplier</p>` : ""}
       ${form("supplier", s, false)}
       <div class="err" id="er-supplier-${s.ID}"></div><button class="btn" id="sv-supplier-${s.ID}" onclick="saveItem('supplier','${s.ID}')">Save changes</button>
@@ -478,20 +527,22 @@ function paintOverview() {
       late: inv.filter(i => open(i.Status) && i["Due date"] && i["Due date"] < today0()).length,
       owed: Object.entries(owed).map(([c, n]) => money(c, n)).join("<br>") || "—",
       reqs: D.requisitions.filter(r => r.Department === d && r.Status === "Submitted").length,
-      exp: D.suppliers.filter(s => s.Department === d && /Expire/.test(contractState(s)[0])).length };
+      exp: D.suppliers.filter(s => s.Department === d && /Expire/.test(contractState(s)[0])).length,
+      flags: inv.filter(i => flagsOf(i).some(x => x[0] === "stop")).length };
   });
   const mineNow = waitingOnMe("");
   const due = D.invoices.filter(i => i.Status === "Approved").sort((a, b) => (a["Due date"] || 9e15) - (b["Due date"] || 9e15)).slice(0, 15);
   $("view").innerHTML = `<div class="card"><h2>All departments</h2>
-    <div style="overflow-x:auto"><table><tr><th>Department</th><th>Waiting for approval</th><th>Overdue</th><th>Unpaid</th><th>Requisitions</th><th>Contracts expiring</th></tr>
+    <div style="overflow-x:auto"><table><tr><th>Department</th><th>Waiting for approval</th><th>Overdue</th><th>Unpaid</th><th>Requisitions</th><th>Contracts expiring</th><th>⚠ Red flags</th></tr>
     ${rows.map(r => `<tr style="cursor:pointer" onclick="setDept('${r.d}')"><td><b>${esc(r.d)}</b></td><td>${r.wait || "—"}</td>
       <td style="color:${r.late ? "var(--stop)" : "inherit"}">${r.late || "—"}</td><td>${r.owed}</td><td>${r.reqs || "—"}</td>
-      <td style="color:${r.exp ? "var(--warn)" : "inherit"}">${r.exp || "—"}</td></tr>`).join("")}</table></div>
+      <td style="color:${r.exp ? "var(--warn)" : "inherit"}">${r.exp || "—"}</td>
+      <td style="color:${r.flags ? "var(--stop)" : "inherit"}">${r.flags || "—"}</td></tr>`).join("")}</table></div>
     <p class="muted small">Tap a department to open it.</p></div>
     <div class="card"><h2>${canApprove() ? "Waiting for your approval" : "Waiting for you"}</h2>
     ${mineNow.length ? mineNow.map(x => `<div class="att" style="cursor:pointer" onclick="jump('${x.Department}','${x.Title ? "requisitions" : "invoices"}','${x.ID}')">
       <span class="nm"><b>${esc(x.Supplier && !x.Title ? x.Supplier : x.Title)}</b> <small class="muted">· ${esc(x.Department)} · ${x.Title ? "requisition" : "invoice"}</small></span>
-      <span class="amt">${money(x.Currency, x.Amount ?? x["Estimated amount"])}</span> ${pill(x.Status)}</div>`).join("")
+      <span class="amt">${money(x.Currency, x.Amount ?? x["Estimated amount"])}</span> ${!x.Title && flagsOf(x).some(f => f[0] === "stop") ? `<span class="pill" style="color:var(--stop)">⚠</span> ` : ""}${pill(x.Status)}</div>`).join("")
       : `<p class="muted">Nothing waiting for you. 👍</p>`}</div>
     <div class="card"><h2>Approved — next to pay</h2><p class="muted small" style="margin-top:0">Approved by the Finance Manager, earliest due date first.</p>
     ${due.length ? `<div style="overflow-x:auto"><table><tr><th>Due</th><th>Department</th><th>Supplier</th><th>Amount</th><th>Status</th></tr>
