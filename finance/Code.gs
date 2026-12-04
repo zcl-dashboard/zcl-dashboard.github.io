@@ -1,7 +1,7 @@
 /**
  * ZCL Finance Management System — Google Apps Script backend
  * ----------------------------------------------------------
- * One tab per department (IT, HR, Admin, Technical, Procurement). Inside each department:
+ * One tab per department (IT, HR, Admin, Technical, Procurement, Operations). Inside each department:
  *   Invoices      — supplier invoices to be paid (with the invoice file)
  *   Suppliers     — the department's suppliers and the contract with each (with the contract file)
  *   Requisitions  — requests to buy something (with any quote / supporting file)
@@ -29,7 +29,7 @@
  */
 
 const ADMIN_NAME = "Kenny Rodgers";
-const DEPARTMENTS = ["IT", "HR", "Admin", "Technical", "Procurement"];
+const DEPARTMENTS = ["IT", "HR", "Admin", "Technical", "Procurement", "Operations"];
 const ROLES = ["staff", "finance", "finmanager", "admin"];
 const ALL_DEPTS = ["finance", "finmanager", "admin"];   // roles that see every department
 const APPROVERS = ["finmanager", "admin"];               // only these approve or reject
