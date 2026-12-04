@@ -381,7 +381,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center">
         <b>🧾 ZCL audit log</b> <button class="chip" onclick="renderAudit()">↻ Refresh</button>
       </div>
-      <small class="muted">Changes across all ZCL apps — Ops, Transporters, Customers and Invoices: who did what, when and why.
+      <small class="muted">Changes across all ZCL apps — Ops, Transporters, Customers, Invoices and Finance: who did what, when and why.
         Each app also keeps its own log in its Sheet.</small>
       <div class="chips" id="auditApps" style="margin-top:8px"></div>
       <input id="auditFind" placeholder="Search: name, order, customer, reason…" style="margin-top:8px" oninput="paintAudit()">
@@ -2139,7 +2139,7 @@ function auditShown() {
   const q = ($("auditFind").value || "").trim().toLowerCase();
   return auditRows.filter(a => (auditApp === "All" || a[8] === auditApp) && (!q || a.join(" ").toLowerCase().includes(q)));
 }
-const APP_COLOR = { Ops: "#f5a524", Transporters: "#3b82f6", Customers: "#22c55e", Invoices: "#a855f7" };
+const APP_COLOR = { Ops: "#f5a524", Transporters: "#3b82f6", Customers: "#22c55e", Invoices: "#a855f7", Finance: "#ec4899" };
 function paintAudit() {
   chips($("auditApps"), ["All", ...auditApps], auditApp, v => { auditApp = v; paintAudit(); });
   const list = auditShown();
@@ -2390,7 +2390,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-04c";
+const APP_VERSION = "2026-12-04i";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
