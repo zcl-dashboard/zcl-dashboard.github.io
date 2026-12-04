@@ -103,7 +103,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-04f";
+const APP_VERSION = "2026-12-04g";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -181,7 +181,7 @@ async function load() {
     const r = await api("data");
     if (!r.ok) { if (/PIN/.test(r.error)) return signOut(); return $("view").innerHTML = `<p class="err">${esc(r.error)}</p>`; }
     // Older backends don't send budgets / quotes / tenders yet — fill in empty lists so the page still works
-    D = Object.assign({ plan: [], methods: ["Quotations (3 quotes)", "Tender", "Single source", "Framework / catalogue"], budgets: [], quotes: [], tenders: [], bids: [], invites: [], scores: [], clarifications: [], people: [], canTender: false, fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
+    D = Object.assign({ milestones: [], plan: [], methods: ["Quotations (3 quotes)", "Tender", "Single source", "Framework / catalogue"], budgets: [], quotes: [], tenders: [], bids: [], invites: [], scores: [], clarifications: [], people: [], canTender: false, fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
   } catch { return $("view").innerHTML = `<p class="err">No connection — <button class="chip" onclick="load()">try again</button></p>`; }
   try { paint(); }
   catch (e) { console.error(e); $("view").innerHTML = `<p class="err">Something went wrong showing this page (${esc(e.message)}). <button class="chip" onclick="load()">Reload</button></p>`; }
@@ -226,10 +226,12 @@ const F = {
     ["Supplier", "text", "Supplier name *"], ["TIN / Reg no", "text"], ["Contact person", "text"], ["Phone", "tel"], ["Email", "email"],
     ["Services", "area", "What they supply, e.g. internet, stationery, vehicle service"],
     ["Contract number", "text"], ["Contract value", "num"], ["Contract start", "date"], ["Contract end", "date"],
-    ["Currency", "cur"], ["Payment terms (days)", "num", "e.g. 30"], ["Notes", "area"]
+    ["Currency", "cur"], ["Payment terms (days)", "num", "e.g. 30"],
+    ["Guarantee type", "text", "Performance guarantee, e.g. bank guarantee"], ["Guarantee number", "text"], ["Guarantee issuer", "text", "Bank / insurer"],
+    ["Guarantee amount", "num"], ["Guarantee expiry", "date"], ["Notes", "area"]
   ],
   invoice: [
-    ["Supplier ID", "sup"], ["Invoice number", "text"], ["Invoice date", "date"], ["Due date", "date", "Blank = from the supplier's payment terms"],
+    ["Supplier ID", "sup"], ["Milestone ID", "ms"], ["Invoice number", "text"], ["Invoice date", "date"], ["Due date", "date", "Blank = from the supplier's payment terms"],
     ["Currency", "cur"], ["Amount", "num", "Amount *"], ["Description", "area", "What the invoice is for"]
   ],
   requisition: [
@@ -243,6 +245,13 @@ function field(kind, id, [key, type, ph], val, locked) {
   const label = key === "Supplier ID" ? "Supplier" : key;
   if (type === "area") return `<label>${esc(label)}</label><textarea id="${fid}" rows="2" ${dis} placeholder="${esc(ph || "")}">${esc(val)}</textarea>`;
   if (type === "cur") return `<label>Currency</label><select id="${fid}" ${dis}>${D.currencies.map(c => `<option ${c === (val || "TZS") ? "selected" : ""}>${c}</option>`).join("")}</select>`;
+  if (type === "ms") {
+    const list = D.milestones.filter(m => m.Department === dept);
+    const supName = id => (D.suppliers.find(s => s.ID === id) || {}).Supplier || "";
+    return `<label>Contract milestone <small class="muted">(if this invoice is for one)</small></label><select id="${fid}" ${dis}>
+      <option value="">— not for a specific milestone —</option>
+      ${list.map(m => `<option value="${esc(m.ID)}" ${m.ID === val ? "selected" : ""}>${esc(supName(m["Supplier ID"]))} — ${esc(m.Title)} (${esc(m.Status)})</option>`).join("")}</select>`;
+  }
   if (type === "plan") {
     const lines = D.plan.filter(l => l.Department === dept && l.Status === "Approved" && l["Financial year"] === D.fy);
     return `<label>Procurement plan item</label><select id="${fid}" ${dis} onchange="const l=D.plan.find(x=>x.ID===this.value);const t=$('${fid.replace("Planitem", "Title")}');if(l&&t&&!t.value)t.value=l.Item">
@@ -435,6 +444,14 @@ function flagsOf(i) {
       f.push(["stop", `Invoices total ${money(i.Currency, u.invoiced)} — over the contract value of ${money(sup.Currency || i.Currency, u.value)}`]);
   }
   if (sup && sup.Blocked === true) f.push(["stop", "Supplier is BLOCKED by Finance: " + (sup["Blocked reason"] || "")]);
+  if (sup && guaranteeState(sup)[0] === "expired") f.push(["warn", "Performance guarantee expired " + day(sup["Guarantee expiry"])]);
+  const ms = i["Milestone ID"] && D.milestones.find(m => m.ID === i["Milestone ID"]);
+  if (ms) {
+    if (ms.Status !== "Accepted") f.push([ms.Status === "Pending" ? "stop" : "warn", `Milestone “${ms.Title}” is ${ms.Status === "Pending" ? "not delivered yet" : "delivered but not yet accepted"}`]);
+    if (ms.Amount !== "" && ms.Currency === i.Currency && Number(i.Amount) > Number(ms.Amount)) f.push(["stop", `More than the milestone amount (${money(ms.Currency, ms.Amount)})`]);
+    const other = D.invoices.find(x => x.ID !== i.ID && live(x) && x["Milestone ID"] === ms.ID);
+    if (other) f.push(["stop", `Milestone already invoiced on ${other.ID} (${other.Status})`]);
+  }
   if (sup) docState(sup).filter(d => d.state !== "ok").forEach(d => f.push(["warn", `${d.type}: ${d.text}`]));
   if (!filesOf("invoice", i.ID).length) f.push(["warn", "No invoice copy attached"]);
   return f;
@@ -535,14 +552,55 @@ async function setBlocked(id, blocked) {
   if (!r.ok) return toast(r.error);
   toast(blocked ? "Supplier blocked." : "Supplier unblocked."); openId = id; load();
 }
+// ---- Contract milestones & performance guarantee (like NeST's e-Contract) ----
+function guaranteeState(s) {
+  if (!s["Guarantee expiry"]) return s["Guarantee number"] ? ["no expiry", "var(--muted)"] : ["none", "var(--muted)"];
+  const left = Math.round((s["Guarantee expiry"] - today0()) / 86400000);
+  return left < 0 ? ["expired", "var(--stop)"] : left <= 30 ? ["expiring", "var(--warn)"] : ["valid", "var(--go)"];
+}
+const msLate = m => m.Status === "Pending" && m["Due date"] && m["Due date"] < today0();
+function milestonesBox(s) {
+  const list = D.milestones.filter(m => m["Supplier ID"] === s.ID).sort((a, b) => (a["Due date"] || 9e15) - (b["Due date"] || 9e15));
+  const col = { Pending: "var(--info)", Delivered: "var(--warn)", Accepted: "var(--go)" };
+  return `<label>📌 Contract milestones (${list.length})</label>
+    ${list.map(m => { const inv = D.invoices.find(i => i["Milestone ID"] === m.ID && live(i));
+      return `<div class="att"><span class="nm"><b>${esc(m.Title)}</b> ${msLate(m) ? `<span class="pill" style="color:var(--stop)">late</span>` : ""}<br>
+        <small class="muted">${m["Due date"] ? "due " + day(m["Due date"]) : "no due date"}${m.Accepted ? " · accepted by " + esc(m["Accepted by"]) : m.Delivered ? " · delivered " + day(m.Delivered) : ""}${inv ? " · 🧾 " + esc(inv.ID) + " " + esc(inv.Status) : ""}</small></span>
+        <span class="amt">${m.Amount !== "" ? money(m.Currency, m.Amount) : ""}<br><span class="pill" style="color:${col[m.Status]}">${esc(m.Status)}</span></span>
+        ${m.Status === "Pending" ? `<button class="chip" onclick="setMs('${m.ID}','Delivered','${s.ID}')">Delivered</button>` : ""}
+        ${m.Status === "Delivered" ? `<button class="chip" style="border-color:var(--go)" onclick="setMs('${m.ID}','Accepted','${s.ID}')">Accept</button>
+          <button class="chip" onclick="setMs('${m.ID}','Pending','${s.ID}')">Not OK</button>` : ""}</div>`; }).join("") || `<p class="muted small" style="margin:4px 0">No milestones yet.</p>`}
+    <details style="margin-top:6px"><summary class="muted small" style="cursor:pointer">＋ Add a milestone</summary>
+      <div class="grid2"><div style="grid-column:1/-1"><label>Deliverable</label><input id="ms-t-${s.ID}" placeholder="e.g. Phase 1 — cabling of the main office"></div>
+        <div><label>Due date</label><input id="ms-d-${s.ID}" type="date"></div>
+        <div><label>Amount payable</label><input id="ms-a-${s.ID}" inputmode="decimal"></div>
+        <div><label>Currency</label><select id="ms-c-${s.ID}">${D.currencies.map(c => `<option ${c === (s.Currency || "TZS") ? "selected" : ""}>${c}</option>`).join("")}</select></div></div>
+      <div class="err" id="ms-e-${s.ID}"></div><button class="btn ghost" onclick="addMs('${s.ID}')">Add milestone</button></details>`;
+}
+async function addMs(sid) {
+  const item = { "Supplier ID": sid, Title: $("ms-t-" + sid).value.trim(), "Due date": $("ms-d-" + sid).value, Amount: $("ms-a-" + sid).value.trim(), Currency: $("ms-c-" + sid).value };
+  const r = await api("saveMilestone", { item }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("ms-e-" + sid).textContent = r.error;
+  toast("Milestone added."); openId = sid; load();
+}
+async function setMs(id, status, sid) {
+  const note = status === "Pending" ? (prompt("What's wrong with the delivery? (sent back to Pending)") || "") : "";
+  if (status === "Pending" && note.trim().length < 3) return toast("Say what's wrong so the supplier can fix it.");
+  const r = await api("setMilestone", { id, status, note }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return toast(r.error);
+  toast(status === "Accepted" ? "Accepted — it can now be invoiced and paid." : status === "Delivered" ? "Marked delivered — waiting for acceptance." : "Sent back to Pending."); openId = sid; load();
+}
 function supplierCard(s) {
   const [st, col] = contractState(s);
   const unpaid = D.invoices.filter(i => i["Supplier ID"] === s.ID && !["Paid", "Rejected"].includes(i.Status));
   return `<details class="item" ${openId === s.ID ? "open" : ""}><summary>
       <div><b>${esc(s.Supplier)}</b><br><small class="muted">${esc(s.Services || s["Contact person"] || "")}</small></div>
-      <div class="amt">${s.Blocked === true ? `<span class="pill" style="color:var(--stop)">⛔ Blocked</span><br>` : ""}${docState(s).some(d => d.state === "expired" || d.state === "missing") ? `<span class="pill" style="color:var(--warn)">docs</span> ` : ""}<span class="pill" style="color:${col}">${st}</span>${(u => u.value ? `<br><small class="muted">${Math.round(u.invoiced / u.value * 100)}% used</small>` : "")(contractUse(s))}${s["Contract end"] ? `<br><small class="muted">to ${day(s["Contract end"])}</small>` : ""}</div></summary>
+      <div class="amt">${s.Blocked === true ? `<span class="pill" style="color:var(--stop)">⛔ Blocked</span><br>` : ""}${docState(s).some(d => d.state === "expired" || d.state === "missing") ? `<span class="pill" style="color:var(--warn)">docs</span> ` : ""}${guaranteeState(s)[0] === "expired" ? `<span class="pill" style="color:var(--stop)">🛡 expired</span> ` : ""}${D.milestones.some(m => m["Supplier ID"] === s.ID && msLate(m)) ? `<span class="pill" style="color:var(--stop)">late</span> ` : ""}<span class="pill" style="color:${col}">${st}</span>${(u => u.value ? `<br><small class="muted">${Math.round(u.invoiced / u.value * 100)}% used</small>` : "")(contractUse(s))}${s["Contract end"] ? `<br><small class="muted">to ${day(s["Contract end"])}</small>` : ""}</div></summary>
     <div class="body">
       ${useBox(s)}
+      ${s["Guarantee number"] || s["Guarantee expiry"] ? `<p class="small">🛡 Performance guarantee ${esc(s["Guarantee number"] || "")} ${s["Guarantee amount"] !== "" ? money(s.Currency, s["Guarantee amount"]) : ""}
+        <span class="pill" style="color:${guaranteeState(s)[1]}">${guaranteeState(s)[0]}${s["Guarantee expiry"] ? " · " + day(s["Guarantee expiry"]) : ""}</span></p>` : ""}
+      ${milestonesBox(s)}
       ${unpaid.length ? `<p class="small">🧾 ${unpaid.length} unpaid invoice${unpaid.length === 1 ? "" : "s"} from this supplier</p>` : ""}
       ${form("supplier", s, false)}
       <div class="err" id="er-supplier-${s.ID}"></div><button class="btn" id="sv-supplier-${s.ID}" onclick="saveItem('supplier','${s.ID}')">Save changes</button>
@@ -753,11 +811,12 @@ function paintOverview() {
   const mineNow = waitingOnMe("");
   const due = D.invoices.filter(i => i.Status === "Approved").sort((a, b) => (a["Due date"] || 9e15) - (b["Due date"] || 9e15)).slice(0, 15);
   $("view").innerHTML = `<div class="card"><h2>All departments</h2>
-    <div style="overflow-x:auto"><table><tr><th>Department</th><th>Waiting for approval</th><th>Overdue</th><th>Unpaid</th><th>Requisitions</th><th>Contracts expiring</th><th>Plan ${D.fy}</th><th>⚠ Red flags</th></tr>
+    <div style="overflow-x:auto"><table><tr><th>Department</th><th>Waiting for approval</th><th>Overdue</th><th>Unpaid</th><th>Requisitions</th><th>Contracts expiring</th><th>Plan ${D.fy}</th><th>Late milestones</th><th>⚠ Red flags</th></tr>
     ${rows.map(r => `<tr style="cursor:pointer" onclick="setDept('${r.d}')"><td><b>${esc(r.d)}</b></td><td>${r.wait || "—"}</td>
       <td style="color:${r.late ? "var(--stop)" : "inherit"}">${r.late || "—"}</td><td>${r.owed}</td><td>${r.reqs || "—"}</td>
       <td style="color:${r.exp ? "var(--warn)" : "inherit"}">${r.exp || "—"}</td>
       <td>${(p => !p.length ? "—" : p.some(l => l.Status === "Draft") ? `<span style="color:var(--warn)">${p.filter(l => l.Status === "Draft").length} to approve</span>` : "✓ approved")(D.plan.filter(l => l.Department === r.d && l["Financial year"] === D.fy))}</td>
+      <td>${(n => n ? `<span style="color:var(--stop)">${n}</span>` : "—")(D.milestones.filter(m => m.Department === r.d && msLate(m)).length)}</td>
       <td style="color:${r.flags ? "var(--stop)" : "inherit"}">${r.flags || "—"}</td></tr>`).join("")}</table></div>
     <p class="muted small">Tap a department to open it.</p></div>
     <div class="card"><h2>${canApprove() ? "Waiting for your approval" : "Waiting for you"}</h2>

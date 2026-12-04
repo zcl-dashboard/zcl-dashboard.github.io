@@ -42,10 +42,11 @@ const COLS = {
   Users:        ["Name", "PIN hash", "Role", "Department", "Active", "Must change PIN", "Created", "Created by", "Email"],
   Suppliers:    ["ID", "Department", "Supplier", "TIN / Reg no", "Contact person", "Phone", "Email", "Services",
                  "Contract number", "Contract start", "Contract end", "Contract value", "Currency", "Payment terms (days)",
-                 "Notes", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason", "Blocked", "Blocked reason"],
+                 "Notes", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason", "Blocked", "Blocked reason",
+                 "Guarantee type", "Guarantee number", "Guarantee issuer", "Guarantee amount", "Guarantee expiry"],
   Invoices:     ["ID", "Department", "Supplier ID", "Supplier", "Invoice number", "Invoice date", "Due date", "Currency",
                  "Amount", "Description", "Status", "Finance note", "Approved by", "Approved", "Paid date", "Payment ref",
-                 "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason"],
+                 "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason", "Milestone ID"],
   Requisitions: ["ID", "Department", "Title", "Details", "Supplier", "Currency", "Estimated amount", "Needed by", "Status",
                  "Finance note", "Decided by", "Decided", "Created", "Created by", "Updated", "Updated by", "Removed", "Removed reason", "Plan item"],
   Files:        ["File ID", "Kind", "Record ID", "Department", "Name", "Type", "Size (KB)", "Uploaded", "Uploaded by", "Removed", "Removed by",
@@ -65,6 +66,9 @@ const COLS = {
   // Annual procurement plan (NeST APP): what each department plans to buy in the financial year; Finance Manager approves
   Plan:         ["ID", "Department", "Financial year", "Item", "Category", "Quantity", "Currency", "Estimated cost", "Quarter",
                  "Method", "Status", "Approved by", "Approved", "Created", "Created by", "Removed", "Removed reason"],
+  // Contract milestones (NeST e-Contract): deliverables with due dates; delivered → accepted; invoices link to them
+  Milestones:   ["ID", "Supplier ID", "Department", "Title", "Due date", "Currency", "Amount", "Status", "Delivered", "Delivered by",
+                 "Accepted", "Accepted by", "Notes", "Created", "Created by", "Removed", "Removed reason"],
   Audit:        ["When", "By", "Action", "Record", "Details"]
 };
 const DATE_COLS = ["Contract start", "Contract end", "Invoice date", "Due date", "Paid date", "Needed by", "Approved", "Decided",
@@ -75,7 +79,7 @@ const FILE_TYPES = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png":
   "application/vnd.ms-excel": "xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx" };
 const TZ = "Africa/Dar_es_Salaam";
 const DOC_TYPES = ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Certificate of incorporation", "Other"];
-const SCHEMA = "4";   // bump when columns are added, so existing Sheets get the new headers
+const SCHEMA = "5";   // bump when columns are added, so existing Sheets get the new headers
 const APP_URL = "https://zcl-dashboard.github.io/finance/";
 
 /* ---------- Setup ---------- */
@@ -128,6 +132,8 @@ function doPost(e) {
       selectQuote:    () => selectQuote_(me, b.id),
       setBlocked:     () => setBlocked_(me, b.id, b.blocked === true, b.reason),
       savePlanLine:   () => savePlanLine_(me, b.item || {}),
+      saveMilestone:  () => saveMilestone_(me, b.item || {}),
+      setMilestone:   () => setMilestone_(me, b.id, b.status, b.note),
       approvePlan:    () => approvePlan_(me, b.department, b.fy),
       createTender:   () => createTender_(me, b.item || {}),
       inviteSupplier: () => inviteSupplier_(me, b.id, b.invite || {}),
@@ -197,7 +203,7 @@ function clean_(r) {
   Object.keys(r).forEach(k => { if (k === "_row" || k === "PIN hash") return; o[k] = r[k] instanceof Date ? r[k].getTime() : r[k]; });
   return o;
 }
-const SHEET_OF = { supplier: "Suppliers", invoice: "Invoices", requisition: "Requisitions", quote: "Quotes", tender: "Tenders", plan: "Plan" };
+const SHEET_OF = { supplier: "Suppliers", invoice: "Invoices", requisition: "Requisitions", quote: "Quotes", tender: "Tenders", plan: "Plan", milestone: "Milestones" };
 // Financial year July–June, e.g. "2026/27"
 function fyOf_(d) { d = d instanceof Date ? d : new Date(d || Date.now()); const y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return y + "/" + String(y + 1).slice(2); }
 
@@ -216,6 +222,7 @@ function data_(me) {
     budgets: rows_("Budgets").filter(x => canDept_(me, x.Department)).map(clean_),
     quotes: rows_("Quotes").filter(vis).map(clean_),
     plan: rows_("Plan").filter(vis).map(clean_),
+    milestones: rows_("Milestones").filter(vis).map(clean_),
     fy: fyOf_(new Date()), docTypes: DOC_TYPES, methods: METHODS,
     ...tenderData_(me),
     people: rows_("Users").filter(u => u.Active === true).map(u => ({ name: u.Name, role: u.Role, department: u.Department }))
@@ -239,6 +246,8 @@ function saveSupplier_(me, x) {
   o.Supplier = name;
   o["Contract start"] = toDate_(x["Contract start"]); o["Contract end"] = toDate_(x["Contract end"]);
   o["Contract value"] = num_(x["Contract value"]); o["Payment terms (days)"] = num_(x["Payment terms (days)"]);
+  ["Guarantee type", "Guarantee number", "Guarantee issuer"].forEach(k => o[k] = txt_(x[k], 120));
+  o["Guarantee amount"] = num_(x["Guarantee amount"]); o["Guarantee expiry"] = toDate_(x["Guarantee expiry"]);
   o.Updated = new Date(); o["Updated by"] = me.Name;
   if (r) writeRow_("Suppliers", r._row, o); else sh_("Suppliers").appendRow(COLS.Suppliers.map(k => o[k] === undefined ? "" : o[k]));
   audit_(me, r ? "Edit supplier" : "Add supplier", "Supplier " + o.ID + " (" + name + ")", department);
@@ -264,6 +273,8 @@ function saveInvoice_(me, x) {
   o["Invoice number"] = txt_(x["Invoice number"], 60); o.Description = txt_(x.Description, 1000);
   o["Invoice date"] = toDate_(x["Invoice date"]); o.Currency = CURRENCIES.includes(x.Currency) ? x.Currency : "TZS"; o.Amount = amount;
   o["Due date"] = toDate_(x["Due date"]);
+  const ms = sup && rows_("Milestones").find(m => m.ID === x["Milestone ID"] && m.Removed !== true && m["Supplier ID"] === sup.ID);
+  o["Milestone ID"] = ms ? ms.ID : "";
   if (!o["Due date"] && o["Invoice date"] && sup && sup["Payment terms (days)"] !== "") {
     const d = new Date(o["Invoice date"]); d.setDate(d.getDate() + Number(sup["Payment terms (days)"])); o["Due date"] = d;
   }
@@ -341,8 +352,10 @@ function remove_(me, kind, id, reason) {
   if (!r) return { ok: false, error: "Not found." };
   if (!canDept_(me, r.Department)) return deny_();
   // Staff may withdraw their department's items only before finance has acted on them
+  if (kind === "milestone" && !isFinance_(me) && r.Status !== "Pending") return { ok: false, error: "Only Finance can remove a delivered milestone." };
+  const _st = kind === "milestone" ? "Submitted" : null;
   if (kind === "plan" && !isFinance_(me) && r.Status !== "Draft") return { ok: false, error: "This plan line is approved — ask the Finance Manager to remove it." };
-  const st = kind === "plan" ? "Submitted" : kind === "quote" ? ((rows_("Requisitions").find(x => x.ID === r["Requisition ID"]) || {}).Status) : r.Status;
+  const st = _st || (kind === "plan" ? "Submitted" : kind === "quote" ? ((rows_("Requisitions").find(x => x.ID === r["Requisition ID"]) || {}).Status) : r.Status);
   if (!isFinance_(me) && kind !== "supplier" && st !== "Submitted") return { ok: false, error: "Finance is already handling this — ask finance to remove it." };
   reason = txt_(reason, 300);
   if (reason.length < 3) return { ok: false, error: "Give a reason for removing." };
@@ -773,4 +786,35 @@ function approvePlan_(me, dept, fy) {
   audit_(me, "Approve plan", "Plan " + dept + " " + fy, lines.length + " line(s) · " + Object.keys(total).map(k => k + " " + total[k]).join(", "));
   notify_(null, lines[0]["Created by"], "Procurement plan approved — " + dept + " " + fy, me.Name + " approved " + lines.length + " line(s) of the " + dept + " procurement plan for " + fy + ".");
   return { ok: true, count: lines.length };
+}
+
+/* ---------- Contract milestones ---------- */
+function saveMilestone_(me, x) {
+  const sup = rows_("Suppliers").find(s => s.ID === x["Supplier ID"] && s.Removed !== true);
+  if (!sup) return { ok: false, error: "Supplier not found." };
+  if (!canDept_(me, sup.Department)) return deny_();
+  const title = txt_(x.Title, 150);
+  if (!title) return { ok: false, error: "Say what has to be delivered." };
+  const o = { ID: newId_("MS"), "Supplier ID": sup.ID, Department: sup.Department, Title: title, "Due date": toDate_(x["Due date"]),
+    Currency: CURRENCIES.includes(x.Currency) ? x.Currency : (sup.Currency || "TZS"), Amount: num_(x.Amount), Status: "Pending",
+    Notes: txt_(x.Notes, 500), Created: new Date(), "Created by": me.Name };
+  sh_("Milestones").appendRow(COLS.Milestones.map(k => o[k] === undefined ? "" : o[k]));
+  audit_(me, "Add milestone", "Supplier " + sup.ID + " (" + sup.Supplier + ")", title + (o.Amount !== "" ? " · " + o.Currency + " " + o.Amount : ""));
+  return { ok: true, id: o.ID };
+}
+// Pending → Delivered (department says the work/goods arrived) → Accepted (checked and OK); can be sent back to Pending
+function setMilestone_(me, id, status, note) {
+  const m = rows_("Milestones").find(x => x.ID === id && x.Removed !== true);
+  if (!m) return { ok: false, error: "Milestone not found." };
+  if (!canDept_(me, m.Department)) return deny_();
+  if (!["Pending", "Delivered", "Accepted"].includes(status)) return { ok: false, error: "Unknown status." };
+  if (status === "Accepted" && m.Status !== "Delivered") return { ok: false, error: "Mark it delivered first." };
+  const c = COLS.Milestones, sh = sh_("Milestones"), set = (k, v) => sh.getRange(m._row, c.indexOf(k) + 1).setValue(v);
+  set("Status", status);
+  if (status === "Delivered") { set("Delivered", new Date()); set("Delivered by", me.Name); }
+  if (status === "Accepted") { set("Accepted", new Date()); set("Accepted by", me.Name); }
+  if (status === "Pending") { set("Delivered", ""); set("Delivered by", ""); set("Accepted", ""); set("Accepted by", ""); }
+  if (note) set("Notes", txt_(note, 500));
+  audit_(me, "Milestone " + status.toLowerCase(), "Milestone " + id + " (" + m.Title + ")", m.Status + " → " + status + (note ? " · " + note : ""));
+  return { ok: true };
 }
