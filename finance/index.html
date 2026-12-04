@@ -101,7 +101,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-04c";
+const APP_VERSION = "2026-12-04d";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -178,8 +178,11 @@ async function load() {
   try {
     const r = await api("data");
     if (!r.ok) { if (/PIN/.test(r.error)) return signOut(); return $("view").innerHTML = `<p class="err">${esc(r.error)}</p>`; }
-    D = r; paint();
-  } catch { $("view").innerHTML = `<p class="err">No connection — <button class="chip" onclick="load()">try again</button></p>`; }
+    // Older backends don't send budgets / quotes yet — fill in empty lists so the page still works
+    D = Object.assign({ budgets: [], quotes: [], fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
+  } catch { return $("view").innerHTML = `<p class="err">No connection — <button class="chip" onclick="load()">try again</button></p>`; }
+  try { paint(); }
+  catch (e) { console.error(e); $("view").innerHTML = `<p class="err">Something went wrong showing this page (${esc(e.message)}). <button class="chip" onclick="load()">Reload</button></p>`; }
 }
 
 // ---- Top tabs: one per department (staff see only theirs); Finance also gets an overview, admin gets users ----
