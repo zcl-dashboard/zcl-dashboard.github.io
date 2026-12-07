@@ -1,7 +1,7 @@
 /**
  * ZCL Finance Management System — Google Apps Script backend
  * ----------------------------------------------------------
- * One tab per department (IT, HR, Admin, Technical, Procurement, Operations). Inside each department:
+ * One tab per department (IT, HR, Admin, Technical, Procurement, Operations, Commercial). Inside each department:
  *   Invoices      — supplier invoices to be paid (with the invoice file)
  *   Suppliers     — the department's suppliers and the contract with each (with the contract file)
  *   Requisitions  — requests to buy something (with any quote / supporting file)
@@ -30,7 +30,7 @@
  */
 
 const ADMIN_NAME = "Kenny Rodgers";
-const DEPARTMENTS = ["IT", "HR", "Admin", "Technical", "Procurement", "Operations"];
+const DEPARTMENTS = ["IT", "HR", "Admin", "Technical", "Procurement", "Operations", "Commercial"];
 const ROLES = ["staff", "user", "finance", "finmanager", "admin"];   // staff = head of department; user = department staff
 const ALL_DEPTS = ["finance", "finmanager", "admin"];   // roles that see every department
 const APPROVERS = ["finmanager", "admin"];               // only these approve or reject
@@ -157,6 +157,7 @@ function doPost(e) {
       scoreBid:       () => scoreBid_(me, b.bidId, b.score, b.comment),
       awardTender:    () => awardTender_(me, b.id, b.bidId, b.note),
       cancelTender:   () => cancelTender_(me, b.id, b.reason),
+      auditLog:       () => auditLog_(me, b.limit),
       saveUser:       () => saveUser_(me, b.user || {}),
       toggleUser:     () => toggleUser_(me, b.target)
     };
@@ -212,6 +213,14 @@ function num_(v) { const n = Number(String(v ?? "").replace(/[, ]/g, "")); retur
 function txt_(v, max) { return String(v ?? "").trim().slice(0, max || 500); }
 function stamp_() { return Utilities.formatDate(new Date(), TZ, "d MMM yyyy HH:mm"); }
 function newId_(prefix) { return prefix + "-" + Utilities.formatDate(new Date(), TZ, "yyMMdd") + "-" + Math.random().toString(36).slice(2, 6).toUpperCase(); }
+// The Finance audit trail, newest first — Finance Manager and admin only
+function auditLog_(me, limit) {
+  if (!APPROVERS.includes(me.Role)) return deny_();
+  const sh = sh_("Audit"); if (!sh || sh.getLastRow() < 2) return { ok: true, rows: [] };
+  const n = Math.min(Number(limit) || 2000, 5000), last = sh.getLastRow(), from = Math.max(2, last - n + 1);
+  const v = sh.getRange(from, 1, last - from + 1, 5).getValues().reverse();
+  return { ok: true, rows: v.map(r => ({ when: r[0] instanceof Date ? r[0].getTime() : r[0], by: r[1], action: r[2], record: r[3], details: r[4] })) };
+}
 function audit_(me, action, record, details) { sh_("Audit").appendRow([new Date(), me.Name, action, record, details || ""]); }
 function writeRow_(sheet, row, obj) {
   const cols = COLS[sheet];

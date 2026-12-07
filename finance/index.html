@@ -103,7 +103,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-04i";
+const APP_VERSION = "2026-12-07a";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -193,6 +193,7 @@ function tabsList() {
   const t = [];
   if (isFin()) t.push(["overview", "🏦 Overview"]);
   D.departments.forEach(d => t.push([d, d]));
+  if (canApprove()) t.push(["audit", "🧾 Audit"]);
   if (me().role === "admin") t.push(["users", "👥 Users"]);
   return t;
 }
@@ -202,6 +203,7 @@ function paint() {
   $("depts").innerHTML = t.map(([k, l]) => `<button class="${k === dept ? "on" : ""}" onclick="setDept('${k}')">${esc(l)}${badge(k)}</button>`).join("");
   if (dept === "overview") return paintOverview();
   if (dept === "users") return paintUsers();
+  if (dept === "audit") return paintAuditTab();
   $("view").innerHTML = `<div class="secs">${SECS.map(([k, l]) => `<button class="${k === sec ? "on" : ""}" onclick="setSec('${k}')">${l}</button>`).join("")}</div>
     <div id="sec"></div>`;
   ({ invoices: paintInvoices, suppliers: paintSuppliers, requisitions: paintRequisitions, tenders: paintTenders, catalogue: paintCatalogue })[sec]();
@@ -1153,6 +1155,68 @@ async function toggleUser(n) {
   const r = await api("toggleUser", { target: n }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return toast(r.error);
   paintUsers();
+}
+
+// ---- Audit (Finance Manager + admin): every change in Finance, with who, when and what ----
+let auditRows = [], auditQ = "", auditAct = "All";
+async function paintAuditTab() {
+  $("view").innerHTML = `<div class="card"><h2>🧾 Finance audit log <button class="chip" onclick="paintAuditTab()">↻ Refresh</button></h2>
+    <p class="muted small" style="margin-top:0">Every approval, payment, query, removal, user change and tender step, with who did it and when. Nothing here can be edited or deleted.</p>
+    <input id="auFind" placeholder="Search: name, invoice, supplier, department…" value="${esc(auditQ)}" oninput="auditQ=this.value;paintAuditList()">
+    <div class="row" id="auActs" style="flex-wrap:wrap;gap:6px;margin-top:8px"></div>
+    <div class="row" style="gap:8px;margin-top:10px"><button class="chip" style="flex:1" onclick="downloadAudit('xlsx')">⬇ Excel</button>
+      <button class="chip" style="flex:1" onclick="downloadAudit('pdf')">⬇ PDF</button></div>
+    <small class="muted" id="auCount"></small><div id="auList" style="margin-top:8px"><p class="muted">Loading…</p></div></div>`;
+  const r = await api("auditLog", { limit: 3000 }).catch(() => ({ ok: false, error: "No connection." }));
+  if (!r.ok) return $("auList").innerHTML = `<p class="err">${esc(r.error)}</p>`;
+  auditRows = r.rows; paintAuditList();
+}
+const auditShown = () => { const q = auditQ.trim().toLowerCase();
+  return auditRows.filter(a => (auditAct === "All" || a.action === auditAct) && (!q || [a.by, a.action, a.record, a.details].join(" ").toLowerCase().includes(q))); };
+function paintAuditList() {
+  const acts = ["All", ...[...new Set(auditRows.map(a => a.action))].sort()];
+  $("auActs").innerHTML = acts.map(a => `<button class="chip" style="${a === auditAct ? "background:var(--brand);color:#111" : ""}" onclick="auditAct=${esc(JSON.stringify(a))};paintAuditList()">${esc(a)}</button>`).join("");
+  const list = auditShown(), red = /remov|reject|block|cancel|off/i;
+  $("auCount").textContent = `${list.length} entr${list.length === 1 ? "y" : "ies"}`;
+  $("auList").innerHTML = list.length ? list.slice(0, 300).map(a => `<div class="att" style="display:block">
+      <b style="color:${red.test(a.action) ? "var(--stop)" : "var(--text)"}">${esc(a.action)}</b> · ${esc(a.record)}
+      ${a.details ? `<div class="small">${esc(a.details)}</div>` : ""}
+      <small class="muted">${a.when ? new Date(a.when).toLocaleString("en-GB") : ""} · ${esc(a.by)}</small></div>`).join("") +
+      (list.length > 300 ? `<p class="muted small">Showing 300 — download for all ${list.length}.</p>` : "")
+    : `<p class="muted">${auditRows.length ? "Nothing matches." : "No changes logged yet."}</p>`;
+}
+function addScript(src) { return new Promise((ok, fail) => { const sc = document.createElement("script"); sc.src = src; sc.onload = ok;
+  sc.onerror = () => fail(new Error("Couldn't load the download tool — check the connection.")); document.head.appendChild(sc); }); }
+async function downloadAudit(kind) {
+  const list = auditShown();
+  if (!list.length) return toast("Nothing to download.");
+  const head = ["When", "By", "Action", "Record", "Details"], stamp = new Date().toISOString().slice(0, 10);
+  const scope = (auditAct === "All" ? "All actions" : auditAct) + (auditQ.trim() ? ` · search “${auditQ.trim()}”` : "");
+  const sub = `Downloaded ${new Date().toLocaleString("en-GB")} by ${me().name} · ${list.length} entries`;
+  const row = a => [a.when ? new Date(a.when).toLocaleString("en-GB") : "", a.by, a.action, a.record, a.details];
+  toast("Preparing " + (kind === "pdf" ? "PDF" : "Excel") + "…");
+  try {
+    if (kind === "xlsx") {
+      if (!window.XLSX) await addScript("https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js");
+      const ws = XLSX.utils.aoa_to_sheet([["ZCL Finance audit log — " + scope], [sub], [], head,
+        ...list.map(a => { const r = row(a); if (a.when) r[0] = new Date(a.when); return r; })], { cellDates: true });
+      ws["!cols"] = [18, 18, 18, 30, 60].map(w => ({ wch: w }));
+      for (let i = 0; i < list.length; i++) { const c = ws[XLSX.utils.encode_cell({ r: 4 + i, c: 0 })]; if (c) c.z = "dd/mm/yyyy hh:mm"; }
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Audit log");
+      XLSX.writeFile(wb, `ZCL-Finance-Audit_${stamp}.xlsx`, { cellDates: true });
+    } else {
+      if (!window.jspdf) await addScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+      if (!window.jspdf.jsPDF.API.autoTable) await addScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js");
+      const doc = new jspdf.jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+      doc.setFontSize(14); doc.text("ZCL Finance audit log — " + scope, 40, 40);
+      doc.setFontSize(9); doc.setTextColor(110); doc.text(sub, 40, 56);
+      doc.autoTable({ head: [head], body: list.map(row), startY: 68, margin: { left: 40, right: 40 },
+        styles: { fontSize: 8, cellPadding: 3, overflow: "linebreak" }, headStyles: { fillColor: [30, 41, 59] },
+        columnStyles: { 0: { cellWidth: 90 }, 1: { cellWidth: 90 }, 2: { cellWidth: 90 }, 3: { cellWidth: 130 } },
+        didDrawPage: () => { doc.setFontSize(8); doc.setTextColor(140); doc.text("Page " + doc.internal.getNumberOfPages(), doc.internal.pageSize.getWidth() - 80, doc.internal.pageSize.getHeight() - 20); } });
+      doc.save(`ZCL-Finance-Audit_${stamp}.pdf`);
+    }
+  } catch (e) { toast(e.message || "Download failed."); }
 }
 
 $("lPin").addEventListener("keydown", e => { if (e.key === "Enter") signIn(); });
