@@ -374,15 +374,17 @@ function setStatus_(me, kind, id, status, note, extra) {
     }
   } else if (["Approved", "Rejected"].includes(status)) { o["Decided by"] = me.Name; o.Decided = new Date(); }
   writeRow_(sheet, r._row, o);
-  // Email: approved invoices go to the Finance team to pay; queries and rejections go back to whoever submitted it
+  // Emails: approvals go to the Finance Manager, CFO and the head of the department; approved invoices go to the
+  // Finance team to pay; and whoever raised it hears about every stage
   const what = (kind === "invoice" ? "Invoice " + (r["Invoice number"] || id) + " from " + r.Supplier : "Requisition: " + r.Title) + " (" + r.Department + ")";
-  // Every approval also goes to the Finance Manager and the CFO
-  if (status === "Approved") notify_(["finmanager", "cfo"], "", "Approved: " + what, me.Name + " approved " + what +
-    (kind === "invoice" ? " for " + r.Currency + " " + Number(r.Amount).toLocaleString() : r["Estimated amount"] ? " (estimated " + r.Currency + " " + Number(r["Estimated amount"]).toLocaleString() + ")" : "") +
-    " on " + stamp_() + (note ? ".\n\nNote: " + note : ".") + "\n\nSubmitted by " + (r["Created by"] || "—") + ".");
-  if (kind === "invoice" && status === "Approved") notify_(["finance"], "", "Approved — ready to pay: " + what, me.Name + " approved " + what + " for " + r.Currency + " " + Number(r.Amount).toLocaleString() + ".");
-  if (["Query raised", "Rejected"].includes(status) || (kind === "requisition" && status === "Approved"))
-    notify_(null, r["Created by"], status + ": " + what, me.Name + " marked " + what + " as " + status + (note ? ".\n\nNote: " + note : "."));
+  const amt = kind === "invoice" ? r.Currency + " " + Number(r.Amount).toLocaleString() : r["Estimated amount"] ? r.Currency + " " + Number(r["Estimated amount"]).toLocaleString() : "";
+  if (status === "Approved") {
+    const body = me.Name + " approved " + what + (amt ? " for " + amt : "") + " on " + stamp_() + (note ? ".\n\nNote: " + note : ".") + "\n\nRaised by " + (r["Created by"] || "—") + ".";
+    notify_(["finmanager", "cfo"], "", "Approved: " + what, body);
+    notifyHead_(r.Department, "Approved: " + what, body, r["Created by"]);
+  }
+  if (kind === "invoice" && status === "Approved") notify_(["finance"], "", "Approved — ready to pay: " + what, me.Name + " approved " + what + " for " + amt + ".");
+  tellRaiser_(me, r, kind, status, what, note, o);
   audit_(me, "Status", (kind === "invoice" ? "Invoice " : "Requisition ") + id, r.Status + " → " + status + (note ? " · " + note : "") +
     (o["Payment ref"] && status === "Paid" ? " · ref " + o["Payment ref"] : ""));
   return { ok: true };
@@ -696,6 +698,7 @@ function awardTender_(me, id, bidId, note) {
   const req = rows_("Requisitions").find(r => r.ID === t["Requisition ID"]);
   if (req) writeRow_("Requisitions", req._row, Object.assign({}, req, { Supplier: bid.Supplier, Currency: bid.Currency, "Estimated amount": bid.Amount,
     Status: "Ordered", Updated: new Date(), "Updated by": me.Name }));
+  if (req) tellRaiser_(me, req, "requisition", "Ordered", "Requisition: " + req.Title + " (" + req.Department + ")", "", { Supplier: bid.Supplier, Currency: bid.Currency, "Estimated amount": bid.Amount });
   audit_(me, "Award tender", "Tender " + id + " (" + t.Title + ")", bid.Supplier + " · " + bid.Currency + " " + bid.Amount + (note ? " · " + note : ""));
   // Notices to every bidder (award / regret), like NeST's notice of intention to award
   rows_("Invites").filter(i => i["Tender ID"] === id && i.Email).forEach(i => {
@@ -974,13 +977,33 @@ function endorse_(me, kind, id, ok, note) {
     Updated: new Date(), "Updated by": me.Name }));
   const what = kind === "invoice" ? "Invoice " + (r["Invoice number"] || id) + " from " + r.Supplier : "Requisition: " + r.Title;
   audit_(me, ok ? "Endorse" : "Return to user", (kind === "invoice" ? "Invoice " : "Requisition ") + id, r.Department + (note ? " · " + note : ""));
-  if (ok) notify_(APPROVERS_ROLE_(), "", "To approve — " + r.Department + ": " + what, me.Name + " (head of " + r.Department + ") endorsed " + what + " — submitted by " + r["Created by"] + ".");
-  else notify_(null, r["Created by"], "Returned by your head of department: " + what, me.Name + " returned " + what + ".\n\nReason: " + note + "\n\nCorrect it and save — it goes back to your head.");
+  if (ok) {
+    notify_(APPROVERS_ROLE_(), "", "To approve — " + r.Department + ": " + what, me.Name + " (head of " + r.Department + ") endorsed " + what + " — submitted by " + r["Created by"] + ".");
+    if (r["Created by"] !== me.Name) notify_(null, r["Created by"], "Endorsed by your head of department: " + what, me.Name + " endorsed " + what + (note ? " (" + note + ")" : "") + ". It is now with the Finance Manager for approval.");
+  } else notify_(null, r["Created by"], "Returned by your head of department: " + what, me.Name + " returned " + what + ".\n\nReason: " + note + "\n\nCorrect it and save — it goes back to your head.");
   return { ok: true };
 }
-function notifyHead_(dept, subject, body) {
+// The person who raised an invoice or requisition hears about every stage (not when they made the change themselves)
+function tellRaiser_(me, r, kind, status, what, note, o) {
+  const who = r["Created by"];
+  if (!who || who === me.Name) return;
+  const thing = kind === "invoice" ? "invoice" : "requisition";
+  const line = {
+    "Submitted":    "It is now with the Finance Manager for approval.",
+    "Under review": "The finance team is reviewing it.",
+    "Query raised": "Finance has a query on it. Open it in ZCL Finance, correct it and save — it goes back for review.",
+    "Approved":     kind === "invoice" ? "It was approved by the Finance Manager. The finance team will now pay it." : "It was approved by the Finance Manager. Procurement can now go ahead.",
+    "Paid":         "It has been paid" + (o && o["Paid date"] ? " on " + Utilities.formatDate(new Date(o["Paid date"]), TZ, "d MMM yyyy") : "") + (o && o["Payment ref"] ? " (payment ref " + o["Payment ref"] + ")" : "") + ".",
+    "Rejected":     "It was rejected by the Finance Manager.",
+    "Returned":     "It was returned to you. Correct it and save.",
+    "Ordered":      "It has been ordered" + (o && o.Supplier ? " from " + o.Supplier + (o["Estimated amount"] ? " for " + o.Currency + " " + Number(o["Estimated amount"]).toLocaleString() : "") : "") + ".",
+    "Closed":       "It has been closed."
+  }[status] || "Its status is now " + status + ".";
+  notify_(null, who, status + ": your " + thing + " — " + what, me.Name + " updated your " + thing + " " + what + ".\n\n" + line + (note ? "\n\nNote: " + note : ""));
+}
+function notifyHead_(dept, subject, body, skip) {
   try {
-    const heads = rows_("Users").filter(u => u.Active === true && u.Role === "staff" && u.Department === dept && u.Email).map(u => u.Name);
+    const heads = rows_("Users").filter(u => u.Active === true && u.Role === "staff" && u.Department === dept && u.Email && u.Name !== skip).map(u => u.Name);
     heads.forEach(n => notify_(null, n, subject, body));
   } catch (e) { Logger.log("notifyHead failed: " + e); }
 }
