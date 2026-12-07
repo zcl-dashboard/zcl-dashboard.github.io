@@ -101,6 +101,7 @@ function doPost(e) {
       setStatus: () => setStatus_(me, b.id, b.status, b.note, b.extra || {}),
       removeInvoice: () => removeInvoice_(me, b.id, b.reason),
       listUsers: () => me.Role === "admin" ? { ok: true, users: users_().map(u => ({ name: u.Name, role: u.Role, active: u.Active })) } : deny_(),
+      auditLog: () => auditLog_(me, b.limit),
       saveUser: () => saveUser_(me, b.user),
       toggleUser: () => toggleUser_(me, b.target),
       listLinks: () => EDIT_ROLES.includes(me.Role) ? { ok: true, links: rows_("Links").map(l => ({ token: l.Token, transporter: l.Transporter,
@@ -155,6 +156,19 @@ function writeRow_(sh, row, obj) {
 function dueFrom_(invDate, days) {
   if (!(invDate instanceof Date) || days === "") return "";
   const d = new Date(invDate); d.setDate(d.getDate() + Number(days)); return d;
+}
+
+/* ---------- Audit log (admin + management): the History sheet, newest first, with each invoice's label ---------- */
+function auditLog_(me, limit) {
+  if (!["admin", "management"].includes(me.Role)) return deny_();
+  const sh = sh_("History"), last = sh.getLastRow();
+  if (last < 2) return { ok: true, rows: [] };
+  const n = Math.min(Number(limit) || 2000, 5000), from = Math.max(2, last - n + 1);
+  const v = sh.getRange(from, 1, last - from + 1, 7).getValues().reverse();
+  const label = {};   // removed invoices too, so old entries still say which invoice
+  rows_("Invoices").forEach(r => { if (r.ID) label[r.ID] = [r.Transporter, r["Invoice number"] ? "#" + r["Invoice number"] : ""].filter(Boolean).join(" ") + (r.Removed === true ? " (removed)" : ""); });
+  return { ok: true, rows: v.map(r => ({ when: ms_(r[0]), record: "Invoice " + r[1] + (label[r[1]] ? " · " + label[r[1]] : ""), by: r[2], action: r[3],
+    details: [r[4] || r[5] ? (r[4] || "—") + " → " + (r[5] || "—") : "", r[6] ? String(r[6]) : ""].filter(Boolean).join(" · ") })) };
 }
 
 /* ---------- Data ---------- */
