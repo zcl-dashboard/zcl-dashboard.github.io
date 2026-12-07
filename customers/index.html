@@ -319,6 +319,17 @@
       </div>
     </div>
 
+    <!-- AUDIT (admin + management): this app's own log -->
+    <div id="vAudit" class="hidden card">
+      <div class="row" style="justify-content:space-between"><h2>🧾 Customers audit log</h2><button class="chip" onclick="renderAudit()">↻ Refresh</button></div>
+      <p class="muted small" style="margin:0 0 8px">Every customer, contract, weekly volume, document, removal and account change: who did it and when.</p>
+      <input id="auFind" placeholder="Search: name, customer, contract, week…" oninput="auQ=this.value;paintAudit()">
+      <div class="chips" id="auActs" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:10px"><button class="chip" style="flex:1" onclick="downloadAudit('xlsx')">⬇ Excel</button>
+        <button class="chip" style="flex:1" onclick="downloadAudit('pdf')">⬇ PDF</button></div>
+      <p class="muted small" id="auCount"></p><div id="auList"><p class="muted">Loading…</p></div>
+    </div>
+
     <!-- TEAM -->
     <div id="vTeam" class="hidden">
       <div class="card">
@@ -487,13 +498,14 @@ function render() {
   const expCount = D.contracts.filter(k => ["exp", "soon"].includes(kState(k).k) && !hasNewer(k)).length + D.docs.filter(d => docState(d).rank < 2).length;
   const toClassify = D.customers.filter(c => !c.Relationship).length;
   const tabs = [["list", "👥 Customers"], ["classify", `🏷 To classify${toClassify ? " (" + toClassify + ")" : ""}`], ["vol", "📦 Weekly volumes"], ["dash", "📊 Commitment"], ["expiring", `⚠ Expiring${expCount ? " (" + expCount + ")" : ""}`]];
+  if (["admin", "management"].includes(s.role)) tabs.push(["audit", "🧾 Audit"]);
   if (s.role === "admin") tabs.push(["team", "🔑 Team"]);
   const active = ["detail", "profile", "import"].includes(view) ? "list" : view;
   $("tabs").innerHTML = tabs.map(([k, l]) => `<button class="chip ${k === active ? "on" : ""}" onclick="setView('${k}')">${l}</button>`).join("");
-  const V = { list: "vList", profile: "vProfile", detail: "vDetail", vol: "vVol", dash: "vDash", expiring: "vExpiring", import: "vImport", team: "vTeam", classify: "vClassify" };
+  const V = { list: "vList", profile: "vProfile", detail: "vDetail", vol: "vVol", dash: "vDash", expiring: "vExpiring", import: "vImport", team: "vTeam", classify: "vClassify", audit: "vAudit" };
   Object.values(V).forEach(id => $(id).classList.add("hidden"));
   $(V[view]).classList.remove("hidden");
-  ({ list: renderList, profile: renderProfile, detail: renderDetail, vol: renderVol, dash: renderDash, expiring: renderExpiring, team: renderTeam, classify: renderClassify }[view] || (() => {}))();
+  ({ list: renderList, profile: renderProfile, detail: renderDetail, vol: renderVol, dash: renderDash, expiring: renderExpiring, team: renderTeam, classify: renderClassify, audit: renderAudit }[view] || (() => {}))();
   document.querySelectorAll(".edit-only").forEach(e => e.classList.toggle("hidden", !canEdit()));
   document.querySelectorAll(".admin-only").forEach(e => e.classList.toggle("hidden", s.role !== "admin" || view !== "detail" || !curId));
 }
@@ -1095,6 +1107,64 @@ async function downloadTemplate() {
     "Contact person": "Jane Doe", Phone: "+260 970 000 000", Email: "logistics@example.com", "Account manager": "", Status: "Active", "Type of relationship": "ICD",
     "Contract number": "ZCL/C/2026/001", Service: "Transport", "Contract start": "01/01/2026", "Contract end": "31/12/2026", "TEUs per month": 40, Value: 120000, Currency: "USD", "Payment terms": "30 days" }]), "Customers");
   XLSX.writeFile(wb, "ZCL-Customers-import-template.xlsx");
+}
+
+/* ----- Audit (admin + management): who changed what, when ----- */
+let auRows = [], auQ = "", auAct = "All";
+async function renderAudit() {
+  $("auList").innerHTML = `<p class="muted">Loading…</p>`;
+  try {
+    const r = await api("auditLog", { limit: 3000 });
+    if (!r.ok) return $("auList").innerHTML = `<p class="muted">${esc(r.error)}</p>`;
+    auRows = r.rows; paintAudit();
+  } catch { $("auList").innerHTML = `<p class="muted">No connection.</p>`; }
+}
+const auShown = () => { const q = auQ.trim().toLowerCase();
+  return auRows.filter(a => (auAct === "All" || a.action === auAct) && (!q || [a.by, a.action, a.record, a.details].join(" ").toLowerCase().includes(q))); };
+function paintAudit() {
+  $("auActs").innerHTML = ["All", ...[...new Set(auRows.map(a => a.action))].sort()].map(a =>
+    `<button class="chip ${a === auAct ? "on" : ""}" onclick='auAct=${esc(JSON.stringify(a)).replace(/'/g, "&#39;")};paintAudit()'>${esc(a)}</button>`).join("");
+  const list = auShown(), red = /remov|deactivat|blacklist|suspend/i;
+  $("auCount").textContent = `${list.length} entr${list.length === 1 ? "y" : "ies"}`;
+  $("auList").innerHTML = list.length ? list.slice(0, 300).map(a => `<div style="padding:10px 0;border-bottom:1px solid var(--line)">
+      <b style="color:${red.test(a.action) ? "var(--stop, #e5484d)" : "inherit"}">${esc(a.action)}</b> · ${esc(a.record)}
+      ${a.details ? `<div class="small" style="word-break:break-word">${esc(a.details)}</div>` : ""}
+      <small class="muted" style="display:block">${a.when ? new Date(a.when).toLocaleString("en-GB") : ""} · ${esc(a.by)}</small></div>`).join("") +
+      (list.length > 300 ? `<p class="muted small">Showing 300 — download for all ${list.length}.</p>` : "")
+    : `<p class="muted">${auRows.length ? "Nothing matches." : "No changes logged yet."}</p>`;
+}
+const addScript = src => new Promise((ok, fail) => { const sc = document.createElement("script"); sc.src = src; sc.onload = ok;
+  sc.onerror = () => fail(new Error("Couldn't load the download tool — check the connection.")); document.head.appendChild(sc); });
+async function downloadAudit(kind) {
+  const list = auShown();
+  if (!list.length) return toast("Nothing to download.");
+  const head = ["When", "By", "Action", "Record", "Details"], stamp = new Date().toISOString().slice(0, 10);
+  const scope = (auAct === "All" ? "All actions" : auAct) + (auQ.trim() ? ` · search “${auQ.trim()}”` : "");
+  const sub = `Downloaded ${new Date().toLocaleString("en-GB")} by ${store.get(KEY).name} · ${list.length} entries`;
+  const row = a => [a.when ? new Date(a.when).toLocaleString("en-GB") : "", a.by, a.action, a.record, a.details];
+  toast("Preparing " + (kind === "pdf" ? "PDF" : "Excel") + "…");
+  try {
+    if (kind === "xlsx") {
+      if (!window.XLSX) await addScript("https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js");
+      const ws = XLSX.utils.aoa_to_sheet([["ZCL Customers audit log — " + scope], [sub], [], head,
+        ...list.map(a => { const r = row(a); if (a.when) r[0] = new Date(a.when); return r; })], { cellDates: true });
+      ws["!cols"] = [18, 18, 16, 36, 60].map(w => ({ wch: w }));
+      for (let i = 0; i < list.length; i++) { const c = ws[XLSX.utils.encode_cell({ r: 4 + i, c: 0 })]; if (c) c.z = "dd/mm/yyyy hh:mm"; }
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Audit log");
+      XLSX.writeFile(wb, `ZCL-Customers-Audit_${stamp}.xlsx`, { cellDates: true });
+    } else {
+      if (!window.jspdf) await addScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+      if (!window.jspdf.jsPDF.API.autoTable) await addScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js");
+      const doc = new jspdf.jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+      doc.setFontSize(14); doc.text("ZCL Customers audit log — " + scope, 40, 40);
+      doc.setFontSize(9); doc.setTextColor(110); doc.text(sub, 40, 56);
+      doc.autoTable({ head: [head], body: list.map(row), startY: 68, margin: { left: 40, right: 40 },
+        styles: { fontSize: 8, cellPadding: 3, overflow: "linebreak" }, headStyles: { fillColor: [30, 41, 59] },
+        columnStyles: { 0: { cellWidth: 90 }, 1: { cellWidth: 90 }, 2: { cellWidth: 70 }, 3: { cellWidth: 150 } },
+        didDrawPage: () => { doc.setFontSize(8); doc.setTextColor(140); doc.text("Page " + doc.internal.getNumberOfPages(), doc.internal.pageSize.getWidth() - 80, doc.internal.pageSize.getHeight() - 20); } });
+      doc.save(`ZCL-Customers-Audit_${stamp}.pdf`);
+    }
+  } catch (e) { toast(e.message || "Download failed."); }
 }
 
 /* ----- Team (admin) ----- */
