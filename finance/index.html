@@ -81,6 +81,9 @@
     <label>PIN</label><input id="lPin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="6">
     <div class="err" id="lErr"></div>
     <button class="btn" style="width:100%" id="lBtn" onclick="signIn()">Sign in</button>
+    <details style="margin-top:16px"><summary class="muted small" style="cursor:pointer">👀 Try the demo (sample data, nothing is saved)</summary>
+      <p class="muted small">See how ZCL Finance works with made-up suppliers, invoices, requisitions and tenders. Pick who you want to be:</p>
+      <div id="demoPeople" class="row" style="flex-wrap:wrap;gap:6px"></div></details>
   </div>
   <!-- First sign-in: choose own PIN -->
   <div class="card login hidden" id="pinCard">
@@ -94,6 +97,9 @@
 
   <!-- The app -->
   <div id="app" class="hidden">
+    <div id="demoBar" class="hidden" style="background:var(--warn);color:#111;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:14px">
+      <b>DEMO</b> — sample data only, nothing is saved. <a href="#" onclick="signOut();return false" style="color:#111;font-weight:700">Leave the demo</a> · switch to:
+      <select id="demoSwitch" onchange="startDemo(this.value)" style="width:auto;padding:4px 8px;font-size:14px;background:#fff;color:#111"></select></div>
     <div class="depts" id="depts"></div>
     <div id="view"></div>
   </div>
@@ -103,7 +109,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-07b";
+const APP_VERSION = "2026-12-07c";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -117,6 +123,7 @@ let toastT;
 function toast(t) { const el = $("toast"); el.textContent = t; el.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.add("hidden"), 3500); }
 async function api(action, data = {}) {
   const s = store.get("session", {});
+  if (s.demo) { await loadDemo(); window.ZCL_DEMO.signIn(s.name); return window.ZCL_DEMO.api(action, JSON.parse(JSON.stringify(data))); }
   const r = await fetch(API, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ action, name: s.name, pin: s.pin, ...data }) });
   return r.json();
 }
@@ -155,7 +162,26 @@ async function savePin() {
   const s = store.get("session"); s.pin = a; s.mustChange = false; store.set("session", s);
   $("p1").value = $("p2").value = ""; toast("PIN saved."); route();
 }
-function signOut() { store.del("session"); D = null; route(); }
+function signOut() { const wasDemo = store.get("session", {}).demo; store.del("session"); D = null; dept = ""; if (wasDemo) return location.reload(); route(); }
+
+// ---- Demo mode: sample data in the browser only (demo.js), never the real Sheet ----
+let demoLoading = null;
+function loadDemo() {
+  if (window.ZCL_DEMO) return Promise.resolve();
+  return demoLoading = demoLoading || new Promise((ok, fail) => { const sc = document.createElement("script");
+    sc.src = "demo.js?v=" + APP_VERSION; sc.onload = ok; sc.onerror = () => fail(new Error("Couldn't load the demo.")); document.head.appendChild(sc); });
+}
+const DEMO_ROLE = p => p.role === "staff" ? "Head of " + p.department : p.role === "user" ? p.department + " user" : ROLE_NAME[p.role];
+async function showDemoPeople() {
+  try { await loadDemo(); } catch { return; }
+  $("demoPeople").innerHTML = window.ZCL_DEMO.people.map(p => `<button class="chip" onclick="startDemo('${esc(p.name)}')">${esc(DEMO_ROLE(p))}<br><small class="muted">${esc(p.name)}</small></button>`).join("");
+}
+async function startDemo(name) {
+  await loadDemo();
+  const p = window.ZCL_DEMO.signIn(name);
+  store.set("session", { name: p.name, pin: "demo", role: p.role, department: p.department, mustChange: false, demo: true });
+  D = null; dept = ""; sec = "invoices"; route();
+}
 
 // ---- State ----
 let D = null;                                  // everything the server sent for this user
@@ -175,6 +201,10 @@ function route() {
   $("app").classList.toggle("hidden", !(s.role && !s.mustChange));
   $("outBtn").classList.toggle("hidden", !s.role);
   $("who").textContent = s.role ? `${s.name} · ${s.role === "staff" ? "Head of " + s.department : s.role === "user" ? s.department : ROLE_NAME[s.role] || s.role}` : "";
+  if (s.demo && !window.ZCL_DEMO) return loadDemo().then(route).catch(() => signOut());
+  $("demoBar").classList.toggle("hidden", !s.demo);
+  if (s.demo && window.ZCL_DEMO) $("demoSwitch").innerHTML = window.ZCL_DEMO.people.map(p => `<option value="${esc(p.name)}" ${p.name === s.name ? "selected" : ""}>${esc(DEMO_ROLE(p))} — ${esc(p.name)}</option>`).join("");
+  if (!s.role) showDemoPeople();
   if (s.role && !s.mustChange) load();
 }
 async function load() {
