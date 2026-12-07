@@ -31,8 +31,8 @@
 
 const ADMIN_NAME = "Kenny Rodgers";
 const DEPARTMENTS = ["IT", "HR", "Admin", "Technical", "Procurement", "Operations", "Commercial"];
-const ROLES = ["staff", "user", "finance", "finmanager", "admin"];   // staff = head of department; user = department staff
-const ALL_DEPTS = ["finance", "finmanager", "admin"];   // roles that see every department
+const ROLES = ["staff", "user", "finance", "finmanager", "cfo", "admin"];   // staff = head of department; user = department staff
+const ALL_DEPTS = ["finance", "finmanager", "cfo", "admin"];   // roles that see every department
 const APPROVERS = ["finmanager", "admin"];               // only these approve or reject
 
 const INV_STATUSES = ["Awaiting head", "Submitted", "Under review", "Query raised", "Approved", "Paid", "Rejected"];
@@ -162,6 +162,7 @@ function doPost(e) {
       toggleUser:     () => toggleUser_(me, b.target)
     };
     if (!A[b.action]) return out_({ ok: false, error: "Unknown action." });
+    if (me.Role === "cfo" && !CFO_CAN_.includes(b.action)) return out_({ ok: false, error: "The CFO account is view-only." });
     if (me["Must change PIN"] === true && !["login", "changePin"].includes(b.action)) return out_({ ok: false, error: "Choose your own PIN first." });
     return out_(A[b.action]());
   } catch (err) {
@@ -197,7 +198,9 @@ function auth_(name, pin) {
 }
 function seesAll_(me) { return ALL_DEPTS.includes(me.Role); }
 function canDept_(me, dept) { return seesAll_(me) || me.Department === dept; }
-function isFinance_(me) { return seesAll_(me); }
+function isFinance_(me) { return seesAll_(me) && me.Role !== "cfo"; }
+// The CFO sees every department, the overview and the audit log, and gets approval emails, but changes nothing
+const CFO_CAN_ = ["login", "changePin", "data", "file", "auditLog"];
 const isUser_ = me => me.Role === "user";
 const isHeadOf_ = (me, dept) => me.Role === "staff" && me.Department === dept;
 // Department users' submissions wait for their head; everyone else's go straight to the Finance Manager
@@ -215,7 +218,7 @@ function stamp_() { return Utilities.formatDate(new Date(), TZ, "d MMM yyyy HH:m
 function newId_(prefix) { return prefix + "-" + Utilities.formatDate(new Date(), TZ, "yyMMdd") + "-" + Math.random().toString(36).slice(2, 6).toUpperCase(); }
 // The Finance audit trail, newest first — Finance Manager and admin only
 function auditLog_(me, limit) {
-  if (!APPROVERS.includes(me.Role)) return deny_();
+  if (![...APPROVERS, "cfo"].includes(me.Role)) return deny_();
   const sh = sh_("Audit"); if (!sh || sh.getLastRow() < 2) return { ok: true, rows: [] };
   const n = Math.min(Number(limit) || 2000, 5000), last = sh.getLastRow(), from = Math.max(2, last - n + 1);
   const v = sh.getRange(from, 1, last - from + 1, 5).getValues().reverse();
@@ -373,6 +376,10 @@ function setStatus_(me, kind, id, status, note, extra) {
   writeRow_(sheet, r._row, o);
   // Email: approved invoices go to the Finance team to pay; queries and rejections go back to whoever submitted it
   const what = (kind === "invoice" ? "Invoice " + (r["Invoice number"] || id) + " from " + r.Supplier : "Requisition: " + r.Title) + " (" + r.Department + ")";
+  // Every approval also goes to the Finance Manager and the CFO
+  if (status === "Approved") notify_(["finmanager", "cfo"], "", "Approved: " + what, me.Name + " approved " + what +
+    (kind === "invoice" ? " for " + r.Currency + " " + Number(r.Amount).toLocaleString() : r["Estimated amount"] ? " (estimated " + r.Currency + " " + Number(r["Estimated amount"]).toLocaleString() + ")" : "") +
+    " on " + stamp_() + (note ? ".\n\nNote: " + note : ".") + "\n\nSubmitted by " + (r["Created by"] || "—") + ".");
   if (kind === "invoice" && status === "Approved") notify_(["finance"], "", "Approved — ready to pay: " + what, me.Name + " approved " + what + " for " + r.Currency + " " + Number(r.Amount).toLocaleString() + ".");
   if (["Query raised", "Rejected"].includes(status) || (kind === "requisition" && status === "Approved"))
     notify_(null, r["Created by"], status + ": " + what, me.Name + " marked " + what + " as " + status + (note ? ".\n\nNote: " + note : "."));

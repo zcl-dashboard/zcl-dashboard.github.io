@@ -103,7 +103,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-07a";
+const APP_VERSION = "2026-12-07b";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -162,10 +162,11 @@ let D = null;                                  // everything the server sent for
 let dept = store.get("dept", ""), sec = store.get("sec", "invoices");
 const SECS = [["invoices", "🧾 Invoices"], ["suppliers", "🤝 Suppliers"], ["requisitions", "📝 Requisitions"], ["tenders", "📣 Tenders"], ["catalogue", "🛒 Catalogue"]];
 const me = () => store.get("session", {});
-const isFin = () => ["finance", "finmanager", "admin"].includes(me().role);
+const isFin = () => ["finance", "finmanager", "cfo", "admin"].includes(me().role);
+const isCFO = () => me().role === "cfo";
 const canApprove = () => ["finmanager", "admin"].includes(me().role);
 const isHead = () => me().role === "staff", isUser = () => me().role === "user";
-const ROLE_NAME = { staff: "Head of department", user: "Department user", finance: "Finance team", finmanager: "Finance Manager", admin: "Admin" };
+const ROLE_NAME = { staff: "Head of department", user: "Department user", finance: "Finance team", finmanager: "Finance Manager", cfo: "CFO (view only)", admin: "Admin" };
 
 function route() {
   const s = me();
@@ -193,7 +194,7 @@ function tabsList() {
   const t = [];
   if (isFin()) t.push(["overview", "🏦 Overview"]);
   D.departments.forEach(d => t.push([d, d]));
-  if (canApprove()) t.push(["audit", "🧾 Audit"]);
+  if (canApprove() || isCFO()) t.push(["audit", "🧾 Audit"]);
   if (me().role === "admin") t.push(["users", "👥 Users"]);
   return t;
 }
@@ -210,7 +211,7 @@ function paint() {
 }
 // Finance sees how many items are waiting on them in each department
 function badge(d) {
-  if (!(isFin() || isHead()) || !D.departments.includes(d)) return "";
+  if (isCFO() || !(isFin() || isHead()) || !D.departments.includes(d)) return "";
   const n = waitingOnMe(d).length;
   return n ? ` <small style="background:var(--stop);color:#fff;border-radius:999px;padding:1px 7px;margin-left:4px">${n}</small>` : "";
 }
@@ -1121,12 +1122,12 @@ let users = [];
 async function paintUsers() {
   $("view").innerHTML = `<div class="card"><h2>Add or change an account</h2>
     <p class="muted small" style="margin-top:0">New accounts start with PIN 1234 and choose their own at first sign-in.
-      Add an email so they get alerts (new items to approve, approvals, queries). <b>Department users</b> submit and their <b>head of department</b> endorses; both see only their department · <b>Finance team</b> and <b>Finance Manager</b> see every department ·
+      Add an email so they get alerts (new items to approve, approvals, queries). <b>Department users</b> submit and their <b>head of department</b> endorses; both see only their department · <b>Finance team</b>, <b>Finance Manager</b> and <b>CFO</b> see every department (the CFO only views, and gets an email for every approval) ·
       only the <b>Finance Manager</b> approves.</p>
     <div class="grid2"><div><label>Full name</label><input id="uName" placeholder="First and last name"></div>
       <div><label>Role</label><select id="uRole" onchange="$('uDeptBox').classList.toggle('hidden', !['staff','user'].includes(this.value))">
         <option value="user">Department user (head endorses their items)</option><option value="staff">Head of department (one department)</option><option value="finance">Finance team (reviews &amp; pays)</option>
-        <option value="finmanager">Finance Manager (approves)</option><option value="admin">Admin</option></select></div>
+        <option value="finmanager">Finance Manager (approves)</option><option value="cfo">CFO (view only · gets approval emails)</option><option value="admin">Admin</option></select></div>
       <div id="uDeptBox"><label>Department</label><select id="uDept">${D.departments.map(d => `<option>${d}</option>`).join("")}</select></div>
       <div><label>Email (for alerts)</label><input id="uEmail" type="email" placeholder="name@zamcargo.co.tz"></div>
       <div><label>&nbsp;</label><label class="row" style="margin:0;color:var(--text)"><input type="checkbox" id="uReset" style="width:auto"> Reset PIN to 1234</label></div></div>
@@ -1218,6 +1219,24 @@ async function downloadAudit(kind) {
     }
   } catch (e) { toast(e.message || "Download failed."); }
 }
+
+// CFO is view-only: buttons that change something are stopped here (the server refuses them too)
+const VIEW_OK = /^\s*(setDept|setSec|jump|openFile|downloadAudit|paintAuditTab|auditAct|auditQ|invFilter|load|signOut|savePin|signIn|copyLink|catQ|paintAuditList|toggleDetails)\b/;
+document.addEventListener("click", e => {
+  if (!isCFO()) return;
+  const el = e.target.closest("#view [onclick]"); if (!el) return;
+  if (!VIEW_OK.test(el.getAttribute("onclick"))) { e.preventDefault(); e.stopImmediatePropagation(); toast("The CFO account is view-only."); }
+}, true);
+// …and hidden: only viewing, filters, files and downloads stay on the CFO's screen
+function viewOnly() {
+  if (!isCFO()) return;
+  const v = $("view");
+  v.querySelectorAll("[onclick]").forEach(el => { if (!VIEW_OK.test(el.getAttribute("onclick"))) el.style.display = "none"; });
+  v.querySelectorAll("summary").forEach(sm => { if (/^\s*(＋|⛔|✕|⬆|🗑)/.test(sm.textContent)) sm.parentElement.style.display = "none"; });
+  v.querySelectorAll("label.drop").forEach(el => el.style.display = "none");
+  v.querySelectorAll("details.item input, details.item select, details.item textarea").forEach(el => el.disabled = true);
+}
+new MutationObserver(() => viewOnly()).observe($("view"), { childList: true, subtree: true });
 
 $("lPin").addEventListener("keydown", e => { if (e.key === "Enter") signIn(); });
 route();
