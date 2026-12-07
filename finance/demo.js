@@ -160,9 +160,10 @@
     { ID: id("BID"), "Tender ID": T1.ID, Supplier: "Msasani Network Solutions Ltd", Currency: "TZS", Amount: 43800000, "Delivery (days)": 21, "Valid (days)": 90, Notes: "Includes 1-year maintenance", Submitted: ago(4) },
     { ID: id("BID"), "Tender ID": T1.ID, Supplier: "SecureVision East Africa", Currency: "TZS", Amount: 39950000, "Delivery (days)": 30, "Valid (days)": 90, Notes: "", Submitted: ago(3) },
     { ID: id("BID"), "Tender ID": T1.ID, Supplier: "Gate & Guard Systems", Currency: "TZS", Amount: 47200000, "Delivery (days)": 14, "Valid (days)": 60, Notes: "Premium cameras", Submitted: ago(3) },
-    { ID: id("BID"), "Tender ID": T2.ID, Supplier: "Pwani Hydraulics Ltd", Submitted: ago(1), sealed: true },
-    { ID: id("BID"), "Tender ID": T2.ID, Supplier: "Mbezi Heavy Equipment", Submitted: ago(1), sealed: true }
+    { ID: id("BID"), "Tender ID": T2.ID, Supplier: "Pwani Hydraulics Ltd", Currency: "TZS", Amount: 14100000, "Delivery (days)": 10, "Valid (days)": 60, Notes: "", Submitted: ago(1), sealed: true },
+    { ID: id("BID"), "Tender ID": T2.ID, Supplier: "Mbezi Heavy Equipment", Currency: "TZS", Amount: 15600000, "Delivery (days)": 7, "Valid (days)": 90, Notes: "", Submitted: ago(1), sealed: true }
   ];
+  BIDS.forEach(b => { const inv = INV_T.find(i => i["Tender ID"] === b["Tender ID"] && i.Supplier === b.Supplier); if (inv) b.Token = inv.Token; });
   const SCORES = [
     { "Bid ID": BIDS[0].ID, "Tender ID": T1.ID, Evaluator: "Neema Massawe", Score: 82, Comment: "Strong local support", When: ago(1) },
     { "Bid ID": BIDS[1].ID, "Tender ID": T1.ID, Evaluator: "Neema Massawe", Score: 76, Comment: "Cheapest; longer delivery", When: ago(1) },
@@ -208,6 +209,14 @@
 
   window.ZCL_DEMO = {
     people: PEOPLE,
+    // For "Load demo data" (admin): the same records, to put into the real Sheet — tagged DEMO, sealed bids with their prices
+    seedPayload() {
+      const strip = l => l.map(x => { const o = Object.assign({}, x); delete o.sealed; delete o.bidCount; return o; });
+      const out = {}; Object.keys(DB).forEach(k => out[k] = strip(DB[k]));
+      out.budgets = DB.budgets.map(b => Object.assign({}, b));
+      out.audit = AUD.slice();
+      return JSON.parse(JSON.stringify(out));
+    },
     signIn(name) { ME = PEOPLE.find(p => p.name === name) || PEOPLE[0]; return ME; },
     async api(action, d) {
       if (!ME) return { ok: false, error: "Pick who you want to be." };

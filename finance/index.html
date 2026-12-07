@@ -109,7 +109,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-07c";
+const APP_VERSION = "2026-12-07d";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -1162,7 +1162,14 @@ async function paintUsers() {
       <div><label>Email (for alerts)</label><input id="uEmail" type="email" placeholder="name@zamcargo.co.tz"></div>
       <div><label>&nbsp;</label><label class="row" style="margin:0;color:var(--text)"><input type="checkbox" id="uReset" style="width:auto"> Reset PIN to 1234</label></div></div>
     <div class="err" id="uErr"></div><button class="btn" onclick="saveUser()">Save account</button></div>
-    <div class="card"><h2>Accounts</h2><div id="uList"><p class="muted">Loading…</p></div></div>`;
+    <div class="card"><h2>Accounts</h2><div id="uList"><p class="muted">Loading…</p></div></div>
+    <div class="card"><h2>🧪 Demo data</h2>
+      <p class="muted small" style="margin-top:0">Fills Finance with sample suppliers, invoices, requisitions, budgets, plan, milestones, catalogue and tenders
+        across all departments, so everyone can see how it looks with their own sign-in. Every sample record has <b>DEMO</b> in its ID,
+        sends <b>no emails</b>, and is removed with one tap. Real records and real budgets are never touched.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" id="seedBtn" onclick="seedDemo()">Load demo data</button>
+        <button class="btn ghost" id="clearDemoBtn" onclick="clearDemo()">Remove demo data</button></div>
+      <div class="err" id="demoErr"></div></div>`;
   const r = await api("listUsers").catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return $("uList").innerHTML = `<p class="err">${esc(r.error)}</p>`;
   users = r.users;
@@ -1181,6 +1188,28 @@ async function saveUser() {
   const r = await api("saveUser", { user }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return $("uErr").textContent = r.error;
   toast("Account saved."); paintUsers();
+}
+async function seedDemo() {
+  const btn = $("seedBtn"); $("demoErr").textContent = ""; btn.disabled = true; btn.textContent = "Loading…";
+  try {
+    await loadDemo();
+    const r = await api("seedDemo", { db: window.ZCL_DEMO.seedPayload() });
+    if (!r.ok) return $("demoErr").textContent = r.error;
+    toast("Demo data loaded — " + Object.values(r.count).reduce((a, b) => a + b, 0) + " sample records."); D = null; dept = "overview"; load();
+  } catch (e) { $("demoErr").textContent = e.message || "No connection — nothing loaded."; }
+  finally { if ($("seedBtn")) { btn.disabled = false; btn.textContent = "Load demo data"; } }
+}
+async function clearDemo() {
+  const btn = $("clearDemoBtn");
+  if (!armOrConfirm(btn, "Tap again to remove all DEMO records")) return;
+  btn.disabled = true;
+  try {
+    const r = await api("clearDemo");
+    if (!r.ok) return $("demoErr").textContent = r.error;
+    const n = Object.values(r.removed).reduce((a, b) => a + b, 0);
+    toast(n ? `Removed ${n} demo records.` : "No demo data to remove."); D = null; load();
+  } catch { $("demoErr").textContent = "No connection — nothing removed."; }
+  finally { if ($("clearDemoBtn")) { btn.disabled = false; btn.textContent = "Remove demo data"; } }
 }
 async function toggleUser(n) {
   const r = await api("toggleUser", { target: n }).catch(() => ({ ok: false, error: "No connection." }));

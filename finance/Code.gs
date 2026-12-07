@@ -123,6 +123,8 @@ function doPost(e) {
     if (b.action === "raiseComplaint") return out_(raiseComplaint_(b.token, b.subject, b.details));
     const me = auth_(b.name, b.pin);
     if (!me) return out_({ ok: false, error: "Wrong name or PIN." });
+    // Demo records (IDs with "-DEMO") never send emails to real people
+    QUIET_ = /-DEMO/.test([b.id, b.bidId, b.item && (b.item.id || b.item["Supplier ID"] || b.item["Requisition ID"])].join(" "));
     const A = {
       login:          () => ({ ok: true, role: me.Role, department: me.Department, mustChange: me["Must change PIN"] === true }),
       changePin:      () => changePin_(me, b.newPin),
@@ -158,6 +160,8 @@ function doPost(e) {
       awardTender:    () => awardTender_(me, b.id, b.bidId, b.note),
       cancelTender:   () => cancelTender_(me, b.id, b.reason),
       auditLog:       () => auditLog_(me, b.limit),
+      seedDemo:       () => seedDemo_(me, b.db || {}),
+      clearDemo:      () => clearDemo_(me),
       saveUser:       () => saveUser_(me, b.user || {}),
       toggleUser:     () => toggleUser_(me, b.target)
     };
@@ -554,10 +558,61 @@ function setBlocked_(me, id, blocked, reason) {
   return { ok: true };
 }
 
+/* ---------- Demo data (admin): sample records in the real Sheet, all tagged DEMO, removable in one go ---------- */
+const DEMO_SHEETS_ = { suppliers: "Suppliers", invoices: "Invoices", requisitions: "Requisitions", files: "Files", budgets: "Budgets", quotes: "Quotes",
+  plan: "Plan", milestones: "Milestones", catalogue: "Catalogue", ratings: "Ratings", complaints: "Complaints", tenders: "Tenders", bids: "Bids",
+  invites: "Invites", scores: "Scores", clarifications: "Clarifications" };
+const isDemoRow_ = (sheet, r) => sheet === "Budgets" ? r["Updated by"] === "Demo data"
+  : /-DEMO/.test(String(r[COLS[sheet][0]])) || /^demo-/.test(String(r.Token || "")) || /-DEMO/.test(String(r["Bid ID"] || ""));
+function seedDemo_(me, db) {
+  if (me.Role !== "admin") return deny_();
+  if (rows_("Invoices").some(r => /-DEMO/.test(r.ID))) return { ok: false, error: "Demo data is already loaded. Remove it first to load it again." };
+  const val = v => typeof v === "number" && v > 1e12 ? new Date(v) : (v === undefined || v === null ? "" : v);   // timestamps → dates
+  const fy = fyOf_(new Date()), count = {};
+  Object.keys(DEMO_SHEETS_).forEach(k => {
+    const sheet = DEMO_SHEETS_[k], cols = COLS[sheet];
+    let list = (db[k] || []).slice(0, 200);
+    if (sheet === "Budgets") {   // never overwrite a real budget
+      const have = rows_("Budgets").map(b => b.Department + "|" + b["Financial year"]);
+      list = list.filter(b => !have.includes(b.Department + "|" + (b["Financial year"] || fy))).map(b => Object.assign({}, b, { "Updated by": "Demo data" }));
+    }
+    if (!list.length) return;
+    const vals = list.map(o => cols.map(c => val(o[c])));
+    const sh = sh_(sheet); sh.getRange(sh.getLastRow() + 1, 1, vals.length, cols.length).setValues(vals);
+    count[sheet] = vals.length;
+  });
+  const aud = (db.audit || []).slice(0, 200).map(a => [new Date(a.when), a.by, a.action, String(a.record) + " [DEMO]", a.details || ""]);
+  if (aud.length) { const sh = sh_("Audit"); sh.getRange(sh.getLastRow() + 1, 1, aud.length, 5).setValues(aud.reverse()); }
+  audit_(me, "Load demo data", "Demo records [DEMO]", Object.keys(count).map(k => k + " " + count[k]).join(", "));
+  return { ok: true, count };
+}
+function clearDemo_(me) {
+  if (me.Role !== "admin") return deny_();
+  const removed = {};
+  Object.keys(DEMO_SHEETS_).map(k => DEMO_SHEETS_[k]).concat(["Audit"]).forEach(sheet => {
+    const sh = sh_(sheet); if (!sh || sh.getLastRow() < 2) return;
+    const v = sh.getDataRange().getValues(), h = v[0];
+    const keep = [h], drop = v.slice(1).filter(row => {
+      const r = {}; h.forEach((k, j) => r[k] = row[j]);
+      const demo = sheet === "Audit" ? /\[DEMO\]|-DEMO/.test(String(r.Record)) && r.Action !== "Load demo data" && r.Action !== "Clear demo data" : isDemoRow_(sheet, r);
+      if (!demo) keep.push(row);
+      return demo;
+    }).length;
+    if (!drop) return;
+    sh.getRange(2, 1, sh.getLastRow() - 1, h.length).clearContent();
+    if (keep.length > 1) sh.getRange(1, 1, keep.length, h.length).setValues(keep);
+    removed[sheet] = drop;
+  });
+  audit_(me, "Clear demo data", "Demo records [DEMO]", Object.keys(removed).map(k => k + " " + removed[k]).join(", ") || "nothing to remove");
+  return { ok: true, removed };
+}
+
 /* ---------- Email alerts ---------- */
 function APPROVERS_ROLE_() { return ["finmanager"]; }
 // roles: send to every active user with one of these roles (and an email); name: send to that one person
+let QUIET_ = false;
 function notify_(roles, name, subject, body) {
+  if (QUIET_) return;
   try {
     let to = rows_("Users").filter(u => u.Active === true && u.Email && (roles ? roles.includes(u.Role) : u.Name === name)).map(u => String(u.Email).trim());
     // No Finance Manager email set yet → tell the admins instead, so nothing is missed
