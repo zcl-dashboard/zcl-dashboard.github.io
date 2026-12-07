@@ -379,11 +379,11 @@
     <!-- AUDIT (admin only): every removal, correction and comment, with who, when and why -->
     <div class="card" data-tabs="audit">
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <b>🧾 ZCL audit log</b> <button class="chip" onclick="renderAudit()">↻ Refresh</button>
+        <b>🧾 Ops audit log</b> <button class="chip" onclick="renderAudit()">↻ Refresh</button>
       </div>
-      <small class="muted">Changes across all ZCL apps — Ops, Transporters, Customers, Invoices and Finance: who did what, when and why.
-        Each app also keeps its own log in its Sheet.</small>
-      <div class="chips" id="auditApps" style="margin-top:8px"></div>
+      <small class="muted">Every change in Ops Work Orders — removals, corrections, comments and clear-outs: who did what, when and why.
+        Each ZCL app keeps its own audit log.</small>
+      <div class="chips hidden" id="auditApps" style="margin-top:8px"></div>
       <input id="auditFind" placeholder="Search: name, order, customer, reason…" style="margin-top:8px" oninput="paintAudit()">
       <div style="display:flex;gap:8px;margin-top:8px">
         <button class="chip" style="flex:1" onclick="downloadAudit('xlsx')">⬇ Excel</button>
@@ -2128,9 +2128,9 @@ async function renderAudit() {
   try {
     const r = await api("auditLog", { limit: 1000 });
     if (!r.ok) return $("auditList").innerHTML = `<p class="muted">${esc(r.error)}</p>`;
-    auditRows = r.rows.map(a => a.length > 8 ? a : [...a, "Ops"]);
-    auditApps = r.apps || [...new Set(auditRows.map(a => a[8]))];
-    if (r.problems && r.problems.length) toast("Couldn't read: " + r.problems.join("; "));
+    // Ops shows only its own log — every app keeps its own audit
+    auditRows = r.rows.map(a => a.length > 8 ? a : [...a, "Ops"]).filter(a => a[8] === "Ops");
+    auditApps = []; auditApp = "All";
     paintAudit();
   } catch { $("auditList").innerHTML = `<p class="muted">No connection.</p>`; }
 }
@@ -2141,12 +2141,10 @@ function auditShown() {
 }
 const APP_COLOR = { Ops: "#f5a524", Transporters: "#3b82f6", Customers: "#22c55e", Invoices: "#a855f7", Finance: "#ec4899" };
 function paintAudit() {
-  chips($("auditApps"), ["All", ...auditApps], auditApp, v => { auditApp = v; paintAudit(); });
   const list = auditShown();
   const color = { Remove: "var(--stop)", Removed: "var(--stop)", "Clear all": "var(--stop)" };
-  $("auditCount").textContent = `${list.length} entr${list.length === 1 ? "y" : "ies"}${auditApp !== "All" ? " in " + auditApp : ""}`;
+  $("auditCount").textContent = `${list.length} entr${list.length === 1 ? "y" : "ies"}`;
   $("auditList").innerHTML = list.length ? list.slice(0, 300).map(a => `<div class="job" style="display:block;font-size:14px">
-      <small style="color:${APP_COLOR[a[8]] || "var(--muted)"};font-weight:700">${esc(a[8])}</small>
       <b style="color:${color[a[2]] || "var(--text)"}">${esc(a[2])}</b> · ${esc(a[3])} ${a[4] ? "· " + esc(a[4]) : ""}<br>
       ${a[5] || a[6] ? `<span class="muted">${esc(a[5]) || "—"} → ${esc(a[6]) || "—"}</span><br>` : ""}
       <small class="muted">${new Date(a[0]).toLocaleString("en-GB")} · ${esc(a[1])}${a[7] ? ` · “${esc(a[7])}”` : ""}</small></div>`).join("") +
@@ -2154,7 +2152,7 @@ function paintAudit() {
     : `<p class="muted">${auditRows.length ? "Nothing matches." : "No changes yet."}</p>`;
 }
 // Download what's shown (app chip + search) as Excel or PDF
-const AUDIT_HEAD = ["When", "App", "By", "Action", "Record", "Field", "Old value", "New value", "Reason / details"];
+const AUDIT_HEAD = ["When", "By", "Action", "Record", "Field", "Old value", "New value", "Reason / details"];
 function loadPDF() {
   if (window.jspdf && window.jspdf.jsPDF.API.autoTable) return Promise.resolve();
   const add = src => new Promise((ok, fail) => { const sc = document.createElement("script"); sc.src = src; sc.onload = ok;
@@ -2166,27 +2164,27 @@ async function downloadAudit(kind) {
   const list = auditShown();
   if (!list.length) return toast("Nothing to download.");
   const stamp = new Date().toISOString().slice(0, 10), who = store.get("session").name;
-  const scope = (auditApp === "All" ? "All apps" : auditApp) + (($("auditFind").value || "").trim() ? ` · search “${$("auditFind").value.trim()}”` : "");
-  const name = `ZCL-Audit-Log_${auditApp === "All" ? "All" : auditApp}_${stamp}`;
-  const row = a => [new Date(a[0]).toLocaleString("en-GB"), a[8], a[1], a[2], a[3], a[4], a[5], a[6], a[7]];
+  const scope = "Ops Work Orders" + (($("auditFind").value || "").trim() ? ` · search “${$("auditFind").value.trim()}”` : "");
+  const name = `ZCL-Ops-Audit_${stamp}`;
+  const row = a => [new Date(a[0]).toLocaleString("en-GB"), a[1], a[2], a[3], a[4], a[5], a[6], a[7]];
   toast("Preparing " + (kind === "pdf" ? "PDF" : "Excel") + "…");
   try {
     if (kind === "xlsx") {
       await loadXLSX();
-      const ws = XLSX.utils.aoa_to_sheet([["ZCL audit log — " + scope], [`Downloaded ${new Date().toLocaleString("en-GB")} by ${who} · ${list.length} entries`], [],
+      const ws = XLSX.utils.aoa_to_sheet([["ZCL Ops audit log — " + scope], [`Downloaded ${new Date().toLocaleString("en-GB")} by ${who} · ${list.length} entries`], [],
         AUDIT_HEAD, ...list.map(a => { const r = row(a); r[0] = new Date(a[0]); return r; })], { cellDates: true });
-      ws["!cols"] = [18, 13, 18, 16, 34, 16, 22, 22, 40].map(w => ({ wch: w }));
+      ws["!cols"] = [18, 18, 16, 34, 16, 22, 22, 40].map(w => ({ wch: w }));
       for (let i = 0; i < list.length; i++) { const c = ws[XLSX.utils.encode_cell({ r: 4 + i, c: 0 })]; if (c) c.z = "dd/mm/yyyy hh:mm"; }
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Audit log");
       XLSX.writeFile(wb, name + ".xlsx", { cellDates: true });
     } else {
       await loadPDF();
       const doc = new jspdf.jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
-      doc.setFontSize(14); doc.text("ZCL audit log — " + scope, 40, 40);
+      doc.setFontSize(14); doc.text("ZCL Ops audit log — " + scope, 40, 40);
       doc.setFontSize(9); doc.setTextColor(110); doc.text(`Downloaded ${new Date().toLocaleString("en-GB")} by ${who} · ${list.length} entries`, 40, 56);
       doc.autoTable({ head: [AUDIT_HEAD], body: list.map(row), startY: 68, margin: { left: 40, right: 40 },
         styles: { fontSize: 7.5, cellPadding: 3, overflow: "linebreak" }, headStyles: { fillColor: [30, 41, 59] },
-        columnStyles: { 0: { cellWidth: 70 }, 1: { cellWidth: 55 }, 2: { cellWidth: 65 }, 3: { cellWidth: 60 } },
+        columnStyles: { 0: { cellWidth: 70 }, 1: { cellWidth: 70 }, 2: { cellWidth: 60 } },
         didDrawPage: d => { doc.setFontSize(8); doc.setTextColor(140); doc.text("Page " + doc.internal.getNumberOfPages(), doc.internal.pageSize.getWidth() - 80, doc.internal.pageSize.getHeight() - 20); } });
       doc.save(name + ".pdf");
     }
@@ -2390,7 +2388,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-04i";
+const APP_VERSION = "2026-12-07a";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
