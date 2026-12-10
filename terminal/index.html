@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>ZCL Terminal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work — depot operations tool for gate clerks, yard planners, finance
+   IDEA a port departure board / yard plan: strict grid, hanging numerals, red for attention
+   PICTURE the yard map — every block drawn as bays of stacked boxes, coloured by dwell time
+   COLOUR white ground, black ink, signal red #e4002b, one grey; night #0e0e0e
+   TYPE Archivo 112 wt 800 display + Archivo text
+   LAYOUT title + tabs on top; overview = KPI strip then full-width yard map; other tabs = form beside log */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--mut:light-dark(#6b6b6b,#9a9a9a);--line:light-dark(#d9d9d9,#2c2c2c);--soft:light-dark(#f3f3f3,#191919);--red:#e4002b;--amb:light-dark(#f2a900,#f2b630);--ok:light-dark(#1f1f1f,#e8e8e8);--box:light-dark(#9a9a9a,#5c5c5c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Archivo,system-ui,sans-serif;margin:0;overflow-x:clip}
+.band{padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+header{border-top:8px solid var(--ink);padding-block:18px 0}
+.top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px}
+h1{font-stretch:112%;font-weight:800;font-size:clamp(30px,5vw,46px);line-height:1.02;letter-spacing:-.02em;margin:0}
+h1 small{display:block;font-size:15px;font-weight:500;letter-spacing:0;color:var(--mut);margin-top:6px}
+.clock{font-stretch:112%;font-weight:700;font-size:28px;font-variant-numeric:tabular-nums;white-space:nowrap}
+nav{display:flex;gap:0;overflow-x:auto;margin-top:16px;border-bottom:2px solid var(--ink)}
+nav button{all:unset;cursor:pointer;padding:12px 16px;font-weight:600;white-space:nowrap;border-bottom:4px solid transparent;margin-bottom:-2px}
+nav button[aria-selected=true]{border-color:var(--red)}
+nav button:hover{background:var(--soft)}
+main{padding-block:22px 48px}
+h2{font-stretch:112%;font-weight:800;font-size:24px;letter-spacing:-.01em;margin:0 0 12px}
+h3{font-size:16px;margin:0 0 10px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));border-top:2px solid var(--ink);margin-bottom:26px}
+.kpi{padding:12px 14px 14px 0;border-bottom:1px solid var(--line)}
+.kpi b{display:block;font-stretch:112%;font-weight:800;font-size:clamp(30px,4vw,44px);line-height:1;font-variant-numeric:tabular-nums}
+.kpi span{color:var(--mut);font-size:13px}
+.kpi.red b{color:var(--red)}
+.yard{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:22px 28px}
+.blk{border-top:2px solid var(--ink);padding-top:8px}
+.blk header{all:unset;display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+.blk header b{font-stretch:112%;font-size:30px;font-weight:800;line-height:1}
+.bays{display:grid;gap:3px;align-items:end;border-bottom:3px solid var(--ink)}
+.bay{display:flex;flex-direction:column-reverse;gap:2px;height:100%}
+.c{height:calc(100% / var(--t) - 2px);background:var(--box);border-radius:1px;cursor:pointer;border:0;padding:0}
+.c.w{background:var(--amb)}.c.o{background:var(--red)}.c.h{background:repeating-linear-gradient(45deg,var(--ink) 0 3px,var(--box) 3px 6px)}
+.c:hover,.c:focus-visible{outline:2px solid var(--ink);outline-offset:1px}
+.baynums{display:grid;gap:3px;font-size:11px;color:var(--mut);text-align:center;margin-top:4px}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:13px;color:var(--mut);margin:16px 0 0}
+.legend i{display:inline-block;width:14px;height:10px;margin-right:6px;vertical-align:-1px;background:var(--box)}
+.y3{position:relative;height:clamp(360px,62vh,640px);background:var(--soft);border-top:2px solid var(--ink);overflow:hidden}
+.y3 canvas{display:block;width:100%!important;height:100%!important}
+.y3bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:12px}
+.split{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:32px;align-items:start}
+@media(max-width:820px){.split{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--soft);padding:18px;border-top:4px solid var(--ink)}
+label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px}
+input,select{width:100%;font:inherit;font-size:16px;padding:9px 10px;border:1px solid var(--mut);background:var(--bg);color:var(--ink);border-radius:2px}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.btn{font:inherit;font-weight:700;padding:11px 16px;border:2px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer;border-radius:2px;min-height:44px}
+.btn.alt{background:transparent;color:var(--ink)}
+.btn.red{background:var(--red);border-color:var(--red);color:#fff}
+.btn:hover{filter:brightness(1.15)}
+.seg{display:flex;border:2px solid var(--ink);margin-bottom:6px}
+.seg button{flex:1;font:inherit;font-weight:700;padding:9px;border:0;background:transparent;color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.msg{margin-top:12px;font-weight:600;min-height:1.4em}.msg.err{color:var(--red)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:12px;color:var(--mut);font-weight:600;border-bottom:2px solid var(--ink);padding:8px 8px 6px 0;white-space:nowrap}
+td{border-bottom:1px solid var(--line);padding:8px 8px 8px 0;vertical-align:top}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mono{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.tag{display:inline-block;font-size:12px;font-weight:700;padding:1px 7px;border:1px solid currentColor;white-space:nowrap}
+.tag.red{color:var(--red)}.tag.amb{color:light-dark(#a06d00,var(--amb))}
+.tools{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:14px}
+.tools>*{flex:1 1 160px}.tools .btn{flex:0 0 auto}
+.inv{border:2px solid var(--ink);padding:20px;margin-top:18px}
+.inv .tot{font-stretch:112%;font-weight:800;font-size:34px;text-align:right}
+.card{border-top:4px solid var(--red);padding:16px 0}
+.card .big{font-stretch:112%;font-weight:800;font-size:clamp(30px,6vw,52px);line-height:1}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:12px;margin-top:14px}
+.facts div span{display:block;font-size:12px;color:var(--mut)}
+.note{color:var(--mut);font-size:13px;margin-top:22px}
+dialog{border:2px solid var(--ink);background:var(--bg);color:var(--ink);padding:20px;max-width:min(420px,92vw)}
+dialog::backdrop{background:rgb(0 0 0/.4)}
+.imap{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0 12px}
+.eq{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+.eqc{border-top:2px solid var(--ink);padding-top:10px}
+.eqc .st{font-weight:800;font-size:20px}
+.meter{height:8px;background:var(--line);margin:8px 0 4px}.meter i{display:block;height:100%;background:var(--ink)}
+.meter i.red{background:var(--red)}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);color:var(--mut);font-size:12px}}
+</style>
+</head>
+<body>
+
+<header class="band">
+  <div class="top">
+    <h1>ZCL Terminal<small>Zambia Cargo &amp; Logistics · Dar es Salaam depot</small></h1>
+    <div class="clock" id="clock"></div>
+  </div>
+  <nav role="tablist" id="tabs"></nav>
+</header>
+<main class="band" id="main"></main>
+<dialog id="dlg"><div id="dlgBody"></div><p style="margin:16px 0 0"><button class="btn alt" id="dlgClose">Close</button></p></dialog>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+{
+/* Yard layout now lives in saved state (S.layout) so it can be edited in Yard setup instead of being fixed in code */
+const LAYOUT0=[{b:'A',use:'Full',bays:12,tiers:4},{b:'B',use:'Full',bays:12,tiers:4},{b:'C',use:'Full',bays:10,tiers:4},{b:'D',use:'Empty',bays:14,tiers:6},{b:'E',use:'Empty',bays:10,tiers:6},{b:'F',use:'Reefer',bays:6,tiers:3}];
+const blk=b=>S.layout.find(x=>x.b===b);
+const capacity=()=>S.layout.reduce((s,x)=>s+x.bays*x.tiers,0);
+const TABS=[['overview','Overview'],['gate','Gate'],['yard','Yard'],['billing','Billing'],['equipment','Equipment'],['portal','Customer lookup']];
+const CUSTOMERS=[['Copperline Mining','ICD'],['Lusaka Agro Traders','CFS'],['Kafue Steel Ltd','ICD'],['Ndola Beverages','CFS'],['Mpika Haulage','Transporter']];
+const LINES=['MSC','Maersk','CMA CGM','Hapag-Lloyd','ONE'];
+const DEF_TARIFF={free:7,s20:5,s40:10,lift20:45,lift40:70,reefer:25};
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad=n=>String(n).padStart(2,'0');
+const dstr=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const tstr=d=>`${dstr(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const parseT=s=>{const[a,b='00:00']=s.split(' ');const[y,m,d]=a.split('-').map(Number);const[h,mi]=b.split(':').map(Number);return new Date(y,m-1,d,h,mi)};
+const days=(a,b=new Date())=>Math.max(1,Math.ceil((b-parseT(a))/864e5));
+const money=n=>'$'+Math.round(n).toLocaleString('en-US');
+let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const pick=a=>a[Math.floor(rnd()*a.length)];
+
+function sample(){
+  seed=7;const now=new Date(),S={containers:[],moves:[],gone:[],tariff:{...DEF_TARIFF},equipment:[]};
+  const pre=['MSCU','MAEU','CMAU','HLXU','ONEU','TGHU','TCLU'];
+  S.layout=LAYOUT0.map(x=>({...x}));
+  for(const {b,use,bays,tiers} of S.layout)for(let bay=1;bay<=bays;bay++){
+    const h=Math.min(tiers,Math.floor(rnd()*(tiers+2.6)));
+    for(let t=1;t<=h;t++){
+      const [cust]=pick(CUSTOMERS),sz=use==='Reefer'?40:rnd()<.55?40:20,ty=use==='Reefer'?'RF':sz===40&&rnd()<.4?'HC':'GP';
+      const d=new Date(now-(rnd()**2.4*21+.2)*864e5);
+      const c={no:pick(pre)+String(Math.floor(1e6+rnd()*8999999)).slice(0,7),size:sz,type:ty,load:use==='Empty'?'Empty':'Full',customer:cust,line:pick(LINES),block:b,bay,tier:t,in:tstr(d),truck:'T '+(100+Math.floor(rnd()*899))+' '+pick(['DKA','DLB','EAC','BCX']),seal:'SL'+Math.floor(1e5+rnd()*9e5),hold:rnd()<.05};
+      S.containers.push(c);S.moves.push({t:c.in,kind:'IN',no:c.no,truck:c.truck,by:pick(['Gate clerk 1','Gate clerk 2'])});
+    }
+  }
+  for(let i=0;i<9;i++){const d=new Date(now-(rnd()*6+.1)*864e5),dd=new Date(d-(5+rnd()*15)*864e5),[cust]=pick(CUSTOMERS),sz=rnd()<.5?40:20;
+    const g={no:pick(pre)+Math.floor(1e6+rnd()*8999999),size:sz,type:'GP',load:'Full',customer:cust,line:pick(LINES),in:tstr(dd),out:tstr(d),truck:'T '+(100+Math.floor(rnd()*899))+' DKA'};
+    S.gone.push(g);S.moves.push({t:g.in,kind:'IN',no:g.no,truck:g.truck,by:'Gate clerk 1'},{t:g.out,kind:'OUT',no:g.no,truck:g.truck,by:'Gate clerk 2'})}
+  S.moves.sort((a,b)=>parseT(b.t)-parseT(a.t));
+  S.equipment=[
+    {id:'RS-01',kind:'Reach stacker',model:'Kalmar DRG450',st:'Working',op:'J. Banda',hrs:6120,svc:6250},
+    {id:'RS-02',kind:'Reach stacker',model:'Konecranes SMV 4531',st:'Down',op:'—',hrs:8710,svc:8700,issue:'Hydraulic leak on boom'},
+    {id:'FL-01',kind:'Forklift',model:'Toyota 8FD50 (5 t)',st:'Working',op:'P. Mwale',hrs:3305,svc:3500},
+    {id:'FL-02',kind:'Forklift',model:'Hyster H16XM (16 t)',st:'Idle',op:'—',hrs:4980,svc:5000},
+    {id:'ECH-01',kind:'Empty handler',model:'Hyster H22XM-12EC',st:'Working',op:'S. Phiri',hrs:2240,svc:2500}];
+  return S;
+}
+let S;try{S=JSON.parse(localStorage.getItem('zclTos'))}catch(e){}
+if(!S||!S.containers||!S.layout)S=sample();
+const save=()=>{try{localStorage.setItem('zclTos',JSON.stringify(S))}catch(e){}};
+let tab=(location.hash.slice(1)||'overview');if(!TABS.some(t=>t[0]===tab))tab='overview';
+const $=id=>document.getElementById(id);
+function syncCustomers(){for(const c of [...S.containers,...S.gone])if(c.customer&&!CUSTOMERS.some(x=>x[0]===c.customer))CUSTOMERS.push([c.customer,'None'])}
+syncCustomers();
+
+/* Excel import: finds the header row, guesses which column is which from its name, lets the user correct it, then loads rows into free yard slots */
+const FIELDS=[
+ ['no','Container no.',/(cont|cntr|ctnr).*(no|num|#|id)|^(container|cntr|ctnr|box ?no|unit ?no|equipment)$/i],
+ ['seal','Seal no.',/seal/i],
+ ['customer','Customer',/cust|client|consignee|shipper|owner|account/i],
+ ['line','Shipping line',/line|carrier|operator/i],
+ ['in','Gate-in date',/gate.?in|date.?in|in.?date|arriv|receiv|entry|^date/i],
+ ['truck','Truck',/truck|vehicle|reg|plate|horse/i],
+ ['slot','Yard location',/locat|slot|posit|yard|block|bay|stack/i],
+ ['size','Size',/size|length|ft|feet|teu/i],
+ ['type','Type',/type|iso/i],
+ ['load','Full / empty',/full|empty|f.?e\b|load|status/i]];
+let imp=null,impMsg='';
+function readBook(buf){
+  const wb=XLSX.read(buf,{cellDates:true});let best=null;
+  for(const name of wb.SheetNames){
+    const grid=XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:'',raw:true});
+    const hi=grid.findIndex(r=>r.filter(v=>String(v).trim()).length>=3&&r.some(v=>FIELDS[0][2].test(String(v).trim())));
+    const at=hi>=0?hi:grid.findIndex(r=>r.filter(v=>String(v).trim()).length>=3);
+    if(at<0)continue;
+    const headers=grid[at].map((h,i)=>String(h).trim()||'Column '+(i+1));
+    const rows=grid.slice(at+1).filter(r=>r.some(v=>String(v).trim())).map(r=>Object.fromEntries(headers.map((h,i)=>[h,r[i]??''])));
+    const cand={sheet:name,headers,rows,found:hi>=0};
+    if(hi>=0){best=cand;break}if(!best)best=cand;
+  }
+  if(!best)return null;
+  const used=new Set(),map={};
+  for(const [k,,re] of FIELDS){const h=best.headers.find(h=>!used.has(h)&&re.test(h));if(h){map[k]=h;used.add(h)}}
+  return{...best,map,replace:true};
+}
+function toDate(v){
+  if(v instanceof Date&&!isNaN(v))return v;
+  if(typeof v==='number'&&v>20000){const p=XLSX.SSF.parse_date_code(v);return new Date(p.y,p.m-1,p.d,p.H,p.M)}
+  const s=String(v).trim();let m;
+  if(m=s.match(/(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?/))return new Date(+m[1],m[2]-1,+m[3],+(m[4]||8),+(m[5]||0));
+  if(m=s.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})(?:\s+(\d{1,2}):(\d{2}))?/))return new Date(m[3].length===2?2000+ +m[3]:+m[3],m[2]-1,+m[1],+(m[4]||8),+(m[5]||0)); // day/month/year
+  return null}
+function toRec(r,map){
+  const g=k=>map[k]?String(r[map[k]]??'').trim():'';
+  const raw=g('size')+' '+g('type'),sz=raw.match(/45|40|20/),d=map.in?toDate(r[map.in]):null;
+  return{no:g('no').toUpperCase().replace(/[\s-]/g,''),size:sz?(sz[0]==='20'?20:40):40,
+    type:/HC|HQ|high/i.test(raw)?'HC':/RF|RE|reef/i.test(raw)?'RF':'GP',
+    load:/^(E|MT)\b|empty/i.test(g('load'))?'Empty':'Full',customer:g('customer')||'Unknown',line:g('line')||'—',
+    in:d&&d<=new Date()?tstr(d):'',truck:g('truck'),seal:g('seal'),slot:g('slot')}}
+function slotFrom(s){const m=s.toUpperCase().match(/([A-Z])\W*(\d{1,2})(?:\W+(\d))?/);const x=m&&blk(m[1]);if(!x)return null;
+  const bay=+m[2],st=slotOf(m[1],bay);if(bay<1||bay>x.bays||st.length>=x.tiers)return null;return{block:m[1],bay,tier:st.length+1}}
+function doImport(){
+  const now=tstr(new Date());let ok=0,dup=0,blank=0,full=0,noDate=0;
+  if(imp.replace){S.containers=[];S.gone=[];S.moves=[]}
+  for(const r of imp.rows){const c=toRec(r,imp.map);
+    if(!c.no){blank++;continue}
+    if(S.containers.some(x=>x.no===c.no)){dup++;continue}
+    const s=slotFrom(c.slot)||freeSlot('',c);if(!s){full++;continue}
+    if(!c.in){c.in=now;noDate++}
+    delete c.slot;Object.assign(c,s,{hold:false});S.containers.push(c);
+    S.moves.push({t:c.in,kind:'IN',no:c.no,truck:c.truck||'—',by:'Excel import'});ok++}
+  S.moves.sort((a,b)=>parseT(b.t)-parseT(a.t));syncCustomers();save();
+  impMsg=`Imported ${ok} containers from "${imp.sheet}".`+(dup?` ${dup} duplicates skipped.`:'')+(blank?` ${blank} rows without a container no. skipped.`:'')+(full?` ${full} didn't fit — the yard is full. Add blocks or bays in Yard setup.`:'')+(noDate?` ${noDate} had no readable gate-in date, so today was used.`:'');
+  imp=null;render()}
+function impPanel(){
+  if(!imp)return impMsg?`<p class="msg" role="status">${esc(impMsg)}</p>`:'';
+  const opt=k=>`<select data-map="${k}"><option value="">— not in file —</option>${imp.headers.map(h=>`<option ${imp.map[k]===h?'selected':''}>${esc(h)}</option>`).join('')}</select>`;
+  const prev=imp.rows.slice(0,5).map(r=>toRec(r,imp.map));
+  return`<div class="panel" style="margin-bottom:20px"><h3>Import from "${esc(imp.sheet)}" · ${imp.rows.length} rows</h3>
+  ${imp.found?'':'<p class="msg err">No container-number column recognised. Pick it below.</p>'}
+  <p class="note" style="margin:0 0 6px">Check each column matches. Fix any wrong guess with the dropdowns.</p>
+  <div class="imap">${FIELDS.map(([k,l])=>`<div><label>${l}</label>${opt(k)}</div>`).join('')}</div>
+  <h3 style="margin-top:16px">Preview</h3><div class="scroll"><table><thead><tr><th>Container</th><th>Size</th><th>Customer</th><th>Line</th><th>Gate in</th><th>Location</th></tr></thead><tbody>${
+   prev.map(c=>`<tr><td class="mono">${esc(c.no)||'<span class="tag red">blank</span>'}</td><td>${c.size}' ${c.type} ${c.load}</td><td>${esc(c.customer)}</td><td>${esc(c.line)}</td><td class="mono">${esc(c.in)||'<span class="tag amb">today</span>'}</td><td>${esc(c.slot)||'auto'}</td></tr>`).join('')}</tbody></table></div>
+  <label style="display:flex;gap:8px;align-items:center;font-weight:500;margin-top:12px"><input type="checkbox" id="xrep" style="width:auto" ${imp.replace?'checked':''}> Replace the sample data with this file</label>
+  <p style="margin:12px 0 0;display:flex;gap:10px;flex-wrap:wrap"><button class="btn red" id="xgo">Import ${imp.rows.length} rows</button><button class="btn alt" id="xno">Cancel</button></p></div>`}
+
+const dwellCls=c=>c.hold?'h':days(c.in)>14?'o':days(c.in)>S.tariff.free?'w':'';
+const slotOf=(b,bay)=>S.containers.filter(c=>c.block===b&&c.bay===bay).sort((x,y)=>x.tier-y.tier);
+/* Allocation: preferred block first, then blocks meant for this kind of box (full / empty / reefer), then anywhere */
+function freeSlot(pref,c){const use=c?(c.type==='RF'?'Reefer':c.load==='Empty'?'Empty':'Full'):null;
+  const order=[...S.layout].sort((x,y)=>(y.b===pref)-(x.b===pref)||(y.use===use)-(x.use===use));
+  for(const {b,bays,tiers} of order)for(let bay=1;bay<=bays;bay++){const s=slotOf(b,bay);if(s.length<tiers)return{block:b,bay,tier:s.length+1}}return null}
+function charges(c,end=new Date()){const t=S.tariff,d=c.out?days(c.in,parseT(c.out)):days(c.in,end),ch=Math.max(0,d-t.free);
+  const storage=ch*(c.size===40?t.s40:t.s20),lifts=(c.out?2:1)*(c.size===40?t.lift40:t.lift20),reefer=c.type==='RF'?d*t.reefer:0;
+  return{d,ch,storage,lifts,reefer,total:storage+lifts+reefer}}
+
+function renderTabs(){$('tabs').innerHTML=TABS.map(([k,l])=>`<button role="tab" aria-selected="${k===tab}" data-t="${k}">${l}</button>`).join('')}
+$('tabs').onclick=e=>{const b=e.target.closest('button');if(b){tab=b.dataset.t;location.hash=tab}};
+addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(TABS.some(t=>t[0]===h)){tab=h;render()}});
+
+function yardMap(){return`<div class="yard">${S.layout.map(({b,use,bays,tiers})=>{const n=S.containers.filter(c=>c.block===b);const teu=n.reduce((s,c)=>s+c.size/20,0);
+  return`<div class="blk"><header><b>${esc(b)}</b><span class="mono">${esc(use)} · ${n.length}/${bays*tiers} · ${teu} TEU</span></header>
+  <div class="bays" style="grid-template-columns:repeat(${bays},minmax(0,1fr));height:${tiers*30}px;--t:${tiers}">${Array.from({length:bays},(_,i)=>`<div class="bay">${slotOf(b,i+1).map(c=>`<button class="c ${dwellCls(c)}" data-no="${esc(c.no)}" title="${esc(c.no)} · ${esc(c.customer)}" aria-label="${esc(c.no)}"></button>`).join('')}</div>`).join('')}</div>
+  <div class="baynums" style="grid-template-columns:repeat(${bays},minmax(0,1fr))">${Array.from({length:bays},(_,i)=>`<span>${pad(i+1)}</span>`).join('')}</div></div>`}).join('')}</div>
+  ${legendHtml('dwell')}`}
+const LINE_COL=['#c9a227','#4f9fd1','#2a5aa8','#e07b1a','#c2185b'];
+function legendHtml(mode){return mode==='line'?`<div class="legend">${LINES.map((l,i)=>`<span><i style="background:${LINE_COL[i]}"></i>${esc(l)}</span>`).join('')}</div>`
+  :`<div class="legend"><span><i></i>Within ${S.tariff.free} free days</span><span><i style="background:var(--amb)"></i>Paying storage</span><span><i style="background:var(--red)"></i>Over 14 days</span><span><i style="background:repeating-linear-gradient(45deg,var(--ink) 0 3px,var(--box) 3px 6px)"></i>On hold (customs)</span></div>`}
+
+/* 3D yard: Three.js loaded only when 3D is chosen; boxes at real container proportions; camera view kept across re-renders in ycam */
+let ymode='2d',ycol='dwell',y3=null,ycam=null;
+function yardView(){return`<div class="top" style="margin-bottom:12px"><h2 style="margin:0">Yard plan</h2><div class="seg" style="margin:0;min-width:220px">
+  <button type="button" data-ym="2d" aria-pressed="${ymode==='2d'}">2D plan</button><button type="button" data-ym="3d" aria-pressed="${ymode==='3d'}">3D yard</button></div></div>
+  ${ymode==='2d'?yardMap():`<div id="y3" class="y3"><p class="note" style="padding:20px;margin:0">Loading 3D yard…</p></div>
+  <div class="y3bar"><div class="seg" style="margin:0"><button type="button" data-yc="dwell" aria-pressed="${ycol==='dwell'}">Colour by dwell</button><button type="button" data-yc="line" aria-pressed="${ycol==='line'}">By shipping line</button></div>
+  <button class="btn alt" id="y3reset" type="button">Reset view</button><span class="note" style="margin:0">Drag to turn · scroll or pinch to zoom · tap a box for details</span></div>${legendHtml(ycol)}`}`}
+function bindOverview(){
+  $('main').querySelectorAll('[data-ym]').forEach(b=>b.onclick=()=>{ymode=b.dataset.ym;render()});
+  $('main').querySelectorAll('[data-yc]').forEach(b=>b.onclick=()=>{ycol=b.dataset.yc;render()});
+  if(ymode==='3d'){$('y3reset').onclick=()=>{ycam=null;render()};init3d()}}
+function loadThree(){return window.THREE?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';s.onload=ok;s.onerror=no;document.head.appendChild(s)})}
+async function init3d(){
+  const host=$('y3');
+  try{await loadThree()}catch(e){host.innerHTML='<p class="msg err" style="padding:20px">The 3D engine did not load. Check the internet connection and try again.</p>';return}
+  if(!document.body.contains(host))return;
+  host.innerHTML='';const T=THREE;
+  const R=new T.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;host.appendChild(R.domElement);
+  const sc=new T.Scene(),bg=new T.Color(getComputedStyle(document.body).backgroundColor),hsl={};bg.getHSL(hsl);const dark=hsl.l<.5;
+  sc.background=bg;sc.fog=new T.Fog(bg,260,520);
+  const cam=new T.PerspectiveCamera(38,1,1,2000);
+  sc.add(new T.HemisphereLight(0xffffff,dark?0x222222:0x8a8a80,dark?.55:.75));
+  const sun=new T.DirectionalLight(0xffffff,dark?.6:.8);sun.position.set(-70,130,90);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+  Object.assign(sun.shadow.camera,{left:-160,right:160,top:160,bottom:-160,far:420});sc.add(sun);
+  // layout: blocks in rows of 3, bays across x (2.9 m pitch), container length along z, roadways between blocks
+  const PITCH=2.9,LEN=12.2,W=2.44,GX=14,GZ=20,COLS=3,L=S.layout;
+  const colW=[];L.forEach((x,i)=>{const c=i%COLS;colW[c]=Math.max(colW[c]||0,x.bays*PITCH)});
+  const colX=colW.map((_,c)=>colW.slice(0,c).reduce((a,b)=>a+b+GX,0)),rows=Math.ceil(L.length/COLS);
+  const totW=colX[colX.length-1]+colW[colW.length-1],totD=rows*LEN+(rows-1)*GZ,ox=-totW/2,oz=-totD/2;
+  const ground=new T.Mesh(new T.PlaneGeometry(totW+90,totD+90),new T.MeshLambertMaterial({color:dark?0x2c2c2a:0xb8b8b0}));ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;sc.add(ground);
+  const meshes=[],geo={},line=new T.LineBasicMaterial({color:0x000000,transparent:true,opacity:.28});
+  const DW={'':'#a3a3a3',w:'#f2a900',o:'#e4002b',h:'#2b2b2b'};
+  const colorOf=c=>ycol==='line'?LINE_COL[Math.max(0,LINES.indexOf(c.line))]:DW[dwellCls(c)];
+  L.forEach((x,i)=>{
+    const bx=ox+colX[i%COLS],bz=oz+Math.floor(i/COLS)*(LEN+GZ),bw=x.bays*PITCH;
+    const pad=new T.Mesh(new T.PlaneGeometry(bw+1.6,LEN+1.6),new T.MeshLambertMaterial({color:dark?0x3a3a37:0x9c9c94}));pad.rotation.x=-Math.PI/2;pad.position.set(bx+bw/2,.02,bz+LEN/2);pad.receiveShadow=true;sc.add(pad);
+    const edge=new T.LineLoop(new T.BufferGeometry().setFromPoints([[-.8,-.8],[bw+.8,-.8],[bw+.8,LEN+.8],[-.8,LEN+.8]].map(([a,b])=>new T.Vector3(bx+a,.05,bz+b))),new T.LineBasicMaterial({color:0xf2c200}));sc.add(edge);
+    const cv=document.createElement('canvas');cv.width=cv.height=128;const g=cv.getContext('2d');g.fillStyle=dark?'#f2f2f2':'#111';g.font='800 96px Archivo, sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(x.b,64,70);
+    const sp=new T.Sprite(new T.SpriteMaterial({map:new T.CanvasTexture(cv),depthWrite:false}));sp.scale.set(7,7,1);sp.position.set(bx-4.5,3,bz+LEN/2);sc.add(sp);
+    for(let bay=1;bay<=x.bays;bay++){let y=0;
+      for(const c of slotOf(x.b,bay)){
+        const h=c.type==='HC'?2.9:2.59,l=c.size===20?6.06:12.19,k=h+'_'+l;
+        geo[k]=geo[k]||new T.BoxGeometry(W,h,l);
+        const m=new T.Mesh(geo[k],new T.MeshLambertMaterial({color:colorOf(c)}));
+        m.position.set(bx+(bay-.5)*PITCH,y+h/2+.02,bz+LEN/2);m.castShadow=m.receiveShadow=true;m.userData.no=c.no;
+        m.add(new T.LineSegments(new T.EdgesGeometry(geo[k]),line));sc.add(m);meshes.push(m);y+=h+.04}}
+  });
+  // orbit camera (own small controls: drag = turn, wheel / pinch = zoom)
+  R.setSize(host.clientWidth,host.clientHeight);cam.aspect=host.clientWidth/host.clientHeight;cam.updateProjectionMatrix();
+  const r0=Math.max(totW,totD)*1.1/Math.min(1,cam.aspect/2.1);let {th,ph,rad}=ycam||{th:-.45,ph:.78,rad:r0};
+  const place=()=>{rad=Math.min(Math.max(rad,18),r0*2.2);ph=Math.min(Math.max(ph,.18),1.45);
+    cam.position.set(rad*Math.sin(ph)*Math.sin(th),rad*Math.cos(ph),rad*Math.sin(ph)*Math.cos(th));cam.lookAt(0,0,0);ycam={th,ph,rad};draw()};
+  const draw=()=>R.render(sc,cam);
+  const ro=new ResizeObserver(()=>{const w=host.clientWidth,h=host.clientHeight;R.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix();draw()});ro.observe(host);
+  const el=R.domElement,ray=new T.Raycaster(),ndc=new T.Vector2(),pts=new Map();let down=null,hot=null;
+  el.style.touchAction='none';
+  const pick=e=>{const r=el.getBoundingClientRect();ndc.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(ndc,cam);return ray.intersectObjects(meshes,false)[0]?.object||null};
+  el.onpointerdown=e=>{el.setPointerCapture(e.pointerId);pts.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pts.size===1)down={x:e.clientX,y:e.clientY,moved:false};else if(down)down.moved=true};
+  el.onpointermove=e=>{const p=pts.get(e.pointerId);
+    if(!p){const m=pick(e);if(m!==hot){if(hot)hot.material.emissive.setHex(0);hot=m;if(hot)hot.material.emissive.setHex(0x333333);el.style.cursor=hot?'pointer':'grab';el.title=hot?hot.userData.no:'';draw()}return}
+    if(pts.size===2){const[a,b]=[...pts.values()],d0=Math.hypot(a.x-b.x,a.y-b.y);p.x=e.clientX;p.y=e.clientY;const[c,d]=[...pts.values()];rad*=d0/Math.max(1,Math.hypot(c.x-d.x,c.y-d.y));place();return}
+    const dx=e.clientX-p.x,dy=e.clientY-p.y;p.x=e.clientX;p.y=e.clientY;
+    if(Math.abs(e.clientX-down.x)+Math.abs(e.clientY-down.y)>6)down.moved=true;th-=dx*.006;ph-=dy*.005;place()};
+  el.onpointerup=el.onpointercancel=e=>{pts.delete(e.pointerId);if(down&&!down.moved&&!pts.size&&e.type==='pointerup'){const m=pick(e);if(m)showBox(m.userData.no)}if(!pts.size)down=null};
+  el.addEventListener('wheel',e=>{e.preventDefault();rad*=1+Math.sign(e.deltaY)*.1;place()},{passive:false});
+  // one intro swing on first open
+  if(!ycam&&!matchMedia('(prefers-reduced-motion: reduce)').matches){const t0=performance.now(),from=th-.7,to=th;let raf;
+    const step=t=>{const k=Math.min(1,(t-t0)/1400);th=from+(to-from)*(1-(1-k)**3);place();if(k<1)raf=requestAnimationFrame(step)};raf=requestAnimationFrame(step);
+    y3={stop(){cancelAnimationFrame(raf);ro.disconnect();R.dispose();R.forceContextLoss()}}}
+  else{place();y3={stop(){ro.disconnect();R.dispose();R.forceContextLoss()}}}
+}
+
+function overview(){
+  const cs=S.containers,teu=cs.reduce((s,c)=>s+c.size/20,0),cap=capacity(),today=dstr(new Date());
+  const inT=S.moves.filter(m=>m.kind==='IN'&&m.t.startsWith(today)).length,outT=S.moves.filter(m=>m.kind==='OUT'&&m.t.startsWith(today)).length;
+  const old=cs.filter(c=>days(c.in)>14).length,avg=cs.length?(cs.reduce((s,c)=>s+days(c.in),0)/cs.length).toFixed(1):0;
+  const eqDown=S.equipment.filter(e=>e.st==='Down').length;
+  return`<div class="kpis">
+   <div class="kpi"><b>${Math.round(cs.length/cap*100)}%</b><span>Yard occupancy · ${cs.length} of ${cap} slots</span></div>
+   <div class="kpi"><b>${teu}</b><span>TEU on ground</span></div>
+   <div class="kpi"><b>${inT} / ${outT}</b><span>Gate in / out today</span></div>
+   <div class="kpi"><b>${avg}</b><span>Average dwell, days</span></div>
+   <div class="kpi ${old?'red':''}"><b>${old}</b><span>Boxes over 14 days</span></div>
+   <div class="kpi ${eqDown?'red':''}"><b>${eqDown}</b><span>Machines down</span></div></div>
+  ${yardView()}
+  <h2 style="margin-top:30px">Latest gate moves</h2>${movesTable(S.moves.slice(0,8))}`}
+
+function movesTable(ms){return`<div class="scroll"><table class="stack"><thead><tr><th>Time</th><th>Move</th><th>Container</th><th>Truck</th><th>Clerk</th></tr></thead><tbody>${
+  ms.map(m=>`<tr><td data-l="Time" class="mono">${esc(m.t)}</td><td data-l="Move"><span class="tag ${m.kind==='OUT'?'red':''}">${m.kind==='IN'?'Gate in':'Gate out'}</span></td><td data-l="Container" class="mono">${esc(m.no)}</td><td data-l="Truck">${esc(m.truck)}</td><td data-l="Clerk">${esc(m.by)}</td></tr>`).join('')||'<tr><td colspan="5">No moves yet.</td></tr>'}</tbody></table></div>`}
+
+let gateMode='IN';
+function gate(){
+  const opts=a=>a.map(x=>`<option>${esc(x)}</option>`).join('');
+  return`<div class="split"><form class="panel" id="gf">
+   <div class="seg"><button type="button" data-m="IN" aria-pressed="${gateMode==='IN'}">Gate in</button><button type="button" data-m="OUT" aria-pressed="${gateMode==='OUT'}">Gate out</button></div>
+   ${gateMode==='IN'?`
+   <label for="g_no">Container number</label><input id="g_no" required placeholder="MSCU1234567" maxlength="11" autocomplete="off">
+   <div class="row2"><div><label for="g_size">Size</label><select id="g_size"><option>20</option><option selected>40</option></select></div>
+   <div><label for="g_type">Type</label><select id="g_type"><option>GP</option><option>HC</option><option>RF</option></select></div></div>
+   <div class="row2"><div><label for="g_load">Load</label><select id="g_load"><option>Full</option><option>Empty</option></select></div>
+   <div><label for="g_line">Shipping line</label><select id="g_line">${opts(LINES)}</select></div></div>
+   <label for="g_cust">Customer</label><select id="g_cust">${opts(CUSTOMERS.map(c=>c[0]))}</select>
+   <div class="row2"><div><label for="g_truck">Truck plate</label><input id="g_truck" required placeholder="T 123 DKA"></div>
+   <div><label for="g_seal">Seal no.</label><input id="g_seal" placeholder="SL123456"></div></div>
+   <label for="g_blk">Preferred block</label><select id="g_blk"><option value="">Auto (by full / empty / reefer)</option>${opts(S.layout.map(x=>x.b))}</select>
+   <p style="margin:16px 0 0"><button class="btn red">Gate in &amp; allocate slot</button></p>`:`
+   <label for="g_out">Container to release</label><input id="g_out" list="inyard" required placeholder="Type container no." autocomplete="off">
+   <datalist id="inyard">${S.containers.map(c=>`<option value="${esc(c.no)}">`).join('')}</datalist>
+   <label for="g_truck">Collecting truck</label><input id="g_truck" required placeholder="T 456 DLB">
+   <p style="margin:16px 0 0"><button class="btn red">Gate out &amp; bill</button></p>`}
+   <div class="msg" id="gmsg" role="status"></div></form>
+   <div><h2>Gate log</h2>${movesTable(S.moves.slice(0,25))}</div></div>`}
+
+function bindGate(){
+  $('gf').querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{gateMode=b.dataset.m;render()});
+  $('gf').onsubmit=e=>{e.preventDefault();const m=$('gmsg');m.className='msg';const now=tstr(new Date());
+    if(gateMode==='IN'){
+      const no=$('g_no').value.trim().toUpperCase().replace(/\s/g,'');
+      if(!/^[A-Z]{4}\d{7}$/.test(no)){m.className='msg err';m.textContent='Container number must be 4 letters + 7 digits, e.g. MSCU1234567.';return}
+      if(S.containers.some(c=>c.no===no)){m.className='msg err';m.textContent=no+' is already in the yard.';return}
+      const s=freeSlot($('g_blk').value,{type:$('g_type').value,load:$('g_load').value});if(!s){m.className='msg err';m.textContent='Yard is full.';return}
+      const c={no,size:+$('g_size').value,type:$('g_type').value,load:$('g_load').value,customer:$('g_cust').value,line:$('g_line').value,...s,in:now,truck:$('g_truck').value.trim(),seal:$('g_seal').value.trim(),hold:false};
+      S.containers.push(c);S.moves.unshift({t:now,kind:'IN',no,truck:c.truck,by:'You'});save();render();
+      $('gmsg').textContent=`${no} in. Stack at block ${s.block}, bay ${pad(s.bay)}, tier ${s.tier}.`;
+    }else{
+      const no=$('g_out').value.trim().toUpperCase(),i=S.containers.findIndex(c=>c.no===no);
+      if(i<0){m.className='msg err';m.textContent='Not in yard: '+no;return}
+      const c=S.containers[i];if(c.hold){m.className='msg err';m.textContent=no+' is on customs hold. Release the hold in Yard first.';return}
+      S.containers.splice(i,1);S.containers.filter(x=>x.block===c.block&&x.bay===c.bay&&x.tier>c.tier).forEach(x=>x.tier--);
+      const g={...c,out:now,truck:$('g_truck').value.trim()};delete g.block;S.gone.push(g);
+      S.moves.unshift({t:now,kind:'OUT',no,truck:g.truck,by:'You'});save();render();
+      const ch=charges(g);$('gmsg').textContent=`${no} out after ${ch.d} days. Charges ${money(ch.total)} added to ${c.customer}.`}
+  }}
+
+let yq='';
+function yard(){
+  const q=yq.toLowerCase(),rows=S.containers.filter(c=>!q||[c.no,c.customer,c.line,c.block].join(' ').toLowerCase().includes(q)).sort((a,b)=>days(b.in)-days(a.in));
+  return`<div class="tools"><div><label for="yq">Search containers, customers, lines</label><input id="yq" value="${esc(yq)}" placeholder="e.g. Copperline or MSCU"></div>
+  <label class="btn alt" for="xf" style="flex:0 0 auto;margin:0;display:inline-flex;align-items:center;font-size:15px">Import from Excel</label><input type="file" id="xf" accept=".xlsx,.xls,.csv" hidden></div>
+  ${impPanel()}
+  <div class="scroll"><table class="stack"><thead><tr><th>Container</th><th>Size</th><th>Customer</th><th>Line</th><th>Slot</th><th class="n">Days</th><th>Status</th><th></th></tr></thead><tbody>${
+  rows.map(c=>{const d=days(c.in);return`<tr><td data-l="Container" class="mono">${esc(c.no)}</td><td data-l="Size">${c.size}' ${esc(c.type)} · ${esc(c.load)}</td><td data-l="Customer">${esc(c.customer)}</td><td data-l="Line">${esc(c.line)}</td><td data-l="Slot" class="mono">${c.block}-${pad(c.bay)}-${c.tier}</td><td data-l="Days" class="n ${d>14?'':''}">${d}</td><td data-l="Status">${c.hold?'<span class="tag red">Customs hold</span>':d>14?'<span class="tag red">Long stay</span>':d>S.tariff.free?'<span class="tag amb">Storage</span>':'<span class="tag">Free time</span>'}</td><td data-l=""><button class="btn alt" style="padding:4px 10px;min-height:32px" data-hold="${esc(c.no)}">${c.hold?'Release':'Hold'}</button></td></tr>`}).join('')||'<tr><td colspan="8">No containers match.</td></tr>'}</tbody></table></div>
+  <p class="note">${rows.length} containers shown. Slot = block-bay-tier. Click any box on the Overview yard plan for its details.</p>${setupPanel()}`}
+let setupOpen=false,lyMsg='';
+function setupPanel(){return`<details id="lyd" ${setupOpen?'open':''} style="margin-top:26px;border-top:2px solid var(--ink);padding-top:10px"><summary style="cursor:pointer;font-weight:700;font-size:17px">Yard setup · ${S.layout.length} blocks, ${capacity()} slots</summary>
+ <p class="note" style="margin:8px 0">Sample layout for now. Enter the depot's real blocks here later.</p>
+ <div class="scroll"><table><thead><tr><th>Block</th><th>Used for</th><th class="n">Bays</th><th class="n">Stack height</th><th class="n">In use</th><th></th></tr></thead><tbody>${S.layout.map((x,i)=>{const n=S.containers.filter(c=>c.block===x.b).length;
+  return`<tr><td class="mono">${esc(x.b)}</td><td><select data-ly="${i}:use">${['Full','Empty','Reefer'].map(u=>`<option ${u===x.use?'selected':''}>${u}</option>`).join('')}</select></td>
+  <td class="n"><input type="number" min="1" max="40" value="${x.bays}" data-ly="${i}:bays" style="width:5em"></td><td class="n"><input type="number" min="1" max="8" value="${x.tiers}" data-ly="${i}:tiers" style="width:5em"></td>
+  <td class="n">${n}/${x.bays*x.tiers}</td><td>${n?'':`<button class="btn alt" style="padding:4px 10px;min-height:32px" data-lydel="${i}">Remove</button>`}</td></tr>`}).join('')}</tbody></table></div>
+ <p style="margin:10px 0 0"><button class="btn alt" id="lyadd">Add block</button></p><div class="msg err" role="status">${esc(lyMsg)}</div></details>`}
+function bindYard(){const i=$('yq');i.oninput=()=>{yq=i.value;const p=i.selectionStart;render();$('yq').focus();$('yq').setSelectionRange(p,p)};
+  $('main').querySelectorAll('[data-hold]').forEach(b=>b.onclick=()=>{const c=S.containers.find(x=>x.no===b.dataset.hold);c.hold=!c.hold;save();render()});
+  $('lyd').ontoggle=e=>{setupOpen=e.target.open};
+  $('main').querySelectorAll('[data-ly]').forEach(el=>el.onchange=()=>{const[i,k]=el.dataset.ly.split(':'),x=S.layout[i];lyMsg='';
+    if(k==='use')x.use=el.value;else{const v=Math.max(1,Math.round(+el.value||1));
+      if(S.containers.some(c=>c.block===x.b&&(k==='bays'?c.bay>v:c.tier>v)))lyMsg=`Block ${x.b} has containers beyond that ${k==='bays'?'bay':'tier'}. Move them out first.`;else x[k]=v}
+    save();render()});
+  $('main').querySelectorAll('[data-lydel]').forEach(b=>b.onclick=()=>{S.layout.splice(+b.dataset.lydel,1);save();render()});
+  $('lyadd').onclick=()=>{const used=new Set(S.layout.map(x=>x.b)),b=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find(l=>!used.has(l));if(b){S.layout.push({b,use:'Full',bays:10,tiers:4});save();render()}};
+  $('xf').onchange=async e=>{const f=e.target.files[0];if(!f)return;impMsg='';
+    if(!window.XLSX){impMsg='The Excel reader did not load. Check the internet connection and try again.';render();return}
+    try{imp=readBook(await f.arrayBuffer());if(!imp)impMsg='Could not find a table in that file.'}catch(err){imp=null;impMsg='Could not read that file: '+err.message}
+    render()};
+  if(imp){$('main').querySelectorAll('[data-map]').forEach(s=>s.onchange=()=>{imp.map[s.dataset.map]=s.value;render()});
+    $('xrep').onchange=e=>{imp.replace=e.target.checked};$('xgo').onclick=doImport;$('xno').onclick=()=>{imp=null;render()}}}
+
+let bc=CUSTOMERS[0][0];
+function billing(){
+  const t=S.tariff,all=[...S.containers,...S.gone];
+  const sums=CUSTOMERS.map(([n,rel])=>{const l=all.filter(c=>c.customer===n);return{n,rel,count:l.length,total:l.reduce((s,c)=>s+charges(c).total,0)}}).sort((a,b)=>b.total-a.total);
+  const max=Math.max(...sums.map(s=>s.total),1),mine=all.filter(c=>c.customer===bc);
+  const tot=mine.reduce((a,c)=>{const ch=charges(c);a.s+=ch.storage;a.l+=ch.lifts;a.r+=ch.reefer;return a},{s:0,l:0,r:0});
+  const f=(k,l)=>`<div><label for="t_${k}">${l}</label><input id="t_${k}" type="number" min="0" value="${t[k]}" data-k="${k}"></div>`;
+  return`<div class="split"><div class="panel"><h3>Tariff (USD, sample rates)</h3>
+   <div class="row2">${f('free','Free days')}${f('reefer','Reefer plug / day')}</div>
+   <div class="row2">${f('s20','Storage 20\' / day')}${f('s40','Storage 40\' / day')}</div>
+   <div class="row2">${f('lift20','Lift on/off 20\'')}${f('lift40','Lift on/off 40\'')}</div>
+   <p class="note" style="margin-top:12px">Storage starts after the free days. One lift on gate-in, one on gate-out.</p></div>
+  <div><h2>Charges to date by customer</h2>${sums.map(s=>`<div style="display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) auto;gap:10px;align-items:center;margin:8px 0;cursor:pointer" data-bc="${esc(s.n)}">
+   <span style="font-weight:${s.n===bc?800:500}">${esc(s.n)}</span><div class="meter" style="margin:0;height:14px"><i class="${s.n===bc?'red':''}" style="width:${s.total/max*100}%"></i></div><span class="mono">${money(s.total)}</span></div>`).join('')}</div></div>
+  <div class="inv"><div class="top"><div><h2 style="margin:0">Invoice draft · ${esc(bc)}</h2><span class="note" style="margin:0">${esc(CUSTOMERS.find(c=>c[0]===bc)?.[1]||'')} customer · as at ${dstr(new Date())}</span></div><div class="tot">${money(tot.s+tot.l+tot.r)}</div></div>
+  <div class="scroll" style="margin-top:14px"><table class="stack"><thead><tr><th>Container</th><th>In</th><th>Out</th><th class="n">Days</th><th class="n">Chargeable</th><th class="n">Storage</th><th class="n">Lifts</th><th class="n">Reefer</th><th class="n">Total</th></tr></thead><tbody>${
+   mine.map(c=>{const ch=charges(c);return`<tr><td data-l="Container" class="mono">${esc(c.no)} <span class="note">${c.size}'</span></td><td data-l="In" class="mono">${esc(c.in.slice(0,10))}</td><td data-l="Out" class="mono">${c.out?esc(c.out.slice(0,10)):'In yard'}</td><td data-l="Days" class="n">${ch.d}</td><td data-l="Chargeable" class="n">${ch.ch}</td><td data-l="Storage" class="n">${money(ch.storage)}</td><td data-l="Lifts" class="n">${money(ch.lifts)}</td><td data-l="Reefer" class="n">${money(ch.reefer)}</td><td data-l="Total" class="n"><b>${money(ch.total)}</b></td></tr>`}).join('')||'<tr><td colspan="9">No containers for this customer.</td></tr>'}
+   </tbody><tfoot><tr><td colspan="5"><b>Totals</b></td><td class="n">${money(tot.s)}</td><td class="n">${money(tot.l)}</td><td class="n">${money(tot.r)}</td><td class="n"><b>${money(tot.s+tot.l+tot.r)}</b></td></tr></tfoot></table></div></div>`}
+function bindBilling(){$('main').querySelectorAll('[data-k]').forEach(i=>i.onchange=()=>{S.tariff[i.dataset.k]=Math.max(0,+i.value||0);save();render()});
+  $('main').querySelectorAll('[data-bc]').forEach(r=>r.onclick=()=>{bc=r.dataset.bc;render()})}
+
+function equipment(){return`<div class="eq">${S.equipment.map((e,i)=>{const pct=Math.min(100,e.hrs/e.svc*100),due=e.svc-e.hrs;
+  return`<div class="eqc"><div class="top"><b class="mono" style="font-size:22px">${esc(e.id)}</b><span class="st" style="color:${e.st==='Down'?'var(--red)':e.st==='Idle'?'var(--mut)':'inherit'}">${esc(e.st)}</span></div>
+  <div>${esc(e.kind)} · ${esc(e.model)}</div><div class="note" style="margin:4px 0 0">Operator: ${esc(e.op)}</div>
+  <div class="meter"><i class="${due<=0?'red':''}" style="width:${pct}%"></i></div>
+  <div class="note" style="margin:0">${e.hrs.toLocaleString()} h · ${due>0?`service in ${due} h`:`<b style="color:var(--red)">service overdue by ${-due} h</b>`}</div>
+  ${e.issue?`<p style="color:var(--red);font-weight:600;margin:8px 0 0">${esc(e.issue)}</p>`:''}
+  <label for="eq${i}">Set status</label><select id="eq${i}" data-eq="${i}">${['Working','Idle','Down'].map(s=>`<option ${s===e.st?'selected':''}>${s}</option>`).join('')}</select>
+  <button class="btn alt" style="margin-top:8px;width:100%" data-svc="${i}">Log service done</button></div>`}).join('')}</div>
+  <p class="note">Operators and hours are sample. Work orders for these machines live in the ZCL Ops Work Orders app.</p>`}
+function bindEq(){$('main').querySelectorAll('[data-eq]').forEach(s=>s.onchange=()=>{const e=S.equipment[s.dataset.eq];e.st=s.value;if(s.value!=='Down')delete e.issue;save();render()});
+  $('main').querySelectorAll('[data-svc]').forEach(b=>b.onclick=()=>{const e=S.equipment[b.dataset.svc];e.svc=e.hrs+250;save();render()})}
+
+let pq='';
+function portal(){
+  const q=pq.trim().toUpperCase(),all=[...S.containers,...S.gone];
+  const hits=q?all.filter(c=>c.no.includes(q)||c.customer.toUpperCase().includes(q)):[];
+  return`<div style="max-width:780px"><h2>Where is my container?</h2>
+  <form class="tools" id="pf"><div><label for="pq">Container number or company name</label><input id="pq" value="${esc(pq)}" placeholder="MSCU1234567"></div><button class="btn red">Look up</button></form>
+  ${!q?`<p class="note">Try a company such as Ndola Beverages, or a container from the Yard tab.</p>`:!hits.length?`<p class="msg err">Nothing found for ${esc(q)}.</p>`:hits.slice(0,12).map(c=>{const ch=charges(c);return`<div class="card">
+   <div class="top"><span class="big mono">${esc(c.no)}</span><span class="tag ${c.out?'':c.hold?'red':''}" style="font-size:15px">${c.out?'Delivered '+esc(c.out.slice(0,10)):c.hold?'In yard · customs hold':'In yard · ready'}</span></div>
+   <div class="facts"><div><span>Customer</span>${esc(c.customer)}</div><div><span>Size / type</span>${c.size}' ${esc(c.type)} ${esc(c.load)}</div><div><span>Line</span>${esc(c.line)}</div>
+   <div><span>Arrived</span>${esc(c.in)}</div><div><span>Days at depot</span>${ch.d} (${S.tariff.free} free)</div><div><span>Charges to date</span><b>${money(ch.total)}</b></div></div></div>`}).join('')}
+  <p class="note">This is what customers will see through a shared link. Yard slots and other customers' boxes stay hidden from them.</p></div>`}
+function bindPortal(){$('pf').onsubmit=e=>{e.preventDefault();pq=$('pq').value;render()}}
+
+function render(){if(y3){y3.stop();y3=null}renderTabs();const m=$('main');
+  m.innerHTML=({overview,gate,yard,billing,equipment,portal})[tab]()+`<p class="note">Sample data for review, saved in this browser only. <button class="btn alt" id="reset" style="padding:4px 10px;min-height:32px">Reset sample data</button></p>`;
+  ({overview:bindOverview,gate:bindGate,yard:bindYard,billing:bindBilling,equipment:bindEq,portal:bindPortal})[tab]?.();
+  m.querySelectorAll('.c[data-no]').forEach(b=>b.onclick=()=>showBox(b.dataset.no));
+  $('reset').onclick=()=>{S=sample();save();render()}}
+function showBox(no){const c=S.containers.find(x=>x.no===no);if(!c)return;const ch=charges(c);
+  $('dlgBody').innerHTML=`<h2 class="mono">${esc(c.no)}</h2><div class="facts"><div><span>Slot</span>${c.block}-${pad(c.bay)}-${c.tier}</div><div><span>Size</span>${c.size}' ${esc(c.type)} ${esc(c.load)}</div><div><span>Customer</span>${esc(c.customer)}</div><div><span>Line</span>${esc(c.line)}</div><div><span>Gate in</span>${esc(c.in)}</div><div><span>Truck / seal</span>${esc(c.truck)} / ${esc(c.seal)}</div><div><span>Days</span>${ch.d}</div><div><span>Charges</span>${money(ch.total)}</div></div>${c.hold?'<p class="msg err">On customs hold</p>':''}`;
+  $('dlg').showModal()}
+$('dlgClose').onclick=()=>$('dlg').close();
+const tick=()=>{const d=new Date();$('clock').textContent=`${pad(d.getHours())}:${pad(d.getMinutes())}`};tick();setInterval(tick,15000);
+render();
+}
+</script>
+</body>
+</html>
