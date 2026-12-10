@@ -1,0 +1,213 @@
+/* ZCL Ops Work Orders — training mode.
+ * Active only when the page is opened with ?training (e.g. zcl-dashboard.github.io/ops/?training).
+ * It stands in for the Google Sheet: every sign-in, order, timer and report stays in this browser only,
+ * under its own storage keys, so nothing reaches the real system and the real app on the same phone is untouched.
+ * All people, customers and containers below are made up. Every training PIN is 1234. */
+(function () {
+  if (!/[?&]training\b/.test(location.search)) return;
+
+  const KEY = "train:db", MIN = 60000, DAY = 86400000;
+  const now = () => Date.now();
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
+
+  // ---- Starting data for a fresh training session ----
+  function seed() {
+    const t = now(), sod = new Date(); sod.setHours(7, 0, 0, 0);
+    const start = Math.min(sod.getTime(), t - 2 * MIN);
+    const u = (name, role, o) => Object.assign({ name, role, pin: "1234", active: true, mustChange: false, clerk: "", kind: "" }, o);
+    const m = (name, type) => ({ name, type, status: "Available", note: "", updated: start, by: "Supervisor Trainer",
+      log: [{ t: start, status: "Available", note: "Training start", by: "Supervisor Trainer" }] });
+    const ctr = (no, size, task) => ({ no, size, task, done: false });
+    return {
+      seq: 2,
+      users: [
+        u("Admin Trainer", "admin"), u("Supervisor Trainer", "supervisor"),
+        u("Clerk Amina", "clerk"), u("Clerk Juma", "clerk"), u("Office TV", "viewer"),
+        u("Hamisi (trainee)", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" }),
+        u("Rashidi (trainee)", "operator", { pin: "", clerk: "Clerk Amina", kind: "Forklift" }),
+        u("Baraka (trainee)", "operator", { pin: "", clerk: "Clerk Juma", kind: "Forklift" }),
+        u("Selemani (trainee)", "operator", { pin: "", clerk: "Clerk Juma", kind: "Reach stacker" })
+      ],
+      customers: ["Practice Copper Ltd", "Sample Mining Co", "Training Freight Ltd"],
+      machines: [m("Forklift T1", "Forklift"), m("Forklift T2", "Forklift"), m("RS T1", "Reach stacker"), m("RS T2", "Reach stacker")],
+      orders: [
+        { id: "TRN-001", customer: "Practice Copper Ltd", clerk: "Clerk Amina", operator: "", equipment: "Reach stacker", machine: "RS T1", truck: "T 123 ABC",
+          containers: [ctr("TRNU1000011", "20ft", "Stripping"), ctr("TRNU1000022", "20ft", "Stripping"), ctr("TRNU1000033", "40ft", "Stripping")],
+          status: "Assigned", assigned: t - 25 * MIN, assignedBy: "Supervisor Trainer", started: null, comment: "", commentBy: "" },
+        { id: "TRN-002", customer: "Sample Mining Co", clerk: "Clerk Juma", operator: "", equipment: "Forklift", machine: "Forklift T2", truck: "",
+          containers: [ctr("PRCU2000044", "40ft", "Stuffing"), ctr("PRCU2000055", "40ft", "Stuffing")],
+          status: "Assigned", assigned: t - 10 * MIN, assignedBy: "Supervisor Trainer", started: null, comment: "", commentBy: "" }
+      ],
+      jobs: [], shifts: [], live: {},
+      audit: [[start, "Supervisor Trainer", "Training", "Practice data", "", "", "", "Training session started"]]
+    };
+  }
+  let db = load() || seed(); save();
+
+  const find = n => db.users.find(u => u.name === n);
+  const audit = (by, action, record, field, oldV, newV, reason) => db.audit.push([now(), by, action, record, field || "", oldV ?? "", newV ?? "", reason || ""]);
+  const isBoss = r => r === "supervisor" || r === "admin";
+  const err = e => ({ ok: false, error: e });
+  const ops = v => String(v || "").split(/\s*(?:,|\+)\s*/).filter(Boolean);
+  function setMachine(name, status, note, by) {
+    const m = db.machines.find(x => x.name === name); if (!m || m.status === status) return;
+    m.status = status; m.note = note || ""; m.updated = now(); m.by = by;
+    m.log.push({ t: now(), status, note: note || "", by });
+  }
+  // Order status from its containers and from teams still running
+  function restatus(o) {
+    const running = Object.values(db.live).some(a => a && a.orderId === o.id);
+    if (o.status === "Cancelled") return;
+    o.status = running ? "In progress" : o.containers.every(c => c.done) ? "Done" : o.containers.some(c => c.done) ? "Part done" : o.started ? "In progress" : "Assigned";
+  }
+
+  function api(action, p) {
+    const me = find(p.name);
+    if (action !== "names") {
+      if (!me || !me.active) return err("Unknown or inactive account.");
+      if (me.role !== "operator" && String(p.pin) !== String(me.pin)) return err("Wrong PIN.");
+    }
+    const by = me ? me.name : "";
+    switch (action) {
+      case "login": return { ok: true, role: me.role, mustChange: !!me.mustChange };
+      case "changePin": me.pin = String(p.newPin); me.mustChange = false; audit(by, "Change PIN", by); return { ok: true };
+
+      case "listUsers": return { ok: true, users: db.users.map(u => ({ name: u.name, role: u.role, active: u.active, clerk: u.clerk || "", kind: u.kind || "" })) };
+      case "saveUser": {
+        const x = p.user || {}, ex = db.users.find(u => u.name.toLowerCase() === String(x.name).toLowerCase());
+        if (!isBoss(me.role)) return err("Only supervisors and admins can manage accounts.");
+        if (me.role !== "admin" && !["operator", "clerk"].includes(x.role)) return err("Supervisors can only add clerks and operators.");
+        if (ex) {
+          if (me.role !== "admin" && !["operator", "clerk"].includes(ex.role)) return err("Only an admin can change that account.");
+          ex.role = x.role; ex.clerk = x.clerk || ""; ex.kind = x.kind || "";
+          if (x.pin) { ex.pin = x.pin; ex.mustChange = true; }
+          audit(by, "Edit account", ex.name, "role", "", x.role); save(); return { ok: true, updated: true };
+        }
+        db.users.push({ name: x.name, role: x.role, pin: x.role === "operator" ? "" : (x.pin || "1234"), active: true,
+          mustChange: x.role !== "operator", clerk: x.clerk || "", kind: x.kind || "" });
+        audit(by, "Add account", x.name, "role", "", x.role); save(); return { ok: true, updated: false };
+      }
+      case "toggleUser": {
+        const u = find(p.target); if (!u) return err("Account not found.");
+        if (!isBoss(me.role) || (me.role !== "admin" && !["operator", "clerk"].includes(u.role))) return err("You can't change that account.");
+        u.active = !u.active; audit(by, u.active ? "Activate" : "Deactivate", u.name); save(); return { ok: true };
+      }
+      case "setCrew": {
+        (p.operators || []).forEach(n => { const u = find(n); if (u) u.clerk = p.clerk; });
+        (p.removed || []).forEach(n => { const u = find(n); if (u && u.clerk === p.clerk) u.clerk = ""; });
+        audit(by, "Set crew", p.clerk, "operators", "", (p.operators || []).join(", ")); save(); return { ok: true };
+      }
+
+      case "customers": return { ok: true, customers: db.customers.slice() };
+      case "addCustomer": {
+        const n = String(p.customer || "").trim(); if (!n) return err("Enter the customer name.");
+        if (db.customers.some(c => c.toLowerCase() === n.toLowerCase())) return err("That customer is already listed.");
+        db.customers.push(n); audit(by, "Add customer", n); save(); return { ok: true };
+      }
+      case "removeCustomers": {
+        if (me.role !== "admin") return err("Only an admin can remove customers.");
+        const names = p.names || []; db.customers = db.customers.filter(c => !names.includes(c));
+        names.forEach(n => audit(by, "Remove", n, "customer", n, "", p.reason)); save(); return { ok: true, removed: names.length };
+      }
+
+      case "machines": return { ok: true, machines: db.machines.map(({ log, ...m }) => m) };
+      case "saveMachine": {
+        const x = p.machine || {}, m = db.machines.find(y => y.name === x.name);
+        if (m) { setMachine(m.name, x.status, x.note, by); save(); return { ok: true }; }
+        if (!isBoss(me.role)) return err("Only supervisors can add machines.");
+        db.machines.push({ name: x.name, type: x.type || "Forklift", status: "Available", note: "", updated: now(), by,
+          log: [{ t: now(), status: "Available", note: "Added", by }] });
+        audit(by, "Add machine", x.name); save(); return { ok: true };
+      }
+      case "machineReport": {
+        const from = +p.from, to = Math.min(+p.to, now());
+        return { ok: true, machines: db.machines.map(m => {
+          const ms = {}, log = m.log.slice().sort((a, b) => a.t - b.t);
+          log.forEach((e, i) => {
+            const a = Math.max(e.t, from), b = Math.min(i + 1 < log.length ? log[i + 1].t : now(), to);
+            if (b > a) ms[e.status] = (ms[e.status] || 0) + (b - a);
+          });
+          return { name: m.name, type: m.type, status: m.status, ms, log: log.filter(e => e.t >= from && e.t < +p.to) };
+        }) };
+      }
+
+      case "orders": {
+        const week = now() - 7 * DAY;
+        let list = db.orders.filter(o => !o.removed && (["Assigned", "In progress", "Part done"].includes(o.status) || o.assigned > week));
+        if (me.role === "clerk") list = list.filter(o => o.clerk === me.name);
+        return { ok: true, orders: JSON.parse(JSON.stringify(list)) };
+      }
+      case "myOrders": return { ok: true, orders: db.orders.filter(o => !o.removed && ops(o.operator).includes(me.name) && !["Done", "Cancelled"].includes(o.status)) };
+      case "assign": {
+        const x = p.order || {}; if (me.role === "viewer" || me.role === "operator") return err("You can't create orders.");
+        const id = "TRN-" + String(++db.seq).padStart(3, "0");
+        db.orders.push({ id, customer: x.customer, clerk: x.clerk || "", operator: x.operator || "", equipment: x.equipment || "", machine: x.machine || "",
+          truck: x.truck || "", containers: (x.containers || []).map(c => ({ no: c.no, size: c.size, task: c.task, done: false })),
+          status: "Assigned", assigned: now(), assignedBy: by, started: null, comment: "", commentBy: "" });
+        audit(by, "Assign order", id, "customer", "", x.customer); save(); return { ok: true, id };
+      }
+      case "startOrder": {
+        const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
+        if (!o.started) o.started = now(); o.status = "In progress";
+        (p.machines || []).forEach(n => setMachine(n, "In use", "", by)); save(); return { ok: true };
+      }
+      case "setOperator": { const o = db.orders.find(x => x.id === p.id); if (o) { o.operator = p.operator; save(); } return { ok: true }; }
+      case "orderComment": {
+        const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
+        audit(by, "Comment", o.id, "comment", o.comment, p.comment);
+        o.comment = p.comment || ""; o.commentBy = o.comment ? by + " · " + new Date().toLocaleString("en-GB") : ""; save(); return { ok: true };
+      }
+      case "cancelOrder": {
+        const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
+        o.status = "Cancelled"; audit(by, "Cancel order", o.id); save(); return { ok: true };
+      }
+      case "removeOrders": {
+        if (me.role !== "admin") return err("Only an admin can remove orders.");
+        (p.ids || []).forEach(id => { const o = db.orders.find(x => x.id === id); if (o) { o.removed = true; audit(by, "Removed", id, "order", "", "", p.reason); } });
+        save(); return { ok: true };
+      }
+
+      // Finished work from the clerk's phone: store it, tick containers off, free the machines
+      case "submit": {
+        const saved = { jobs: [], shifts: [] };
+        (p.jobs || []).forEach(j => {
+          if (!db.jobs.some(x => x.id === j.id)) db.jobs.push({ ...j, synced: true });
+          saved.jobs.push(j.id);
+          const o = db.orders.find(x => x.id === j.orderId);
+          if (o) { (j.containers || []).forEach(c => { const k = o.containers.find(x => x.no === c.no); if (k) k.done = true; }); }
+          const broke = /breakdown/i.test(j.delay || "");
+          ops(j.machine).forEach(n => { if (!Object.values(db.live).some(a => a && a.id !== j.id && ops(a.machine).includes(n))) setMachine(n, broke ? "Breakdown" : "Available", broke ? "Reported at finish" : "", j.by || by); });
+          if (o) restatus(o);
+        });
+        (p.shifts || []).forEach(s => { if (!db.shifts.some(x => x.id === s.id)) db.shifts.push(s); saved.shifts.push(s.id); });
+        save(); return { ok: true, saved };
+      }
+      case "live": {
+        if (p.active) db.live[p.operator] = { ...p.active, operator: p.operator, updated: now() }; else delete db.live[p.operator];
+        db.orders.forEach(restatus); save(); return { ok: true };
+      }
+      case "report": {
+        const inR = t => t >= +p.from && t < +p.to, comments = {};
+        db.orders.forEach(o => { if (o.comment) comments[o.id] = o.comment; });
+        return { ok: true, jobs: JSON.parse(JSON.stringify(db.jobs.filter(j => inR(j.start)))), shifts: db.shifts.filter(s => inR(s.loginAt)),
+          live: Object.values(db.live).filter(Boolean), comments };
+      }
+      case "auditLog": return isBoss(me.role) ? { ok: true, rows: db.audit.slice().reverse().map(a => [...a, "Ops"]) } : err("You don't have permission for that.");
+
+      case "importSetup": case "adminEdit": case "clearAll":
+        return err("Not available in training mode — use ↺ Reset training in the yellow bar to start over.");
+      default: return err("Not available in training mode.");
+    }
+  }
+
+  window.ZCL_TRAIN = {
+    api: async (action, payload) => { const r = api(action, payload || {}); save(); return JSON.parse(JSON.stringify(r)); },
+    names: () => db.users.filter(u => u.active && u.role !== "operator").map(u => u.name),
+    people: () => db.users.filter(u => u.active && u.role !== "operator").map(u => ({ name: u.name, role: u.role })),
+    reset() {   // wipe practice data and the training copies of sign-ins, timers and saved work
+      Object.keys(localStorage).filter(k => k.startsWith("train:")).forEach(k => localStorage.removeItem(k));
+      location.reload();
+    }
+  };
+})();

@@ -110,6 +110,10 @@
 </style>
 </head>
 <body>
+<div id="trainBar" class="hidden" style="background:#f5a524;color:#111;padding:8px 14px;font-size:14px;text-align:center">
+  🎓 <b>TRAINING</b> — practice data on this device only, nothing goes to the real system.
+  <a href="#" onclick="if(confirm('Start the training over? All practice orders and timers on this device are cleared.'))ZCL_TRAIN.reset();return false" style="color:#111;font-weight:700">↺ Reset training</a> ·
+  <a href="./" style="color:#111;font-weight:700">Leave training</a></div>
 <header>
   <div><b>ZCL OPS</b> <small>Work Orders</small></div>
   <div><span id="tvClock" class="hidden"></span><small id="who"></small>
@@ -127,6 +131,8 @@
     <input id="opPin" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
     <div class="err" id="loginErr"></div>
     <button class="big go" onclick="login()">Sign in</button>
+    <p id="trainHint" class="muted hidden" style="font-size:14px;margin:12px 0 0">Training accounts: Supervisor Trainer, Clerk Amina, Clerk Juma, Admin Trainer and Office TV (dashboard). Every PIN is <b>1234</b>.</p>
+    <a id="trainLink" href="?training" class="muted" style="display:block;margin-top:14px;font-size:14px">🎓 Training mode — practise with sample data (nothing is saved to the real system)</a>
   </section>
 
   <!-- CHANGE PIN (first sign-in, or after a supervisor/admin set the PIN) -->
@@ -471,6 +477,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#2a3a4a;color:var(--text);padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
+<script src="training.js?v=2026-12-10a"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -478,6 +485,7 @@ const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmr
 // Every call carries name + PIN; the Sheet checks them. No Content-Type header on purpose:
 // that keeps it a "simple" request, which Google's servers accept from a web page.
 async function api(action, extra = {}, who = store.get("session")) {
+  if (TRAIN) return window.ZCL_TRAIN.api(action, { name: who?.name, pin: who?.pin, ...extra });   // training: never the real Sheet
   const res = await fetch(API, { method: "POST", body: JSON.stringify({ action, name: who?.name, pin: who?.pin, ...extra }) });
   return res.json();
 }
@@ -487,9 +495,12 @@ const SIZES = ["20ft", "40ft"];
 const EQUIPMENT = ["Forklift", "Reach stacker", "Crane", "Manual", "Other"];
 
 // ---- Phone storage (survives refresh, phone lock, lost signal) ----
+// Training mode (?training) keeps its own copies under "train:" so practice never mixes with real work on this phone
+const TRAIN = !!window.ZCL_TRAIN, SK = k => (TRAIN ? "train:" : "") + k;
 const store = {
-  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+  get(k, d) { try { return JSON.parse(localStorage.getItem(SK(k))) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(SK(k), JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(SK(k)); } catch {} }
 };
 const $ = id => document.getElementById(id);
 let task = TASKS[0], size = SIZES[0], tick = null;
@@ -523,7 +534,7 @@ async function fillLoginNames() {
     names.map(n => `<option>${n}</option>`).join("");
   paint(store.get("names", []));                       // last known list first, so it works offline
   try {
-    const r = await (await fetch(API + "?action=names")).json();
+    const r = TRAIN ? { ok: true, names: window.ZCL_TRAIN.names() } : await (await fetch(API + "?action=names")).json();
     if (r.ok) {
       store.set("names", r.names); paint(r.names);
       // Forget offline sign-ins and saved orders for accounts that no longer exist (e.g. after the go-live reset)
@@ -549,12 +560,12 @@ const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers
 const getActives = () => store.get("actives", {});
 const getActive = () => getActives()[store.get("open")] || null;
 function setActive(a) { const all = getActives(); all[a.id] = a; store.set("actives", all); store.set("open", a.id); }
-function removeActive(id) { const all = getActives(); delete all[id]; store.set("actives", all); localStorage.removeItem("open"); }
+function removeActive(id) { const all = getActives(); delete all[id]; store.set("actives", all); store.del("open"); }
 function openWork(id) { store.set("open", id); route(); }
-function backToDesk() { localStorage.removeItem("open"); route(); }
+function backToDesk() { store.del("open"); route(); }
 (() => {   // a work order left running by the old one-operator version moves into the new list
   const old = store.get("active");
-  if (old) { const all = getActives(); all[old.id] = old; store.set("actives", all); localStorage.removeItem("active"); }
+  if (old) { const all = getActives(); all[old.id] = old; store.set("actives", all); store.del("active"); }
 })();
 let newRole = "operator", serverUsers = [];
 // Operator type = the machine type they drive. Stored as the machine type so it matches the Machines list.
@@ -680,7 +691,7 @@ async function changePin() {
     toast("PIN changed — use your new PIN from now on."); route();
   } catch { $("cpErr").textContent = "No connection — try again."; }
 }
-function cancelChangePin() { localStorage.removeItem("session"); $("newPin1").value = $("newPin2").value = ""; route(); }
+function cancelChangePin() { store.del("session"); $("newPin1").value = $("newPin2").value = ""; route(); }
 
 function logout() {
   const running = Object.keys(getActives()).length;
@@ -693,7 +704,7 @@ function logout() {
     store.set("shifts", shifts);
   }
   clearInterval(autoOutTimer); autoOutTimer = null; $("autoOut").classList.add("hidden");
-  localStorage.removeItem("session"); route(); sync();
+  store.del("session"); route(); sync();
 }
 
 // ---- Shared tablet: hand the device back to the next operator ----
@@ -884,7 +895,7 @@ function startAssigned(orderId) {
   }
   ops.forEach(op => startTeam(o, [op], needM ? [mOf[op]] : [], o.containers.filter(c => pick[op].includes(c.no)), true));
   orderStarted(orders, o, ops);
-  localStorage.removeItem("open");   // back to the order list: one ⏱ Open per operator
+  store.del("open");   // back to the order list: one ⏱ Open per operator
   toast(`Started ${ops.length} operator${ops.length === 1 ? "" : "s"}: ` + ops.map(op => `${op} (${pick[op].length})`).join(", "));
   route();
 }
@@ -2382,13 +2393,14 @@ function route() {
 }
 
 // ---- Start ----
+if (TRAIN) { $("trainBar").classList.remove("hidden"); $("trainHint").classList.remove("hidden"); $("trainLink").classList.add("hidden"); document.title = "TRAINING · " + document.title; }
 chips($("taskChips"), TASKS, task, v => { task = v; otherBox("taskOther", v); });
 chips($("sizeChips"), SIZES, size, v => size = v);
 route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-07a";
+const APP_VERSION = "2026-12-10a";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
