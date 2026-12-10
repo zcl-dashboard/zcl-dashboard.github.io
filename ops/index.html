@@ -709,7 +709,7 @@ function logout() {
 
 // ---- Shared tablet: hand the device back to the next operator ----
 const AUTO_OUT_AFTER_FINISH = 15;        // seconds after finishing a work order
-const IDLE_SIGN_OUT_MIN = 5;             // minutes without a tap on the home screen
+const IDLE_SIGN_OUT_MIN = 5;             // minutes without a tap or key press, then sign out
 let autoOutTimer = null, lastTap = Date.now();
 ["pointerdown", "keydown"].forEach(ev => document.addEventListener(ev, () => lastTap = Date.now(), true));
 
@@ -722,10 +722,12 @@ function startAutoOut() {
 }
 function stayIn() { clearInterval(autoOutTimer); autoOutTimer = null; $("autoOut").classList.add("hidden"); lastTap = Date.now(); }
 
-// Checked every 30 s: an operator left signed in with nothing running gets signed out
+// Checked every 30 s: anyone left signed in for 5 minutes without a tap is signed out, so the next
+// person can't work under their name. Not while a work order timer is running on this device (that
+// would stop the clock), and not the office TV / viewer screen, which is meant to stay on.
 setInterval(() => {
   const s = store.get("session");
-  if (s && isWorker(s.role) && !Object.keys(getActives()).length && !autoOutTimer &&
+  if (s && s.role !== "viewer" && !document.body.classList.contains("tv") && !Object.keys(getActives()).length && !autoOutTimer &&
       Date.now() - lastTap > IDLE_SIGN_OUT_MIN * 60000) {
     logout(); toast("Signed out after 5 minutes without activity.");
   }
@@ -2400,7 +2402,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-10a";
+const APP_VERSION = "2026-12-10b";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
