@@ -276,6 +276,14 @@
         <input id="oNo" placeholder="e.g. MSCU1234567" autocapitalize="characters">
         <label>Size</label>
         <div class="chips" id="oSizeChips"></div>
+        <label>Commodity <small class="muted">(what is in the container — stays filled for the next one)</small></label>
+        <input id="oCommodity" list="commodityList" placeholder="e.g. Copper cathodes, Fertiliser, Empty" maxlength="80">
+        <datalist id="commodityList">
+          <option>Copper cathodes</option><option>Copper concentrate</option><option>Cobalt hydroxide</option><option>Sulphur</option>
+          <option>Fertiliser</option><option>Maize</option><option>Wheat</option><option>Sugar</option><option>Cement</option>
+          <option>Steel</option><option>Machinery</option><option>Mining equipment</option><option>Vehicles</option>
+          <option>Chemicals</option><option>Household goods</option><option>General cargo</option><option>Empty</option>
+        </datalist>
         <label>Task</label>
         <div class="chips" id="oTaskChips"></div>
         <input id="oTaskOther" class="hidden" placeholder="What is the task? e.g. Re-stacking, Inspection" style="margin-top:8px">
@@ -908,7 +916,7 @@ function liveAll(a, done) { teamOps(a).forEach(n => pushLive(n, done ? null : { 
 // Tapped from the supervisor's list
 function startPlanned(i) {
   const c = getActive().plan[i];
-  beginContainer(c.no, c.size, c.task);
+  beginContainer(c.no, c.size, c.task, c.commodity);
 }
 // Typed in by the operator (container not on the list)
 function startContainer() {
@@ -919,14 +927,14 @@ function startContainer() {
   if (!t) { $("taskOther").focus(); $("ctrErr").textContent = "Type what the task is (you picked Other)."; return; }
   if (beginContainer(no, size, t)) $("container").value = "";
 }
-function beginContainer(no, cSize, cTask) {
+function beginContainer(no, cSize, cTask, cCommodity) {
   const a = getActive();
   if (a.containers.some(c => c.no === no)) { $("ctrErr").textContent = "This container is already done in this work order."; return false; }
   if (takenByOthers(a).has(no)) { $("ctrErr").textContent = "Another team is on this container."; route(); return false; }
   $("ctrErr").textContent = "";
   // Gap since the previous container finished (or since the work order began)
   const prevEnd = a.containers.length ? a.containers[a.containers.length - 1].end : a.start;
-  a.current = { no, size: cSize, task: cTask, start: Date.now(), gapBefore: +((Date.now() - prevEnd) / 60000).toFixed(1) };
+  a.current = { no, size: cSize, commodity: cCommodity || "", task: cTask, start: Date.now(), gapBefore: +((Date.now() - prevEnd) / 60000).toFixed(1) };
   setActive(a);
   route(); liveAll(a);
   return true;
@@ -1024,21 +1032,21 @@ function renderRunning(a) {
   const doneNos = [...a.containers.map(c => c.no), ...takenByOthers(a)];
   const left = plan.map((c, i) => ({ ...c, i })).filter(c => !doneNos.includes(c.no) && forTeam(a, c));
   $("planList").innerHTML = left.length ? left.map(c => `<button class="plan" onclick="startPlanned(${c.i})">
-      <span><b>${esc(c.no)}</b><br><small class="muted">${c.size} · ${esc(c.task)}</small></span><span style="color:var(--go)">▶</span></button>`).join("")
+      <span><b>${esc(c.no)}</b><br><small class="muted">${c.size}${cmd(c)} · ${esc(c.task)}</small></span><span style="color:var(--go)">▶</span></button>`).join("")
     : plan.length ? `<p style="color:var(--go)">✓ Nothing left for this team — finish the work order below.</p>` : "";
   $("runStart").textContent = "Started " + clock(a.start);
 
   // Show either "start next container" or the running container
   $("ctrReady").classList.toggle("hidden", !!a.current);
   $("ctrActive").classList.toggle("hidden", !a.current);
-  if (a.current) $("ctrInfo").textContent = `${a.current.no} · ${a.current.size} · ${a.current.task || ""} · started ${clock(a.current.start)}`;
+  if (a.current) $("ctrInfo").textContent = `${a.current.no} · ${a.current.size}${a.current.commodity ? " · " + a.current.commodity : ""} · ${a.current.task || ""} · started ${clock(a.current.start)}`;
 
   // Finished containers in this work order
   const n = a.containers.length;
   const avg = n ? a.containers.reduce((t, c) => t + c.minutes, 0) / n : 0;
   $("ctrStats").textContent = n ? `${n} done · avg ${avg.toFixed(1)} min` : "";
   $("ctrList").innerHTML = n ? a.containers.slice().reverse().map(c => `
-    <div class="job"><div>${c.no}<br><small class="muted">${c.size} · ${c.task || ""} · ${clock(c.start)}–${clock(c.end)}</small></div>
+    <div class="job"><div>${c.no}<br><small class="muted">${c.size}${cmd(c)} · ${esc(c.task || "")} · ${clock(c.start)}–${clock(c.end)}</small></div>
     <div style="text-align:right"><b>${fmt(c.end - c.start)}</b></div></div>`).join("")
     : `<p class="muted">No containers finished yet.</p>`;
 
@@ -1068,6 +1076,8 @@ const nice = t => new Date(t).toLocaleDateString([], { weekday: "short", day: "n
 
 // ---- Supervisor: customers & orders ----
 let draft = [], oSize = SIZES[0], oTask = TASKS[0];
+// Commodity (contents) shown after the size wherever a container is listed; older orders have none
+const cmd = c => c && c.commodity ? " · " + esc(c.commodity) : "";
 const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? m + " min" : m < 1440 ? (m / 60).toFixed(1) + " h" : Math.round(m / 1440) + " d"; };
 // A team's work is saved once per operator. For yard totals count each container / work order once.
@@ -1124,7 +1134,7 @@ async function renderOrders() {
         </summary>
         <div style="font-size:14px;margin-top:8px" class="muted">${x.id} · ${esc(x.machine ? x.machine + " (" + x.equipment + ")" : x.equipment)}${x.truck ? " · " + esc(x.truck) : ""} · assigned ${clock(x.assigned)} by ${esc(x.assignedBy)}</div>
         ${x.containers.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:6px">
-          <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}${c.op ? " · 👷 " + esc(c.op) : ""}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
+          <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}${cmd(c)}${c.op ? " · 👷 " + esc(c.op) : ""}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         ${commentBox(x)}
         ${teamPicker(x)}
         ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
@@ -1152,7 +1162,7 @@ function paintClerkOrders(list) {
         <span class="st ${x.status.split(" ")[0]}" style="align-self:flex-start">${x.status}</span>
       </div>
       <div style="margin-top:8px">${left.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:4px">
-        <span>⬜ ${esc(c.no)} <small class="muted">${c.size}</small>${who[c.no] ? ` <small style="color:var(--go)">→ ${esc(who[c.no])}</small>` : ""}</span><span class="muted">${esc(c.task)}</span></div>`).join("")}
+        <span>⬜ ${esc(c.no)} <small class="muted">${c.size}${cmd(c)}</small>${who[c.no] ? ` <small style="color:var(--go)">→ ${esc(who[c.no])}</small>` : ""}</span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         <small class="muted">${left.length} container${left.length === 1 ? "" : "s"} to do${x.containers.length > left.length ? ` · ${x.containers.length - left.length} done` : ""}</small></div>
       ${commentBox(x)}
       ${teamPicker(x)}
@@ -1271,7 +1281,7 @@ function perContainer(x, ops, ms, takenNos) {
     <summary style="cursor:pointer"><b style="font-size:15px">📋 Give each container to an operator</b></summary>
     <small class="muted">Each operator gets his own timer and only his containers.</small>
     ${left.map(c => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px">
-      <span><b>${esc(c.no)}</b> <small class="muted">${c.size} · ${esc(c.task)}</small></span>
+      <span><b>${esc(c.no)}</b> <small class="muted">${c.size}${cmd(c)} · ${esc(c.task)}</small></span>
       <select class="ca-${x.id}" data-no="${esc(c.no)}" style="${sel};max-width:55%"><option value="">— operator —</option>${ops.map(op => `<option value="${esc(op)}">${esc(op)}</option>`).join("")}</select></div>`).join("")}
     ${ms.length ? `<div class="role-h" style="margin-top:12px">Machine for each operator</div>` + ops.map(op => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px">
       <span>${esc(op)}</span><select class="cam-${x.id}" data-op="${esc(op)}" style="${sel};max-width:55%"><option value="">— machine —</option>${ms.filter(n => fitsM(op, n)).map(n => `<option ${suggest[op] === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`).join("") : ""}
@@ -1446,14 +1456,14 @@ function addDraft() {
   $("oErr").textContent = "";
   const t = taskName(oTask, "oTaskOther");
   if (!t) { $("oTaskOther").focus(); return $("oErr").textContent = "Type what the task is (you picked Other)."; }
-  draft.push({ no, size: oSize, task: t });
+  draft.push({ no, size: oSize, commodity: $("oCommodity").value.trim().slice(0, 80), task: t });
   $("oNo").value = ""; $("oNo").focus();
   renderDraft();
 }
 function removeDraft(i) { draft.splice(i, 1); renderDraft(); }
 function renderDraft() {
   $("oList").innerHTML = draft.length ? `<small class="muted">${draft.length} container${draft.length > 1 ? "s" : ""} · ${taskSummary(draft)}</small>` +
-    draft.map((c, i) => `<div class="job" style="align-items:center"><span>${esc(c.no)} <small class="muted">${c.size} · ${esc(c.task)}</small></span>
+    draft.map((c, i) => `<div class="job" style="align-items:center"><span>${esc(c.no)} <small class="muted">${c.size}${cmd(c)} · ${esc(c.task)}</small></span>
       <button class="chip" onclick="removeDraft(${i})">✕</button></div>`).join("") : "";
 }
 
@@ -1470,7 +1480,7 @@ async function assignOrder() {
   try {
     const r = await api("assign", { order });
     if (!r.ok) return $("oErr").textContent = r.error;
-    $("oErr").textContent = ""; draft = []; $("oTruck").value = "";
+    $("oErr").textContent = ""; draft = []; $("oTruck").value = ""; $("oCommodity").value = "";
     document.querySelectorAll(".oM:checked,.oO:checked").forEach(b => b.checked = false); paintOperatorPicker();
     toast(`Order ${r.id} assigned to ${order.operator || order.clerk}.`);
     renderOrders();
@@ -1806,7 +1816,7 @@ async function downloadReport() {
       Minutes: j.minutes, Containers: (j.containers || []).length, Delay: j.delay || "",
       "Wait to start (min)": j.assignedAt ? r1((j.start - j.assignedAt) / 60000) : "" }));
     const ctrRows = ctrs.map(c => ({ "WO ID": c.wo, Operator: c.operator, Customer: c.customer, Container: c.no,
-      Size: c.size, Task: c.task, Start: d(c.start), End: d(c.end), Minutes: c.minutes, "Gap before (min)": c.gapBefore }));
+      Size: c.size, Commodity: c.commodity || "", Task: c.task, Start: d(c.start), End: d(c.end), Minutes: c.minutes, "Gap before (min)": c.gapBefore }));
 
     // "Who did what": one readable line per container, grouped by operator then time
     const hm = m => { const t = Math.round(m * 60); return `${Math.floor(t / 3600)}:${String(Math.floor(t % 3600 / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
@@ -1814,7 +1824,7 @@ async function downloadReport() {
     const workDone = ctrs.slice().sort((a, b) => a.operator.localeCompare(b.operator) || a.start - b.start).map(c => {
       const j = jobOf(c.wo);
       return { Date: new Date(c.start).toLocaleDateString("en-GB"), Operator: c.operator, "Work done": c.task,
-        Container: c.no, Size: c.size, Customer: c.customer, Equipment: j.equipment || "",
+        Container: c.no, Size: c.size, Commodity: c.commodity || "", Customer: c.customer, Equipment: j.equipment || "",
         Started: new Date(c.start).toLocaleTimeString("en-GB"),      // exact, hh:mm:ss
         Finished: new Date(c.end).toLocaleTimeString("en-GB"),
         "Time taken (h:mm:ss)": hm(c.minutes), Minutes: c.minutes, "Delay on work order": j.delay || "", "Order ID": j.orderId || "", "Clerk comment": (report.comments || {})[j.orderId] || "" };

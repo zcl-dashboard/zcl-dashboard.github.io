@@ -18,7 +18,7 @@
     const u = (name, role, o) => Object.assign({ name, role, pin: "1234", active: true, mustChange: false, clerk: "", kind: "" }, o);
     const m = (name, type) => ({ name, type, status: "Available", note: "", updated: start, by: "Supervisor Trainer",
       log: [{ t: start, status: "Available", note: "Training start", by: "Supervisor Trainer" }] });
-    const ctr = (no, size, task) => ({ no, size, task, done: false });
+    const ctr = (no, size, task, commodity = "") => ({ no, size, task, commodity, done: false });
     return {
       seq: 2,
       users: [
@@ -33,10 +33,10 @@
       machines: [m("Forklift T1", "Forklift"), m("Forklift T2", "Forklift"), m("RS T1", "Reach stacker"), m("RS T2", "Reach stacker")],
       orders: [
         { id: "TRN-001", customer: "Practice Copper Ltd", clerk: "Clerk Amina", operator: "", equipment: "Reach stacker", machine: "RS T1", truck: "T 123 ABC",
-          containers: [ctr("TRNU1000011", "20ft", "Stripping"), ctr("TRNU1000022", "20ft", "Stripping"), ctr("TRNU1000033", "40ft", "Stripping")],
+          containers: [ctr("TRNU1000011", "20ft", "Stripping", "Fertiliser"), ctr("TRNU1000022", "20ft", "Stripping", "Fertiliser"), ctr("TRNU1000033", "40ft", "Stripping", "Machinery")],
           status: "Assigned", assigned: t - 25 * MIN, assignedBy: "Supervisor Trainer", started: null, comment: "", commentBy: "" },
         { id: "TRN-002", customer: "Sample Mining Co", clerk: "Clerk Juma", operator: "", equipment: "Forklift", machine: "Forklift T2", truck: "",
-          containers: [ctr("PRCU2000044", "40ft", "Stuffing"), ctr("PRCU2000055", "40ft", "Stuffing")],
+          containers: [ctr("PRCU2000044", "40ft", "Stuffing", "Copper cathodes"), ctr("PRCU2000055", "40ft", "Stuffing", "Copper cathodes")],
           status: "Assigned", assigned: t - 10 * MIN, assignedBy: "Supervisor Trainer", started: null, comment: "", commentBy: "" }
       ],
       jobs: [], shifts: [], live: {},
@@ -143,7 +143,7 @@
         const x = p.order || {}; if (me.role === "viewer" || me.role === "operator") return err("You can't create orders.");
         const id = "TRN-" + String(++db.seq).padStart(3, "0");
         db.orders.push({ id, customer: x.customer, clerk: x.clerk || "", operator: x.operator || "", equipment: x.equipment || "", machine: x.machine || "",
-          truck: x.truck || "", containers: (x.containers || []).map(c => ({ no: c.no, size: c.size, task: c.task, done: false })),
+          truck: x.truck || "", containers: (x.containers || []).map(c => ({ no: c.no, size: c.size, commodity: c.commodity || "", task: c.task, done: false })),
           status: "Assigned", assigned: now(), assignedBy: by, started: null, comment: "", commentBy: "" });
         audit(by, "Assign order", id, "customer", "", x.customer); save(); return { ok: true, id };
       }
