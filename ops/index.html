@@ -485,7 +485,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#2a3a4a;color:var(--text);padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-10a"></script>
+<script src="training.js?v=2026-12-11a"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1091,11 +1091,32 @@ const taskSummary = list => {
 async function renderOrders() {
   chips($("oSizeChips"), SIZES, oSize, v => oSize = v);
   chips($("oTaskChips"), TASKS, oTask, v => { oTask = v; otherBox("oTaskOther", v); });
-  paintMachinePicker(); loadMachines().then(paintMachinePicker);
+  paintMachinePicker();
   renderDraft();
-  $("ordList").innerHTML = `<p class="muted">Loading…</p>`;
+  const me = store.get("session"), clerk = me.role === "clerk";
+  // Speed: show the list saved on this phone straight away (only if it was saved for this same person),
+  // then refresh it from the Sheet in the background.
+  const mine = store.get("deskFor") === me.name;
+  if (!serverUsers.length && mine) serverUsers = store.get("deskUsers", []);
+  const cached = mine ? store.get("deskOrders") : null;
+  if (cached && serverUsers.length) {
+    paintRunning(); paintOrderList(cached);
+    $("ordList").insertAdjacentHTML("afterbegin", `<p class="muted" id="ordSync" style="margin:0 0 6px;font-size:13px">↻ Updating…</p>`);
+  } else $("ordList").innerHTML = `<p class="muted">Loading…</p>`;
+  const note = t => { const el = $("ordSync"); if (el) el.textContent = t; };
   try {
-    const [c, u, o] = await Promise.all([api("customers"), api("listUsers"), api("orders")]);
+    // One request for everything this screen needs. Older Sheet scripts don't know "desk" yet:
+    // then fall back to separate requests (and skip customers for clerks — they don't use the order form).
+    let c = { ok: false, skip: true }, u = { ok: false }, o;
+    const d = await api("desk", { withCustomers: !clerk });
+    if (d.ok) {
+      if (d.customers) c = { ok: true, customers: d.customers };
+      u = { ok: true, users: d.users }; o = { ok: true, orders: d.orders };
+      store.set("machines", d.machines || []); paintMachinePicker();
+    } else if (d.error === "Unknown action") {
+      [c, u, o] = await Promise.all([clerk ? Promise.resolve(c) : api("customers"), api("listUsers"), api("orders")]);
+      loadMachines().then(paintMachinePicker);
+    } else o = d;
     if (c.ok) {
       const keep = $("oCustomer").value;
       $("oCustomer").innerHTML = c.customers.length
@@ -1103,11 +1124,11 @@ async function renderOrders() {
         : `<option value="">No customers yet — add one below</option>`;
       if (keep) $("oCustomer").value = keep;
       paintCustomerList(c.customers);
-    } else {
+    } else if (!c.skip) {
       $("oCustomer").innerHTML = `<option value="">⚠ Can't load customers: ${esc(c.error)}</option>`;
     }
     if (u.ok) {
-      serverUsers = u.users;
+      serverUsers = u.users; store.set("deskUsers", u.users);
       const keep = $("oClerk").value;
       const clerks = u.users.filter(x => x.active && x.role === "clerk");
       $("oClerk").innerHTML = clerks.length
@@ -1116,12 +1137,20 @@ async function renderOrders() {
       if (keep) $("oClerk").value = keep;
       paintOperatorPicker();
     }
-    if (!o.ok) return $("ordList").innerHTML = `<p class="muted">${esc(o.error)}</p>`;
-    store.set("deskOrders", o.orders);
-    paintRunning();
-    const order = { "In progress": 0, "Part done": 1, Assigned: 2, Done: 3, Cancelled: 4 };
-    const list = o.orders.sort((a, b) => order[a.status] - order[b.status] || b.assigned - a.assigned);
-    if (store.get("session").role === "clerk") return paintClerkOrders(list);
+    if (!o.ok) { if (cached) return note("⚠ " + o.error); return $("ordList").innerHTML = `<p class="muted">${esc(o.error)}</p>`; }
+    const same = cached && JSON.stringify(cached) === JSON.stringify(o.orders);
+    store.set("deskOrders", o.orders); store.set("deskFor", me.name);
+    if (same) return $("ordSync")?.remove();          // nothing changed: leave the screen alone (keeps any picks in progress)
+    paintRunning(); paintOrderList(o.orders);
+  } catch {
+    if (cached) note("⚠ No connection — showing the last list saved on this phone");
+    else $("ordList").innerHTML = `<p class="muted">No connection — orders can't load.</p>`;
+  }
+}
+function paintOrderList(orders) {
+  const order = { "In progress": 0, "Part done": 1, Assigned: 2, Done: 3, Cancelled: 4 };
+  const list = orders.slice().sort((a, b) => order[a.status] - order[b.status] || b.assigned - a.assigned);
+  if (store.get("session").role === "clerk") return paintClerkOrders(list);
     $("ordList").innerHTML = list.length ? list.map(x => {
       const done = x.containers.filter(c => c.done).length;
       // How long the order sat before the operator began — the "waiting" the supervisor wants to see
@@ -1141,7 +1170,6 @@ async function renderOrders() {
         ${isAdmin() && !Object.values(getActives()).some(a => a.orderId === x.id) ? `<button class="chip" id="rm-${x.id}" style="margin-top:10px;border-color:var(--stop);color:var(--stop)" onclick="removeOrder('${x.id}')">🗑 Remove order</button>` : ""}
       </details>`;
     }).join("") : `<p class="muted">No orders yet.</p>`;
-  } catch { $("ordList").innerHTML = `<p class="muted">No connection — orders can't load.</p>`; }
 }
 
 // ---- Clerk's screen: like the original operator screen — his open orders, each with a big Start ----

@@ -132,6 +132,11 @@
         }) };
       }
 
+      case "desk": {   // the orders screen's single request: orders + team + machines (+ customers)
+        const o = api("orders", p); if (!o.ok) return o;
+        return { ok: true, orders: o.orders, users: api("listUsers", p).users, machines: api("machines", p).machines,
+          customers: p.withCustomers ? api("customers", p).customers : undefined };
+      }
       case "orders": {
         const week = now() - 7 * DAY;
         let list = db.orders.filter(o => !o.removed && (["Assigned", "In progress", "Part done"].includes(o.status) || o.assigned > week));
