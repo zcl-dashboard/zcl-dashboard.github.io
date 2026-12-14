@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Transporter auto-allocation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an internal ops tool shown to ZCL colleagues
+   IDEA a dispatch board: each transporter a row of container slots, the system fills them
+   PICTURE the live allocation, every container a block inside its transporter's capacity
+   COLOUR white, ink #121212, red #e3120b for allocated, slate #2e6f8e for capacity, pale #e3ecf0 panels
+   TYPE Source Serif 4 600 headings + Inter
+   LAYOUT laptop: title + batch controls across top, board full width, register and settings side by side, log below; phone: stacked */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#10191e);--ink:light-dark(#121212,#e8eef1);--mute:light-dark(#5b6670,#9aa8b1);--red:light-dark(#e3120b,#ff5a4e);--slate:light-dark(#2e6f8e,#7fb6d1);--panel:light-dark(#e3ecf0,#182630);--rule:light-dark(#cfd8dd,#2a3b46);--slot:light-dark(#d6e1e7,#24343f)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;margin:0;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.tab{text-decoration:none;display:inline-block;background:var(--red);color:#fff;font-weight:700;font-size:13px;padding:4px 10px;margin-bottom:12px}
+h1{font:600 clamp(30px,4.2vw,46px)/1.05 "Source Serif 4",Georgia,serif;letter-spacing:-.02em;margin:0 0 8px}
+h2{font:600 22px/1.2 "Source Serif 4",Georgia,serif;margin:0 0 12px}
+.lede{color:var(--mute);max-width:62ch;margin:0}
+.top{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:28px;align-items:end}
+.batch{background:var(--panel);padding:16px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:end}
+label{display:block;font-size:13px;font-weight:600;color:var(--mute);margin-bottom:4px}
+input,select{font:16px Inter,sans-serif;padding:8px 10px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);width:100%;border-radius:4px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--red)}
+button{font:600 15px Inter,sans-serif;padding:10px 16px;border-radius:4px;border:1px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer;min-height:44px}
+button:hover{background:var(--panel)}
+button.go{background:var(--red);border-color:var(--red);color:#fff}
+button.go:hover{filter:brightness(.92)}
+button.small{min-height:32px;padding:4px 10px;font-size:13px}
+.rule{margin:18px 0 0;padding:10px 14px;border-left:4px solid var(--slate);background:var(--panel);font-size:14px}
+.board{border-top:2px solid var(--ink);margin-top:18px}
+.row{display:grid;grid-template-columns:minmax(150px,220px) minmax(0,1fr) 72px;gap:14px;align-items:center;padding:10px 0;border-bottom:1px solid var(--rule)}
+.row.off{opacity:.45}
+.nm{font-weight:600}
+.meta{font-size:13px;color:var(--mute)}
+.slots{display:flex;flex-wrap:wrap;gap:4px}
+.slots i{width:18px;height:22px;background:var(--slot);border-radius:2px}
+.slots i.on{background:var(--red);animation:pop .25s ease-out both}
+@keyframes pop{from{transform:scaleY(.2)}to{transform:none}}
+@media(prefers-reduced-motion:reduce){.slots i.on{animation:none}}
+.n{font:600 28px/1 "Source Serif 4",serif;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.n small{display:block;font:12px Inter,sans-serif;color:var(--mute)}
+.warn{color:var(--red);font-weight:600;margin-top:10px}
+.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;align-items:center}
+.two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:28px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{text-align:left;font-size:13px;color:var(--mute);font-weight:600;border-bottom:2px solid var(--ink);padding:6px}
+td{border-bottom:1px solid var(--rule);padding:6px;vertical-align:middle}
+td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.panel{background:var(--panel);padding:16px}
+.panel p{font-size:14px;color:var(--mute);margin:6px 0 14px}
+.flag{background:var(--red);color:#fff;font-size:12px;font-weight:700;padding:2px 6px;border-radius:3px}
+.note{font-size:13px;color:var(--mute);margin-top:22px}
+.ov{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:end;margin-top:14px}
+.ov .full{grid-column:1/-1}
+@media(max-width:900px){.top,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.batch{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.batch .wide{grid-column:1/-1}.row{grid-template-columns:minmax(0,1fr) 60px}.row .slots{grid-column:1/-1;grid-row:2}.ov{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+</head>
+<body>
+
+<div class="band"><div class="wrap">
+  <div class="top">
+    <div>
+      <a class="tab" href="../">← ZCL Desks</a>
+      <h1>Transporter auto-allocation</h1>
+      <p class="lede">The system decides which transporter gets each container. Staff enter the batch; nobody picks the transporter. Big batches go to the largest fleets first, small batches rotate fairly by capacity.</p>
+    </div>
+    <form class="batch" id="bf">
+      <div class="wide"><label for="bref">Batch reference</label><input id="bref" value="BATCH-0412"></div>
+      <div><label for="bn">Containers</label><input id="bn" type="number" min="1" max="500" value="30"></div>
+      <div><label for="bc">Corridor</label><select id="bc"></select></div>
+    </form>
+  </div>
+
+  <div class="rule" id="why"></div>
+  <div class="board" id="board" aria-live="polite"></div>
+  <div class="warn" id="warn" hidden></div>
+  <div class="actions">
+    <button class="go" id="confirm" type="button">Confirm allocation</button>
+    <span class="meta" id="cmsg"></span>
+  </div>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap two">
+  <div>
+    <h2>Transporter register</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Transporter</th><th>Corridor</th><th>Capacity</th><th>Available</th><th>Total so far</th><th></th></tr></thead>
+      <tbody id="reg"></tbody>
+    </table></div>
+    <div class="actions"><button class="small" id="add" type="button">Add transporter</button></div>
+  </div>
+  <div class="panel">
+    <h2>Rules</h2>
+    <label for="th">A batch counts as large from</label>
+    <input id="th" type="number" min="1" value="20">
+    <p>containers and up. Below this it is a small batch.</p>
+    <label for="lm">Large batches</label>
+    <select id="lm"><option value="fill">Fill the biggest capacity first</option><option value="spread">Spread by capacity</option></select>
+    <p>Small batches are always spread by capacity, in turn, so over many batches each transporter's share matches its capacity.</p>
+    <button class="small" id="reset" type="button">Reset to sample data</button>
+  </div>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap">
+  <h2>Allocation log</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>When</th><th>Batch</th><th>Corridor</th><th>Containers</th><th>Result</th><th>Note</th></tr></thead>
+    <tbody id="log"></tbody>
+  </table></div>
+  <div class="panel" style="margin-top:18px">
+    <h2>Override an allocation</h2>
+    <p>Moving containers after the system decides needs a reason. Every override is logged and flagged.</p>
+    <form class="ov" id="of">
+      <div><label for="ob">Batch</label><select id="ob"></select></div>
+      <div><label for="ofr">From</label><select id="ofr"></select></div>
+      <div><label for="oto">To</label><select id="oto"></select></div>
+      <div><label for="on">Containers</label><input id="on" type="number" min="1" value="1"></div>
+      <div class="full"><label for="or">Reason (required)</label><input id="or" placeholder="e.g. truck broke down at Tunduma"></div>
+      <div class="full"><button type="submit">Record override</button> <span class="meta" id="omsg"></span></div>
+    </form>
+  </div>
+  <p class="note">Prototype with sample transporters. Data is kept in this browser only; the next version will use the real transporter list from the Transporters desk.</p>
+</div></div>
+
+<script>
+{
+const CORR=["Dar ⇄ Zambia","Walvis ⇄ Zambia"];
+const SAMPLE=()=>({th:20,lm:"fill",seq:413,log:[],t:[
+ {id:1,name:"Simba Freight",c:"both",cap:12,on:true,credit:0,total:0},
+ {id:2,name:"Tanzam Haulage",c:CORR[0],cap:10,on:true,credit:0,total:0},
+ {id:3,name:"Copperbelt Movers",c:CORR[0],cap:8,on:true,credit:0,total:0},
+ {id:4,name:"Mbeya Trucking",c:CORR[0],cap:6,on:true,credit:0,total:0},
+ {id:5,name:"Namib Link",c:CORR[1],cap:9,on:true,credit:0,total:0},
+ {id:6,name:"Kafue Logistics",c:"both",cap:5,on:true,credit:0,total:0},
+ {id:7,name:"Nakonde Express",c:CORR[0],cap:4,on:false,credit:0,total:0}]});
+let S;
+try{S=JSON.parse(localStorage.getItem("zcl-alloc"))}catch(e){}
+if(!S||!S.t)S=SAMPLE();
+const save=()=>{try{localStorage.setItem("zcl-alloc",JSON.stringify(S))}catch(e){}};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $=id=>document.getElementById(id);
+const name=id=>(S.t.find(t=>t.id==id)||{name:"(removed)"}).name;
+$("bc").innerHTML=CORR.map(c=>`<option>${esc(c)}</option>`).join("");
+
+function allocate(n,corr){
+  const el=S.t.filter(t=>t.on&&t.cap>0&&(t.c==="both"||t.c===corr));
+  const a={},cr={};el.forEach(t=>{a[t.id]=0;cr[t.id]=t.credit});
+  const sumCap=el.reduce((s,t)=>s+t.cap,0);
+  const large=n>=S.th, mode=large?S.lm:"spread";
+  let left=n;
+  if(mode==="fill"){
+    [...el].sort((x,y)=>y.cap-x.cap||cr[y.id]-cr[x.id]||x.total-y.total).forEach(t=>{const k=Math.min(t.cap,left);a[t.id]=k;left-=k});
+  }else{
+    while(left>0){
+      const room=el.filter(t=>a[t.id]<t.cap);if(!room.length)break;
+      const W=room.reduce((s,t)=>s+t.cap,0);
+      room.forEach(t=>cr[t.id]+=t.cap/W);
+      room.sort((x,y)=>cr[y.id]-cr[x.id]||x.total-y.total);
+      const p=room[0];a[p.id]++;cr[p.id]-=1;left--;
+    }
+  }
+  const given=n-left;
+  if(mode==="fill"&&sumCap)el.forEach(t=>{cr[t.id]=t.credit+given*t.cap/sumCap-a[t.id]});
+  return {el,a,cr,left,large,mode,sumCap};
+}
+
+let R;
+function draw(){
+  const n=Math.max(0,parseInt($("bn").value)||0),corr=$("bc").value;
+  R=allocate(n,corr);
+  $("why").innerHTML=n?`<b>${n} containers is a ${R.large?"large":"small"} batch</b> (large from ${S.th}). Rule used: ${R.mode==="fill"?"fill the biggest capacity first":"spread by capacity, taking turns"}. ${R.el.length} of ${S.t.length} transporters qualify for this corridor.`:"Enter the number of containers in the batch.";
+  const rows=S.t.map(t=>{
+    const ok=R.el.includes(t),k=ok?R.a[t.id]:0,why=!t.on?"Not available":!ok?"Other corridor":`Capacity ${t.cap}`;
+    const slots=Array.from({length:t.cap},(_,i)=>`<i class="${i<k?"on":""}" style="animation-delay:${i*18}ms"></i>`).join("");
+    return `<div class="row${ok?"":" off"}"><div><div class="nm">${esc(t.name)}</div><div class="meta">${esc(why)}</div></div><div class="slots">${slots}</div><div class="n">${k}<small>containers</small></div></div>`;
+  });
+  $("board").innerHTML=rows.join("");
+  $("warn").hidden=!R.left;
+  $("warn").textContent=R.left?`${R.left} containers could not be placed: qualifying transporters only have room for ${R.sumCap}. Add capacity or split the batch.`:"";
+  $("confirm").disabled=!n||R.left===n;
+}
+
+function regDraw(){
+  $("reg").innerHTML=S.t.map(t=>`<tr data-id="${t.id}">
+   <td><input aria-label="Name" data-k="name" value="${esc(t.name)}"></td>
+   <td><select aria-label="Corridor" data-k="c">${["both",...CORR].map(c=>`<option value="${esc(c)}"${c===t.c?" selected":""}>${c==="both"?"Both":esc(c)}</option>`).join("")}</select></td>
+   <td><input aria-label="Capacity" data-k="cap" type="number" min="0" value="${t.cap}" style="width:5em"></td>
+   <td><input aria-label="Available" data-k="on" type="checkbox"${t.on?" checked":""}></td>
+   <td class="num">${t.total}</td>
+   <td><button class="small" data-del="${t.id}" type="button">Remove</button></td></tr>`).join("");
+  $("th").value=S.th;$("lm").value=S.lm;
+}
+
+function logDraw(){
+  $("log").innerHTML=S.log.length?S.log.slice().reverse().map(l=>`<tr><td class="num">${esc(l.when)}</td><td>${esc(l.ref)}</td><td>${esc(l.corr)}</td><td class="num">${l.n}</td><td>${Object.entries(l.a).filter(([,k])=>k).map(([id,k])=>esc(name(id))+" "+k).join(", ")}</td><td>${l.reason?`<span class="flag">Override</span> ${esc(l.reason)}`:esc(l.rule)}</td></tr>`).join(""):`<tr><td colspan="6" class="meta">No batches confirmed yet. Confirm the batch above to start the log.</td></tr>`;
+  const bs=S.log.filter(l=>!l.reason);
+  $("ob").innerHTML=bs.slice().reverse().map(l=>`<option>${esc(l.ref)}</option>`).join("")||"<option value=''>No batches yet</option>";
+  const opts=S.t.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  $("ofr").innerHTML=opts;$("oto").innerHTML=opts;
+}
+
+const stamp=()=>{const d=new Date(),p=x=>String(x).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`};
+const all=()=>{draw();regDraw();logDraw()};
+
+["bn","bc","bref"].forEach(id=>$(id).addEventListener("input",draw));
+$("bf").addEventListener("submit",e=>e.preventDefault());
+$("confirm").addEventListener("click",()=>{
+  const ref=$("bref").value.trim()||"BATCH-"+(S.seq+1);
+  if(S.log.some(l=>l.ref===ref&&!l.reason)){$("cmsg").textContent=`${ref} is already in the log. Use a new reference.`;return}
+  R.el.forEach(t=>{t.credit=R.cr[t.id];t.total+=R.a[t.id]});
+  const n=parseInt($("bn").value)-R.left;
+  S.log.push({when:stamp(),ref,corr:$("bc").value,n,a:{...R.a},rule:R.mode==="fill"?"Biggest capacity first":"Spread by capacity"});
+  S.seq++;$("bref").value="BATCH-"+String(S.seq+1).padStart(4,"0");
+  $("cmsg").textContent=`${ref} confirmed and logged.`;save();all();
+});
+$("reg").addEventListener("input",e=>{
+  const k=e.target.dataset.k;if(!k)return;
+  const t=S.t.find(x=>x.id==e.target.closest("tr").dataset.id);
+  t[k]=k==="on"?e.target.checked:k==="cap"?Math.max(0,parseInt(e.target.value)||0):e.target.value;
+  save();draw();if(k!=="name")return;logDraw();
+});
+$("reg").addEventListener("click",e=>{const id=e.target.dataset.del;if(!id)return;S.t=S.t.filter(t=>t.id!=id);save();all()});
+$("add").addEventListener("click",()=>{const id=Math.max(0,...S.t.map(t=>t.id))+1;S.t.push({id,name:"New transporter",c:CORR[0],cap:5,on:true,credit:0,total:0});save();all()});
+$("th").addEventListener("input",()=>{S.th=Math.max(1,parseInt($("th").value)||1);save();draw()});
+$("lm").addEventListener("change",()=>{S.lm=$("lm").value;save();draw()});
+let armed=false;
+$("reset").addEventListener("click",e=>{if(!armed){armed=true;e.target.textContent="Click again to clear everything";setTimeout(()=>{armed=false;e.target.textContent="Reset to sample data"},4000);return}armed=false;e.target.textContent="Reset to sample data";S=SAMPLE();save();all()});
+$("of").addEventListener("submit",e=>{
+  e.preventDefault();
+  const ref=$("ob").value,fr=$("ofr").value,to=$("oto").value,k=parseInt($("on").value)||0,why=$("or").value.trim();
+  const b=S.log.find(l=>l.ref===ref&&!l.reason),msg=$("omsg");
+  if(!b)return msg.textContent="Confirm a batch first.";
+  if(fr===to)return msg.textContent="Pick two different transporters.";
+  if(!why)return msg.textContent="A reason is required.";
+  if(k<1||(b.a[fr]||0)<k)return msg.textContent=`${name(fr)} only has ${b.a[fr]||0} containers in ${ref}.`;
+  b.a[fr]-=k;b.a[to]=(b.a[to]||0)+k;
+  const f=S.t.find(t=>t.id==fr),g=S.t.find(t=>t.id==to);if(f)f.total-=k;if(g)g.total+=k;
+  S.log.push({when:stamp(),ref,corr:b.corr,n:k,a:{[to]:k},reason:`${k} moved from ${name(fr)} to ${name(to)}: ${why}`});
+  $("or").value="";msg.textContent="Override recorded.";save();all();
+});
+all();
+}
+</script>
+</body>
+</html>
