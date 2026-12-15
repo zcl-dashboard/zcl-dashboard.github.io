@@ -135,17 +135,21 @@
     <a id="trainLink" href="?training" class="muted" style="display:block;margin-top:14px;font-size:14px">🎓 Training mode — practise with sample data (nothing is saved to the real system)</a>
   </section>
 
-  <!-- CHANGE PIN (first sign-in, or after a supervisor/admin set the PIN) -->
+  <!-- CHANGE PIN (first sign-in, after a supervisor/admin set the PIN, or any time from "Change my PIN") -->
   <section id="changePin" class="card hidden">
-    <h2 style="margin:0 0 4px">Choose your own PIN</h2>
-    <p class="muted" style="margin:0">Your PIN was set by someone else. Pick a new one only you know.</p>
+    <h2 id="cpTitle" style="margin:0 0 4px">Choose your own PIN</h2>
+    <p id="cpText" class="muted" style="margin:0">Your PIN was set by someone else. Pick a new one only you know.</p>
+    <div id="cpCurBox" class="hidden">
+      <label>Current PIN</label>
+      <input id="curPin" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
+    </div>
     <label>New PIN (4–6 digits)</label>
     <input id="newPin1" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
     <label>Type it again</label>
     <input id="newPin2" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
     <div class="err" id="cpErr"></div>
     <button class="big go" onclick="changePin()">Save my PIN</button>
-    <button class="big ghost" onclick="cancelChangePin()">Cancel and sign out</button>
+    <button class="big ghost" id="cpCancel" onclick="cancelChangePin()">Cancel and sign out</button>
   </section>
 
   <!-- NEW JOB -->
@@ -175,6 +179,7 @@
       </div>
       <div id="todayList"></div>
     </div>
+    <button class="big ghost pin-btn" onclick="openChangePin()">🔑 Change my PIN</button>
     <button class="big ghost" onclick="logout()">Sign out</button>
   </section>
 
@@ -478,6 +483,7 @@
       <div id="userList"></div>
     </div>
 
+    <button class="big ghost pin-btn" onclick="openChangePin()">🔑 Change my PIN</button>
     <button class="big ghost" onclick="logout()">Sign out</button>
   </section>
 
@@ -681,12 +687,29 @@ async function login() {
   $("opPin").value = ""; $("loginErr").textContent = "";
   route(); sync();
 }
-// ---- First sign-in: the user replaces the PIN someone else gave them ----
+// ---- Change PIN: forced at first sign-in (PIN given by someone else), or chosen any time
+// from "Change my PIN". The voluntary change asks for the current PIN first, so nobody can
+// change it on a phone that was left signed in.
+let cpVoluntary = false;
+function setCpMode(vol) {
+  cpVoluntary = vol;
+  $("cpTitle").textContent = vol ? "Change your PIN" : "Choose your own PIN";
+  $("cpText").textContent = vol ? "Enter your current PIN, then pick a new one only you know." : "Your PIN was set by someone else. Pick a new one only you know.";
+  $("cpCurBox").classList.toggle("hidden", !vol);
+  $("cpCancel").textContent = vol ? "Cancel" : "Cancel and sign out";
+  $("curPin").value = $("newPin1").value = $("newPin2").value = ""; $("cpErr").textContent = "";
+}
+function openChangePin() {
+  const s = store.get("session"); if (!s) return route();
+  clearInterval(tick); setCpMode(true); show("changePin"); $("curPin").focus();
+}
 async function changePin() {
   const a = $("newPin1").value.trim(), b = $("newPin2").value.trim(), s = store.get("session");
+  if (cpVoluntary && $("curPin").value.trim() !== s.pin) return $("cpErr").textContent = "Your current PIN is wrong.";
   if (!/^\d{4,6}$/.test(a)) return $("cpErr").textContent = "PIN must be 4–6 digits.";
   if (a !== b) return $("cpErr").textContent = "The two PINs don't match.";
-  if (a === "1234" || a === s.pin) return $("cpErr").textContent = "Pick a different PIN from the one you were given.";
+  if (a === s.pin) return $("cpErr").textContent = cpVoluntary ? "Your new PIN must be different from your current one." : "Pick a different PIN from the one you were given.";
+  if (a === "1234") return $("cpErr").textContent = "1234 is the starting PIN everyone gets — pick something else.";
   if (/^(\d)\1+$/.test(a)) return $("cpErr").textContent = "Too easy to guess — avoid one digit repeated.";
   $("cpErr").textContent = "Saving…";
   try {
@@ -695,11 +718,14 @@ async function changePin() {
     s.pin = a; s.mustChange = false; store.set("session", s);
     const creds = store.get("creds", {}); creds[s.name] = a; store.set("creds", creds);
     const known = store.get("known", {}); known[s.name] = { hash: await sha(a), role: s.role, mustChange: false }; store.set("known", known);
-    $("newPin1").value = $("newPin2").value = ""; $("cpErr").textContent = "";
+    setCpMode(false);
     toast("PIN changed — use your new PIN from now on."); route();
   } catch { $("cpErr").textContent = "No connection — try again."; }
 }
-function cancelChangePin() { store.del("session"); $("newPin1").value = $("newPin2").value = ""; route(); }
+function cancelChangePin() {
+  if (cpVoluntary) { setCpMode(false); return route(); }   // changed their mind: back to work, still signed in
+  store.del("session"); $("newPin1").value = $("newPin2").value = ""; route();
+}
 
 function logout() {
   const running = Object.keys(getActives()).length;
@@ -2402,7 +2428,8 @@ function route() {
   const s = store.get("session"), a = getActive();
   $("who").textContent = s ? s.name : "";
   if (!s) { fillLoginNames(); return show("login"); }
-  if (s.mustChange) { show("changePin"); return $("newPin1").focus(); }
+  if (s.mustChange) { setCpMode(false); show("changePin"); return $("newPin1").focus(); }
+  document.querySelectorAll(".pin-btn").forEach(b => b.classList.toggle("hidden", s.role === "viewer"));   // shared office TV account keeps its PIN
   if (isDesk(s.role) && a) { show("running"); return renderRunning(a); }
   if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk") {
     show("super");
