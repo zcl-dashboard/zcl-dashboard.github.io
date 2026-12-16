@@ -215,7 +215,9 @@ function canRec_(me, r) { return canDept_(me, r.Department) && (seesAll_(me) || 
 function newCountry_(me, c) { return seesAll_(me) && COUNTRIES.includes(c) ? c : ctry_(me); }
 function isFinance_(me) { return seesAll_(me) && me.Role !== "cfo"; }
 // The CFO sees every department, the overview and the audit log, and gets approval emails, but changes nothing
-const CFO_CAN_ = ["login", "changePin", "data", "file", "auditLog"];
+// ...except budgets: the Finance Manager and the CFO both set each department's budget
+const CFO_CAN_ = ["login", "changePin", "data", "file", "auditLog", "saveBudget"];
+const BUDGET_SETTERS = ["finmanager", "cfo", "admin"];
 const isUser_ = me => me.Role === "user";
 const isHeadOf_ = (me, dept) => me.Role === "staff" && me.Department === dept;
 // Department users' submissions wait for their head; everyone else's go straight to the Finance Manager
@@ -522,7 +524,7 @@ function toggleUser_(me, name) {
 
 /* ---------- Budgets (Finance Manager sets each department's budget for a financial year) ---------- */
 function saveBudget_(me, x) {
-  if (!APPROVERS.includes(me.Role)) return { ok: false, error: "Only the Finance Manager sets budgets." };
+  if (!BUDGET_SETTERS.includes(me.Role)) return { ok: false, error: "Only the Finance Manager or the CFO sets budgets." };
   const dept = txt_(x.department, 40), fy = txt_(x.fy, 10), cur = CURRENCIES.includes(x.currency) ? x.currency : "TZS", amt = num_(x.amount);
   const country = newCountry_(me, x.country);
   if (!DEPARTMENTS.includes(dept)) return { ok: false, error: "Pick a department." };

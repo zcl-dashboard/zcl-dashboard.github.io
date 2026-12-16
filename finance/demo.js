@@ -250,7 +250,7 @@
       if (!ME) return { ok: false, error: "Pick who you want to be." };
       const vis = r => r.Removed !== true && canDept(ME, r.Department) && inCountry(ME, r);
       const own = l => ME.self && !seesAll(ME) ? l.map(x => Object.assign({}, x, { Country: ME.country })) : l;
-      if (ME.role === "cfo" && !["login", "changePin", "data", "file", "auditLog"].includes(action)) return { ok: false, error: "The CFO account is view-only." };
+      if (ME.role === "cfo" && !["login", "changePin", "data", "file", "auditLog", "saveBudget"].includes(action)) return { ok: false, error: "The CFO account is view-only." };
       switch (action) {
         case "login": return { ok: true, role: ME.role, department: ME.department, country: ME.country, mustChange: false };
         case "data": {

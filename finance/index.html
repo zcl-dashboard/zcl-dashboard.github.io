@@ -109,7 +109,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-16a";
+const APP_VERSION = "2026-12-16b";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -232,6 +232,7 @@ const SECS = [["invoices", "🧾 Invoices"], ["suppliers", "🤝 Suppliers"], ["
 const me = () => store.get("session", {});
 const isFin = () => ["finance", "finmanager", "cfo", "admin"].includes(me().role);
 const isCFO = () => me().role === "cfo";
+const canBudget = () => ["finmanager", "cfo", "admin"].includes(me().role);   // Finance Manager and CFO set budgets
 const canApprove = () => ["finmanager", "admin"].includes(me().role);
 const isHead = () => me().role === "staff", isUser = () => me().role === "user";
 const ROLE_NAME = { staff: "Head of department", user: "Department user", finance: "Finance team", finmanager: "Finance Manager", cfo: "CFO (view only)", admin: "Admin" };
@@ -758,7 +759,7 @@ function budgetBar(d) {
     <span class="muted small">Pick 🇹🇿 Tanzania, 🇿🇲 Zambia or 🇳🇦 Namibia above to see this department's budget.</span></div>`;
   const b = budgetOf(d);
   if (!b) return `<div class="stat" style="margin-bottom:10px"><span class="muted small">Budget ${D.fy}</span><b style="font-size:16px">Not set yet</b>
-    <span class="muted small">${canApprove() ? "Set it in 🏦 Overview → Budgets." : "The Finance Manager sets each department's budget."}</span></div>`;
+    <span class="muted small">${canBudget() ? "Set it in 🏦 Overview → Budgets." : "The Finance Manager or CFO sets each department's budget."}</span></div>`;
   const pc = n => b.amount ? Math.min(100, Math.round(n / b.amount * 100)) : 100;
   return `<div class="stat" style="margin-bottom:10px"><div class="small" style="display:flex;justify-content:space-between"><span class="muted">Budget ${D.fy}</span>
       <span><b style="font-size:inherit;display:inline;color:${b.left < 0 ? "var(--stop)" : "inherit"}">${money(b.cur, b.left)}</b> left of ${money(b.cur, b.amount)}</span></div>
@@ -967,11 +968,11 @@ function paintOverview() {
       : `<p class="muted">Nothing approved and waiting to be paid.</p>`}</div>
     ${complaintsCard()}
     <div class="card"><h2>Budgets ${D.fy}${multi() && !allView() ? " · " + FLAG[ctry] + " " + esc(ctry) : ""}</h2><p class="muted small" style="margin-top:0">Financial year July–June. Approved requisitions count against the budget.
-      ${canApprove() ? "Only the Finance Manager can change these." : ""}${multi() ? " Each country has its own budget per department." : ""}</p>
+      ${canBudget() ? "The Finance Manager and the CFO set these." : ""}${multi() ? " Each country has its own budget per department." : ""}</p>
       ${allView() ? `<p class="muted">Pick a country above to see and set its budgets.</p>` :
       D.departments.map(d => { const b = budgetOf(d), raw = D.budgets.find(x => x.Department === d && x["Financial year"] === D.fy && cOf(x) === viewCountry());
         return `<div style="margin-top:10px"><b>${esc(d)}</b>${budgetBar(d)}
-          ${canApprove() ? `<div class="row"><select id="bc-${d}" style="width:90px">${D.currencies.map(c => `<option ${c === (raw ? raw.Currency : curFor(viewCountry())) ? "selected" : ""}>${c}</option>`).join("")}</select>
+          ${canBudget() ? `<div class="row"><select id="bc-${d}" style="width:90px">${D.currencies.map(c => `<option ${c === (raw ? raw.Currency : curFor(viewCountry())) ? "selected" : ""}>${c}</option>`).join("")}</select>
             <input id="ba-${d}" inputmode="decimal" style="flex:1;min-width:120px" placeholder="Budget amount" value="${raw ? raw.Amount : ""}">
             <button class="chip" onclick="saveBudget('${d}')">Save</button></div>` : ""}</div>`; }).join("")}</div>`;
 }
@@ -1316,8 +1317,8 @@ async function downloadAudit(kind) {
   } catch (e) { toast(e.message || "Download failed."); }
 }
 
-// CFO is view-only: buttons that change something are stopped here (the server refuses them too)
-const VIEW_OK = /^\s*(setDept|setSec|jump|openFile|downloadAudit|paintAuditTab|auditAct|auditQ|invFilter|load|signOut|savePin|signIn|copyLink|catQ|paintAuditList|toggleDetails)\b/;
+// CFO is view-only except budgets: buttons that change something else are stopped here (the server refuses them too)
+const VIEW_OK = /^\s*(saveBudget|setDept|setSec|jump|openFile|downloadAudit|paintAuditTab|auditAct|auditQ|invFilter|load|signOut|savePin|signIn|copyLink|catQ|paintAuditList|toggleDetails)\b/;
 document.addEventListener("click", e => {
   if (!isCFO()) return;
   const el = e.target.closest("#view [onclick]"); if (!el) return;
