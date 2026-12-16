@@ -1,0 +1,47 @@
+/* ZCL apps: shared light theme + the light/dark switch.
+   Every app keeps its own dark colours in :root. When <html data-theme="light"> (set by theme.js),
+   the rules below swap in the light, colourful look: ZCL gold stays as the accent,
+   a blue-teal header, white cards on a soft blue page. */
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eef3f9; --card: #ffffff; --line: #dbe3ee; --text: #17233a; --muted: #5d6f86;
+  --field: #ffffff; --soft: #f3f7fc;
+  --go: #1f9d5c; --stop: #d93a41; --warn: #c27c00; --info: #2f6fde; --wait: #2f6fde;
+  --pend: #1f5fbf; --grid: rgba(23, 35, 58, .09);
+}
+
+/* Header band */
+[data-theme="light"] body > header {
+  background: linear-gradient(100deg, #0f4c81, #12857a);
+  border-bottom: 3px solid var(--brand, #f2a516);
+  color: #fff;
+}
+[data-theme="light"] body > header small { color: #dbeaf7; }
+[data-theme="light"] body > header .chip,
+[data-theme="light"] body > header button {
+  background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .35); color: #fff;
+}
+
+/* Surfaces */
+[data-theme="light"] .card { box-shadow: 0 1px 3px rgba(15, 40, 80, .06); }
+[data-theme="light"] input, [data-theme="light"] select, [data-theme="light"] textarea { background: #fff; }
+[data-theme="light"] #toast { background: #17233a; color: #fff; }
+[data-theme="light"] .banner { background: #fff4d6; color: #7a5200; }
+[data-theme="light"] .tbl tr.click:hover td { background: #f6f9ff; }
+
+/* Ops status chips (dark tints in the dark theme) */
+[data-theme="light"] .pill.sync, [data-theme="light"] .st.Part, [data-theme="light"] .st.Service { background: #fff1d1; color: #9a6400; }
+[data-theme="light"] .st.Assigned, [data-theme="light"] .st.Inuse { background: #e3eeff; color: #1f5fbf; }
+[data-theme="light"] .st.In, [data-theme="light"] .st.Available { background: #dcf5e8; color: #157a45; }
+[data-theme="light"] .st.Breakdown { background: #fde3e4; color: #b3262d; }
+
+/* The switch itself: a small gold button, bottom-left, on every ZCL page */
+#zclThemeBtn {
+  position: fixed; left: 12px; bottom: 12px; z-index: 50;
+  width: 42px; height: 42px; border-radius: 50%; border: 0; cursor: pointer;
+  background: #f2a516; color: #111; font-size: 20px; line-height: 42px; text-align: center;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .25);
+}
+#zclThemeBtn:focus-visible { outline: 3px solid #12857a; outline-offset: 2px; }
+@media print { #zclThemeBtn { display: none !important; } }

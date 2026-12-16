@@ -18,9 +18,15 @@
   --f-mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
   --r:8px; color-scheme:light;
 }
-@media (prefers-color-scheme: dark){:root{
+/* dark when the ZCL switch says so (theme.js) */
+:root[data-theme=dark]{
   --bg:#0f161b; --surface:#16212a; --surface-2:#1b2832; --line:#2a3a46; --ink:#e3eaef; --muted:#93a4b1;
-  --accent:#5fb6cc; --accent-ink:#0b1a20; --accent-soft:#18343d; color-scheme:dark}}
+  --accent:#5fb6cc; --accent-ink:#0b1a20; --accent-soft:#18343d; color-scheme:dark}
+[data-theme=light] header{background:linear-gradient(100deg,#0f4c81,#12857a);border-bottom:3px solid #f2a516;color:#fff}
+[data-theme=light] h1 span{color:#f2a516}
+[data-theme=light] header p{color:#dbeaf7}
+[data-theme=light] .corr span{color:#eaf3fb;border-color:rgba(255,255,255,.4)}
+[data-theme=light] a.desk:hover{border-color:#f2a516}
 *{box-sizing:border-box}
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.5;min-height:100vh;display:flex;flex-direction:column}
@@ -48,6 +54,8 @@ footer{border-top:1px solid var(--line);background:var(--surface)}
 footer .wrap{padding-block:14px;font-size:.8rem;color:var(--muted)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
+<link rel="stylesheet" href="theme.css">
+<script src="theme.js"></script>
 </head>
 <body>
 <header>

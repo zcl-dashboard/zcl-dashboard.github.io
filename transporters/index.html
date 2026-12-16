@@ -40,7 +40,7 @@
   .item:last-child { border-bottom: 0; } .item:hover b { color: var(--brand); }
   .muted { color: var(--muted); } .small { font-size: 13px; }
   .pill { display: inline-block; font-size: 12px; padding: 3px 9px; border-radius: 999px; white-space: nowrap; border: 1px solid currentColor; }
-  .s-Approved, .d-ok { color: var(--go); } .s-Pending { color: #8cc4ff; } .s-Suspended, .d-soon { color: var(--warn); }
+  .s-Approved, .d-ok { color: var(--go); } .s-Pending { color: var(--pend, #8cc4ff); } .s-Suspended, .d-soon { color: var(--warn); }
   .s-Blacklisted, .d-exp { color: var(--stop); } .d-none { color: var(--muted); }
   .err { color: var(--stop); font-size: 14px; min-height: 18px; margin-top: 8px; }
   .hidden { display: none !important; }
@@ -96,6 +96,8 @@
     .pill { border-color: currentColor; } .act { border: 0; padding: 0; }
   }
 </style>
+<link rel="stylesheet" href="../theme.css">
+<script src="../theme.js"></script>
 </head>
 <body>
 <header>
@@ -648,7 +650,7 @@ function hbar(id, labels, data, opts = {}) {
   if (charts[id]) { charts[id].data.labels = labels; charts[id].data.datasets = [ds]; charts[id].options = o; return charts[id].update(); }
   charts[id] = new Chart(canvas, { type: "bar", data: { labels, datasets: [ds] }, options: o });
 }
-const STATUS_COLOR = { Approved: "var(--go)", Pending: "#8cc4ff", Suspended: "var(--warn)", Blacklisted: "var(--stop)" };
+const STATUS_COLOR = { Approved: "var(--go)", Pending: "var(--pend, #8cc4ff)", Suspended: "var(--warn)", Blacklisted: "var(--stop)" };
 const countBy = (list, f) => list.reduce((g, x) => { [].concat(f(x)).filter(Boolean).forEach(k => g[k] = (g[k] || 0) + 1); return g; }, {});
 const sorted = g => Object.entries(g).sort((a, b) => b[1] - a[1]);
 
