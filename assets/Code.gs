@@ -4,6 +4,8 @@
    Roles: admin (everything), it (add, edit, check out/in), viewer (read only). */
 
 const ADMIN_NAME = "Kenny Rodgers";
+// The "ZCL IT Assets" Google Sheet (owned by zclsystems@gmail.com)
+const SHEET_ID = "1DnKjjJV4Bj8NDo4VmSimu8YgumK-COf2yfRuEW0732Y";
 const ROLES = ["it", "viewer", "admin"];
 const EDIT_ROLES = ["it", "admin"];
 const STATUSES = ["Ready", "Deployed", "In repair", "Retired", "Lost / stolen"];
@@ -69,7 +71,7 @@ function doPost(e) {
 }
 
 /* ---------- Helpers ---------- */
-function ss_() { return SpreadsheetApp.getActive(); }
+function ss_() { return SpreadsheetApp.getActive() || SpreadsheetApp.openById(SHEET_ID); }
 function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function deny_() { return { ok: false, error: "You don't have permission for that." }; }
 function sh_(n) { return ss_().getSheetByName(n); }
