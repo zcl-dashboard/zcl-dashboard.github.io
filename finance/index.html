@@ -109,7 +109,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-16b";
+const APP_VERSION = "2026-12-16c";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -1215,7 +1215,7 @@ async function paintUsers() {
   const admin = realMe().role === "admin" || me().role === "admin";
   $("view").innerHTML = `<div class="card"><h2>Add or change an account</h2>
     <p class="muted small" style="margin-top:0">New accounts start with PIN 1234 and choose their own at first sign-in.
-      Add an email so they get alerts (new items to approve, approvals, queries). <b>Department users</b> submit and their <b>head of department</b> endorses; both see only their department <b>in their own country</b> · <b>Finance team</b>, <b>Finance Manager</b> and <b>CFO</b> see every department in every country (the CFO only views, and gets an email for every approval) ·
+      Add their email: they get a welcome email with the link and how to sign in, then alerts (new items to approve, approvals, queries). <b>Department users</b> submit and their <b>head of department</b> endorses; both see only their department <b>in their own country</b> · <b>Finance team</b>, <b>Finance Manager</b> and <b>CFO</b> see every department in every country (the CFO only views, and gets an email for every approval) ·
       only the <b>Finance Manager</b> approves.${admin ? "" : " Only an admin can create admin accounts."}</p>
     <div class="grid2"><div><label>Full name</label><input id="uName" placeholder="First and last name"></div>
       <div><label>Country</label><select id="uCountry">${COUNTRY_LIST.map(c => `<option value="${c}" ${c === viewCountry() ? "selected" : ""}>${FLAG[c]} ${c}</option>`).join("")}</select></div>
@@ -1247,7 +1247,8 @@ async function saveUser() {
     email: $("uEmail").value.trim(), resetPin: $("uReset").checked };
   const r = await api("saveUser", { user }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return $("uErr").textContent = r.error;
-  toast("Account saved."); paintUsers();
+  const fresh = user.email && !users.some(u => u.name.toLowerCase() === user.name.toLowerCase() && u.email);
+  toast(fresh ? "Account saved — welcome email with the link sent to " + user.email + "." : "Account saved."); paintUsers();
 }
 async function toggleUser(n) {
   const r = await api("toggleUser", { target: n }).catch(() => ({ ok: false, error: "No connection." }));

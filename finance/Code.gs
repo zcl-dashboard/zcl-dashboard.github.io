@@ -505,9 +505,12 @@ function saveUser_(me, u) {
     sh.getRange(r._row, C.indexOf("Country") + 1).setValue(country);
     if (u.resetPin) sh.getRange(r._row, 2).setValue(hash_(r.Name, "1234")), sh.getRange(r._row, 6).setValue(true);
     audit_(me, "Edit account", "User " + r.Name, what + (u.resetPin ? " · PIN reset" : ""));
+    // First time this account gets an email address → send them the welcome email
+    if (!String(r.Email || "").trim() && txt_(u.email, 120)) welcome_(name, txt_(u.email, 120), u.role, dept, country, true, me);
   } else {
     sh.appendRow([name, hash_(name, "1234"), u.role, dept, true, true, new Date(), me.Name, txt_(u.email, 120), country]);
     audit_(me, "Add account", "User " + name, what);
+    if (txt_(u.email, 120)) welcome_(name, txt_(u.email, 120), u.role, dept, country, true, me);
   }
   return { ok: true };
 }
@@ -520,6 +523,73 @@ function toggleUser_(me, name) {
   sh_("Users").getRange(r._row, 5).setValue(r.Active !== true);
   audit_(me, r.Active === true ? "Disable account" : "Enable account", "User " + name, "");
   return { ok: true };
+}
+
+/* ---------- Welcome email: the link, how to sign in and what this person does in ZCL Finance ---------- */
+const ROLE_TEXT_ = {
+  user:       ["Department user", [
+    "Add your department's supplier invoices (attach a photo or PDF) and requisitions (requests to buy something).",
+    "Your head of department checks them first, then they go to the Finance Manager.",
+    "You get an email at every stage. If Finance raises a query, open the item, correct it and save."]],
+  staff:      ["Head of department", [
+    "Add your department's invoices, suppliers (with contracts) and requisitions, and your procurement plan.",
+    "Endorse the invoices and requisitions your department users send, so they go to the Finance Manager.",
+    "Mark contract milestones delivered and accepted, and rate suppliers after each job."]],
+  finance:    ["Finance team", [
+    "See every department in every country; pick a country at the top or stay on 'All countries'.",
+    "Review new invoices, raise queries, and pay approved invoices (record the payment date and reference).",
+    "Create accounts for staff in the Users tab."]],
+  finmanager: ["Finance Manager", [
+    "See every department in every country; pick a country at the top or stay on 'All countries'.",
+    "Approve or reject invoices and requisitions (the Overview shows what is waiting for you).",
+    "Set each department's budget per country in Overview → Budgets, approve procurement plans and award tenders.",
+    "Create accounts for staff in the Users tab."]],
+  cfo:        ["CFO", [
+    "See every department in every country, the overview and the audit log.",
+    "Set each department's budget per country in Overview → Budgets.",
+    "You get an email whenever something is approved. Everything else is view-only for you."]],
+  admin:      ["Admin", ["You can see and do everything, including creating accounts and admins."]]
+};
+function welcomeText_(name, role, dept, country, isNew) {
+  const rt = ROLE_TEXT_[role] || ["User", []];
+  const who = rt[0] + (dept ? " — " + dept : "") + " · " + country;
+  return "Hello " + String(name).split(" ")[0] + ",\n\n" +
+    "You have an account on ZCL Finance, Zambia Cargo & Logistics' system for invoices, requisitions, suppliers and budgets. " +
+    "It works on your phone and your computer.\n\n" +
+    "OPEN IT: " + APP_URL + "\n\n" +
+    "SIGN IN\n" +
+    "  Name: " + name + "  (exactly like this)\n" +
+    (isNew ? "  PIN: 1234 the first time. You will then choose your own 4–6 digit PIN.\n"
+           : "  PIN: the PIN you chose. If you haven't signed in yet, it is 1234 and you will then choose your own.\n") +
+    "\nYOUR ACCOUNT: " + who + "\n\n" +
+    "WHAT YOU DO\n" + rt[1].map(l => "  • " + l).join("\n") + "\n\n" +
+    "GOOD TO KNOW\n" +
+    "  • Want to practise first? Tap 🧪 Demo at the top after signing in. It uses sample data and nothing is saved.\n" +
+    "  • Forgot your PIN? Ask the Finance team to reset it to 1234.\n" +
+    "  • Keep your PIN to yourself: everything you do is recorded under your name.\n\n" +
+    "— ZCL Finance (sent automatically, please don't reply)";
+}
+function welcome_(name, email, role, dept, country, isNew, me) {
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(email).trim())) return false;
+  try {
+    if (MailApp.getRemainingDailyQuota() < 1) return false;
+    MailApp.sendEmail({ to: String(email).trim(), name: "ZCL Finance", subject: "Welcome to ZCL Finance — how to sign in",
+      body: welcomeText_(name, role, dept, country, isNew) });
+    if (me) audit_(me, "Welcome email", "User " + name, String(email).trim());
+    return true;
+  } catch (e) { Logger.log("welcome mail failed: " + e); return false; }
+}
+// Run from the editor. sendWelcomeEmailsDryRun only LISTS who would get it (and shows one sample); sendWelcomeEmails sends.
+function welcomeList_() { return rows_("Users").filter(u => u.Active === true && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(u.Email || "").trim())); }
+function sendWelcomeEmailsDryRun() {
+  const all = rows_("Users"), list = welcomeList_();
+  Logger.log("WILL GET IT (" + list.length + "): " + list.map(u => u.Name + " <" + String(u.Email).trim() + "> " + u.Role + (u.Department ? "/" + u.Department : "") + "/" + ctry_(u) + (u["Must change PIN"] === true ? " [not signed in yet]" : "")).join(" | "));
+  Logger.log("NO EMAIL / SWITCHED OFF: " + all.filter(u => !list.includes(u)).map(u => u.Name + (u.Active === true ? " (no email)" : " (switched off)")).join(" | "));
+}
+function sendWelcomeEmails() {
+  const me = { Name: "System (welcome emails)" }, sent = [];
+  welcomeList_().forEach(u => { if (welcome_(u.Name, u.Email, u.Role, u.Department, ctry_(u), u["Must change PIN"] === true, me)) sent.push(u.Name); });
+  Logger.log("Sent to " + sent.length + ": " + sent.join(", "));
 }
 
 /* ---------- Budgets (Finance Manager sets each department's budget for a financial year) ---------- */
