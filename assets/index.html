@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZCL IT Assets</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f1720">
+<style>
+  /* Same dark look as the other ZCL apps */
+  :root {
+    color-scheme: dark;
+    --bg: #0f1720; --card: #18232f; --line: #263544; --text: #eef3f7; --muted: #8fa3b5;
+    --brand: #f2a516; --go: #22b36b; --warn: #e0a106; --stop: #e5484d; --info: #3b82f6;
+    --st-ready: #2e9e8f; --st-dep: #2f6db3; --st-repair: #b07a1a; --st-ret: #5b6b77; --st-lost: #b0417a; --st-all: #3d5a80;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  header b { color: var(--brand); letter-spacing: .5px; } header small { color: var(--muted); }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  input, select, textarea { width: 100%; padding: 12px; font: inherit; font-size: 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand); border-color: transparent; }
+  .chip { padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+  .chip.on { background: var(--brand); color: #111; border-color: var(--brand); font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn { padding: 12px 18px; border: 0; border-radius: 12px; font: inherit; font-weight: 700; cursor: pointer; color: #fff; background: var(--go); }
+  .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); font-weight: 500; }
+  .btn.danger { background: transparent; border: 1px solid var(--stop); color: var(--stop); font-weight: 500; }
+  .btn.blue { background: var(--info); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grow { flex: 1; min-width: 180px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 14px; }
+  @media (max-width: 640px) { .grid2, .grid3 { grid-template-columns: minmax(0, 1fr); } }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .muted { color: var(--muted); } .small { font-size: 13px; }
+  .pill { display: inline-block; font-size: 12px; padding: 3px 9px; border-radius: 999px; white-space: nowrap; color: #fff; }
+  .err { color: var(--stop); font-size: 14px; min-height: 18px; margin-top: 8px; }
+  .hidden { display: none !important; }
+  .sub { background: var(--bg); border-radius: 10px; padding: 12px; margin-top: 10px; }
+  .line { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .line:last-child { border-bottom: 0; }
+  #toast { position: fixed; left: 16px; right: 16px; bottom: 20px; max-width: 460px; margin: 0 auto; background: #2a3a4a; padding: 14px 16px;
+    border-radius: 12px; text-align: center; font-size: 15px; box-shadow: 0 6px 20px rgba(0,0,0,.4); z-index: 9; }
+  .login { max-width: 400px; margin: 40px auto; }
+  h2 { font-size: 18px; margin: 0 0 4px; } h3 { font-size: 15px; margin: 0 0 6px; }
+  .banner { background: #2a2410; border: 1px solid var(--brand); color: #f6d58a; border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; font-size: 14px; }
+
+  /* Status tiles: tap to filter */
+  .ptiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-bottom: 14px; }
+  .pt { border: 2px solid transparent; border-radius: 10px; padding: 12px 8px; text-align: center; cursor: pointer; color: #fff; font: inherit; }
+  .pt b { display: block; font-size: 28px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .pt span { font-size: 13px; }
+  .pt.on { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(242,165,22,.25); }
+  .pt.zero { opacity: .55; }
+
+  .tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .tbl th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .tbl td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .tbl tr.click { cursor: pointer; } .tbl tr.click:hover td { background: rgba(255,255,255,.03); }
+  .tbl tr:last-child td { border-bottom: 0; }
+  .mono { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 13px; }
+  @media (max-width: 640px) {
+    .tbl, .tbl tbody, .tbl tr, .tbl td { display: block; width: 100%; }
+    .tbl tr:first-child { display: none; }
+    .tbl tr { padding: 10px 0; border-bottom: 1px solid var(--line); } .tbl tr:last-child { border-bottom: 0; }
+    .tbl td { border: 0; padding: 2px 0; }
+    .tbl td[data-l]::before { content: attr(data-l) " · "; color: var(--muted); font-size: 12px; }
+  }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; }
+  .facts div { background: var(--bg); border-radius: 10px; padding: 10px 12px; } .facts small { color: var(--muted); font-size: 12px; display: block; }
+  .facts b { font-weight: 600; word-break: break-word; }
+  .warn { color: var(--warn); } .bad { color: var(--stop); }
+  .person { margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <div><b>ZCL</b> <small>IT Assets</small> <small id="who"></small></div>
+  <div class="row hidden" id="topBtns">
+    <button class="chip" onclick="showPinChange(true)">Change PIN</button>
+    <button class="chip" onclick="signOut()">Sign out</button>
+  </div>
+</header>
+
+<main>
+  <div class="banner hidden" id="demoBanner">Preview with sample data — nothing is saved. It switches to the real Sheet once the script is deployed.</div>
+
+  <!-- SIGN IN -->
+  <section id="login" class="card login hidden">
+    <h2>Sign in</h2>
+    <label>Name</label><select id="lName"></select>
+    <label>PIN</label><input id="lPin" type="password" inputmode="numeric" maxlength="6" onkeydown="if(event.key==='Enter')signIn()">
+    <div class="err" id="lErr"></div>
+    <button class="btn" style="width:100%;margin-top:12px" onclick="signIn()">Sign in</button>
+  </section>
+
+  <!-- CHOOSE / CHANGE PIN -->
+  <section id="pinBox" class="card login hidden">
+    <h2>Choose your PIN</h2>
+    <p class="muted small" id="pinWhy">Pick a 4–6 digit PIN only you know.</p>
+    <label>New PIN</label><input id="p1" type="password" inputmode="numeric" maxlength="6">
+    <label>Type it again</label><input id="p2" type="password" inputmode="numeric" maxlength="6">
+    <div class="err" id="pErr"></div>
+    <div class="row" style="margin-top:12px"><button class="btn" onclick="savePin()">Save PIN</button>
+      <button class="btn ghost" id="pinCancel" onclick="showPinChange(false)">Cancel</button></div>
+  </section>
+
+  <!-- APP -->
+  <section id="app" class="hidden">
+    <nav class="tabs" id="tabs"></nav>
+    <div id="view"></div>
+  </section>
+</main>
+<div id="toast" class="hidden"></div>
+
+<datalist id="dlLocations"></datalist>
+<datalist id="dlDepts"></datalist>
+<datalist id="dlPeople"></datalist>
+<datalist id="dlSuppliers"></datalist>
+<datalist id="dlMakes"></datalist>
+
+<script>
+/* Empty API = sample-data preview. Paste the Apps Script web app URL here once it's deployed. */
+const API = "";
+const KEY = "zclassets_session";
+const STATUSES = ["Ready", "Deployed", "In repair", "Retired", "Lost / stolen"];
+const ST_COLOR = { "Ready": "var(--st-ready)", "Deployed": "var(--st-dep)", "In repair": "var(--st-repair)", "Retired": "var(--st-ret)", "Lost / stolen": "var(--st-lost)" };
+const CATEGORIES = ["Laptop", "Desktop", "Monitor", "Printer / scanner", "Phone", "Tablet", "Switch", "Router / firewall", "Access point",
+  "Server", "UPS", "CCTV camera", "NVR / DVR", "Projector", "Other"];
+const DEPARTMENTS = ["IT", "HR", "Admin", "Technical", "Procurement", "Operations", "Commercial", "Finance", "Management"];
+const ROLE_HELP = { it: "Adds and edits assets, checks them out and in, sees the audit log.", viewer: "Can look but not change anything.",
+  admin: "Everything, plus removing assets and managing users." };
+const EDIT_ROLES = ["it", "admin"];
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} }
+};
+const fmtD = v => v ? new Date(v).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "";
+const fmtDT = v => v ? new Date(v).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+const isoD = v => v ? new Date(v - new Date(v).getTimezoneOffset() * 60000).toISOString().slice(0, 10) : "";
+const money = (n, c) => n === "" || n == null ? "" : (c || "TZS") + " " + Number(n).toLocaleString("en-US");
+const pill = s => `<span class="pill" style="background:${ST_COLOR[s] || "var(--st-all)"}">${esc(s)}</span>`;
+const item = a => [a.Make, a.Model].filter(Boolean).join(" ") || a.Category;
+let toastT;
+function toast(m) { $("toast").textContent = m; $("toast").classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => $("toast").classList.add("hidden"), 3500); }
+
+let D = { assets: [], history: [] }, role = "", tab = "assets", view = "list", cur = null, fStatus = "", fCat = "", fText = "";
+const canEdit = () => EDIT_ROLES.includes(role);
+
+async function api(action, extra = {}, who = store.get(KEY)) {
+  if (!API) return demoApi(action, extra, who);
+  const res = await fetch(API, { method: "POST", body: JSON.stringify({ action, name: who?.name, pin: who?.pin, ...extra }) });
+  return res.json();
+}
+
+/* ---------- Sign in ---------- */
+async function boot() {
+  const s = store.get(KEY);
+  if (s) { const r = await api("login").catch(() => null); if (r?.ok) { role = r.role; return r.mustChange ? showPinChange(true, true) : enter(); } store.del(KEY); }
+  try {
+    const names = API ? (await (await fetch(API + "?action=names")).json()).names : DEMO.users.map(u => u.name);
+    $("lName").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("");
+    if (!API) $("lErr").innerHTML = `<span class="muted">Preview: pick any name, PIN 1234.</span>`;
+  } catch { $("lErr").textContent = "Can't reach the system. Check your connection."; }
+  $("login").classList.remove("hidden");
+}
+async function signIn() {
+  const who = { name: $("lName").value, pin: $("lPin").value };
+  $("lErr").textContent = "";
+  const r = await api("login", {}, who).catch(() => ({ ok: false, error: "Can't reach the system." }));
+  if (!r.ok) return $("lErr").textContent = r.error;
+  store.set(KEY, who); role = r.role; $("login").classList.add("hidden");
+  r.mustChange ? showPinChange(true, true) : enter();
+}
+function signOut() { store.del(KEY); location.reload(); }
+function showPinChange(on, forced = false) {
+  $("pinBox").classList.toggle("hidden", !on); $("app").classList.toggle("hidden", on);
+  $("pinCancel").classList.toggle("hidden", forced);
+  $("pinWhy").textContent = forced ? "First time in: replace your temporary PIN with one only you know." : "Pick a 4–6 digit PIN only you know.";
+  $("p1").value = $("p2").value = ""; $("pErr").textContent = "";
+}
+async function savePin() {
+  const a = $("p1").value, b = $("p2").value;
+  if (!/^\d{4,6}$/.test(a)) return $("pErr").textContent = "PIN must be 4–6 digits.";
+  if (a !== b) return $("pErr").textContent = "The two PINs don't match.";
+  const r = await api("changePin", { newPin: a });
+  if (!r.ok) return $("pErr").textContent = r.error;
+  const s = store.get(KEY); s.pin = a; store.set(KEY, s);
+  toast("PIN saved."); showPinChange(false); enter();
+}
+async function enter() {
+  $("who").textContent = "· " + store.get(KEY).name + " (" + role + ")";
+  $("topBtns").classList.remove("hidden"); $("app").classList.remove("hidden");
+  $("demoBanner").classList.toggle("hidden", !!API);
+  await load();
+}
+async function load(silent) {
+  const r = await api("data").catch(() => ({ ok: false, error: "Can't reach the system." }));
+  if (!r.ok) { if (!silent) toast(r.error); return; }
+  D = r; role = r.role;
+  fillLists(); render();
+}
+function fillLists() {
+  const uniq = (k, extra = []) => [...new Set(D.assets.map(a => a[k]).concat(extra).filter(Boolean))].sort();
+  $("dlLocations").innerHTML = uniq("Location").map(v => `<option value="${esc(v)}">`).join("");
+  $("dlDepts").innerHTML = uniq("Department", DEPARTMENTS).map(v => `<option value="${esc(v)}">`).join("");
+  $("dlSuppliers").innerHTML = uniq("Supplier").map(v => `<option value="${esc(v)}">`).join("");
+  $("dlMakes").innerHTML = uniq("Make").map(v => `<option value="${esc(v)}">`).join("");
+  const people = new Set(D.assets.map(a => a["Assigned to"]).filter(Boolean));
+  D.history.forEach(h => h.Action === "Checked out" && h.To && people.add(h.To));
+  $("dlPeople").innerHTML = [...people].sort().map(v => `<option value="${esc(v)}">`).join("");
+}
+
+/* ---------- Layout ---------- */
+function render() {
+  const tabs = [["assets", "Assets"], ["people", "Who has what"]];
+  if (canEdit()) tabs.push(["audit", "Audit log"]);
+  if (role === "admin") tabs.push(["team", "Users"]);
+  $("tabs").innerHTML = tabs.map(([k, l]) => `<button class="chip ${tab === k ? "on" : ""}" onclick="go('${k}')">${l}</button>`).join("");
+  if (tab === "assets") view === "detail" ? renderDetail() : view === "form" ? renderForm() : renderList();
+  else if (tab === "people") renderPeople();
+  else if (tab === "audit") renderAudit();
+  else if (tab === "team") renderTeam();
+}
+function go(t) { tab = t; view = "list"; cur = null; render(); window.scrollTo(0, 0); }
+function open_(tag) { tab = "assets"; view = "detail"; cur = tag; render(); window.scrollTo(0, 0); }
+
+/* ---------- Asset list ---------- */
+function warrantyNote(a) {
+  if (!a["Warranty end"] || ["Retired", "Lost / stolen"].includes(a.Status)) return "";
+  const days = Math.floor((a["Warranty end"] - Date.now()) / 864e5);
+  return days < 0 ? `<span class="bad small">warranty ended</span>` : days <= 60 ? `<span class="warn small">warranty ends in ${days} d</span>` : "";
+}
+function renderList() {
+  const count = s => D.assets.filter(a => !s || a.Status === s).length;
+  const tiles = [["", "All assets", "var(--st-all)"]].concat(STATUSES.map(s => [s, s, ST_COLOR[s]]))
+    .map(([s, l, c]) => `<button class="pt ${fStatus === s ? "on" : ""} ${count(s) ? "" : "zero"}" style="background:${c}" onclick="fStatus='${s}';renderList()"><b>${count(s)}</b><span>${l}</span></button>`).join("");
+  const q = fText.toLowerCase();
+  const list = D.assets.filter(a => (!fStatus || a.Status === fStatus) && (!fCat || a.Category === fCat) &&
+    (!q || [a.Tag, a.Make, a.Model, a.Serial, a.Hostname, a["Assigned to"], a.Location, a.Department].join(" ").toLowerCase().includes(q)))
+    .sort((a, b) => String(b.Tag).localeCompare(String(a.Tag)));
+  const cats = [...new Set(D.assets.map(a => a.Category))].sort();
+  $("view").innerHTML = `
+    <div class="ptiles">${tiles}</div>
+    <div class="card">
+      <div class="row">
+        <input class="grow" id="q" placeholder="Search tag, serial, model, person, location…" value="${esc(fText)}" oninput="fText=this.value;drawRows()">
+        <select style="width:auto" onchange="fCat=this.value;renderList()"><option value="">All categories</option>${cats.map(c => `<option ${fCat === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+        ${canEdit() ? `<button class="btn" onclick="view='form';cur=null;render()">+ Add asset</button>` : ""}
+        <button class="btn ghost" onclick="exportXlsx()">Excel</button>
+      </div>
+      <div id="rows" style="margin-top:12px"></div>
+    </div>`;
+  window._list = list; drawRows();
+}
+function drawRows() {
+  const q = fText.toLowerCase();
+  const list = window._list.filter(a => !q || [a.Tag, a.Make, a.Model, a.Serial, a.Hostname, a["Assigned to"], a.Location, a.Department].join(" ").toLowerCase().includes(q));
+  $("rows").innerHTML = !list.length ? `<p class="muted">${D.assets.length ? "Nothing matches." : "No assets yet." + (canEdit() ? " Tap + Add asset to start the register." : "")}</p>` :
+    `<div class="small muted" style="margin-bottom:6px">${list.length} asset${list.length === 1 ? "" : "s"}</div>
+    <table class="tbl"><tr><th>Tag</th><th>Item</th><th>Serial</th><th>Status</th><th>With / where</th></tr>
+    ${list.map(a => `<tr class="click" onclick="open_('${esc(a.Tag)}')">
+      <td data-l="Tag" class="mono">${esc(a.Tag)}</td>
+      <td data-l="Item"><b>${esc(item(a))}</b><div class="small muted">${esc(a.Category)}${a.Hostname ? " · " + esc(a.Hostname) : ""}</div></td>
+      <td data-l="Serial" class="mono">${esc(a.Serial)}</td>
+      <td data-l="Status">${pill(a.Status)} ${warrantyNote(a)}</td>
+      <td data-l="With">${a["Assigned to"] ? `<b>${esc(a["Assigned to"])}</b><div class="small muted">` : `<div class="small muted">`}${esc([a.Department, a.Location].filter(Boolean).join(" · "))}</div></td>
+    </tr>`).join("")}</table>`;
+}
+
+/* ---------- Asset detail ---------- */
+function renderDetail() {
+  const a = D.assets.find(x => x.Tag === cur);
+  if (!a) { view = "list"; return renderList(); }
+  const hist = D.history.filter(h => h.Tag === a.Tag).sort((x, y) => y.When - x.When);
+  const f = (l, v) => v === "" || v == null ? "" : `<div><small>${l}</small><b>${v}</b></div>`;
+  let actions = "";
+  if (canEdit()) {
+    if (a.Status === "Ready") actions += `<button class="btn blue" onclick="showAct('out')">Check out</button>`;
+    if (a.Status === "Deployed") actions += `<button class="btn" onclick="showAct('in')">Check in</button>`;
+    else actions += `<button class="btn ghost" onclick="showAct('status')">Change status</button>`;
+    actions += `<button class="btn ghost" onclick="view='form';render()">Edit</button>`;
+    if (role === "admin") actions += `<button class="btn danger" onclick="showAct('remove')">Remove</button>`;
+  }
+  $("view").innerHTML = `
+    <button class="chip" onclick="view='list';render()">← All assets</button>
+    <div class="card" style="margin-top:12px">
+      <div class="row" style="justify-content:space-between">
+        <div><div class="mono muted">${esc(a.Tag)}</div><h2>${esc(item(a))}</h2><div class="muted small">${esc(a.Category)}</div></div>
+        <div>${pill(a.Status)}</div>
+      </div>
+      ${a["Assigned to"] ? `<div class="sub"><b>With ${esc(a["Assigned to"])}</b> <span class="muted small">since ${fmtD(a["Assigned since"])}</span></div>` : ""}
+      <div class="facts">
+        ${f("Serial", `<span class="mono">${esc(a.Serial)}</span>`)}${f("Hostname", esc(a.Hostname))}
+        ${f("Location", esc(a.Location))}${f("Department", esc(a.Department))}
+        ${f("Purchase date", fmtD(a["Purchase date"]))}${f("Cost", money(a.Cost, a.Currency))}
+        ${f("Supplier", esc(a.Supplier))}${f("Invoice no", esc(a["Invoice no"]))}
+        ${a["Warranty end"] ? f("Warranty end", fmtD(a["Warranty end"]) + " " + warrantyNote(a)) : ""}
+      </div>
+      ${a.Notes ? `<div class="sub small">${esc(a.Notes)}</div>` : ""}
+      <div class="row" style="margin-top:14px">${actions}</div>
+      <div id="act"></div>
+    </div>
+    <div class="card"><h3>History</h3>
+      ${hist.length ? hist.map(h => `<div class="line"><div><b>${esc(h.Action)}</b>${h.From || h.To ? ` <span class="muted">${esc(h.From || "—")} → ${esc(h.To || "—")}</span>` : ""}
+        ${h.Note ? `<div class="small muted">${esc(h.Note)}</div>` : ""}</div><div class="small muted" style="text-align:right">${fmtDT(h.When)}<br>${esc(h.Who)}</div></div>`).join("") : `<p class="muted">Nothing yet.</p>`}
+    </div>`;
+}
+function showAct(k) {
+  const a = D.assets.find(x => x.Tag === cur);
+  const box = {
+    out: `<h3>Check out ${esc(a.Tag)}</h3>
+      <div class="grid3"><div><label>Given to (full name)</label><input id="aPerson" list="dlPeople"></div>
+      <div><label>Department</label><input id="aDept" list="dlDepts" value="${esc(a.Department)}"></div>
+      <div><label>Location</label><input id="aLoc" list="dlLocations" value="${esc(a.Location)}"></div></div>
+      <label>Note (optional)</label><input id="aNote" placeholder="e.g. with charger and bag">
+      <div class="err" id="aErr"></div><button class="btn blue" onclick="doAct('out')">Confirm check out</button>`,
+    in: `<h3>Check in from ${esc(a["Assigned to"])}</h3>
+      <div class="grid2"><div><label>Returned as</label><select id="aStatus"><option>Ready</option><option>In repair</option></select></div>
+      <div><label>Location now</label><input id="aLoc" list="dlLocations" value="${esc(a.Location)}"></div></div>
+      <label>Note (optional)</label><input id="aNote" placeholder="e.g. screen cracked">
+      <div class="err" id="aErr"></div><button class="btn" onclick="doAct('in')">Confirm check in</button>`,
+    status: `<h3>Change status</h3>
+      <label>New status</label><select id="aStatus">${STATUSES.filter(s => s !== "Deployed" && s !== a.Status).map(s => `<option>${s}</option>`).join("")}</select>
+      <label>Note (needed for Retired or Lost)</label><input id="aNote">
+      <div class="err" id="aErr"></div><button class="btn" onclick="doAct('status')">Save status</button>`,
+    remove: `<h3>Remove ${esc(a.Tag)} from the register</h3>
+      <p class="small muted">Use this only for mistakes (e.g. entered twice). For old kit use status Retired. The removal stays in the audit log.</p>
+      <label>Reason</label><input id="aNote">
+      <div class="err" id="aErr"></div><button class="btn danger" onclick="doAct('remove')">Remove asset</button>`
+  }[k];
+  $("act").innerHTML = `<div class="sub" style="margin-top:14px">${box}</div>`;
+}
+async function doAct(k) {
+  const v = id => $(id) ? $(id).value : "";
+  const call = {
+    out: () => api("checkOut", { tag: cur, person: v("aPerson"), department: v("aDept"), location: v("aLoc"), note: v("aNote") }),
+    in: () => api("checkIn", { tag: cur, status: v("aStatus"), location: v("aLoc"), note: v("aNote") }),
+    status: () => api("setStatus", { tag: cur, status: v("aStatus"), note: v("aNote") }),
+    remove: () => api("removeAsset", { tag: cur, reason: v("aNote") })
+  }[k];
+  const r = await call().catch(() => ({ ok: false, error: "Can't reach the system." }));
+  if (!r.ok) return $("aErr").textContent = r.error;
+  toast({ out: "Checked out.", in: "Checked in.", status: "Status saved.", remove: "Asset removed." }[k]);
+  if (k === "remove") view = "list";
+  await load();
+}
+
+/* ---------- Add / edit ---------- */
+function renderForm() {
+  const a = cur ? D.assets.find(x => x.Tag === cur) : {};
+  const t = (k, l, attrs = "") => `<div><label>${l}</label><input id="f_${k.replace(/ /g, "_")}" value="${esc(a[k])}" ${attrs}></div>`;
+  const d = (k, l) => `<div><label>${l}</label><input type="date" id="f_${k.replace(/ /g, "_")}" value="${isoD(a[k])}"></div>`;
+  $("view").innerHTML = `
+    <button class="chip" onclick="view=cur?'detail':'list';render()">← Back</button>
+    <div class="card" style="margin-top:12px">
+      <h2>${cur ? "Edit " + esc(cur) : "Add asset"}</h2>
+      ${cur ? "" : `<p class="small muted">The tag (ZCL-IT-0001…) is given automatically. New assets start as Ready.</p>`}
+      <div class="grid3">
+        <div><label>Category</label><select id="f_Category"><option value="">Pick…</option>${CATEGORIES.map(c => `<option ${a.Category === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+        ${t("Make", "Make", 'list="dlMakes" placeholder="e.g. HP"')}${t("Model", "Model", 'placeholder="e.g. ProBook 450 G9"')}
+        ${t("Serial", "Serial number")}${t("Hostname", "Hostname / device name")}
+        ${t("Department", "Department", 'list="dlDepts"')}
+        ${t("Location", "Location", 'list="dlLocations" placeholder="e.g. Dar HQ, 1st floor"')}
+        ${d("Purchase date", "Purchase date")}
+        <div><label>Cost</label><div class="row" style="flex-wrap:nowrap"><select id="f_Currency" style="width:90px">${["TZS", "USD", "ZMW", "NAD"].map(c => `<option ${(a.Currency || "TZS") === c ? "selected" : ""}>${c}</option>`).join("")}</select>
+          <input id="f_Cost" inputmode="decimal" value="${esc(a.Cost)}"></div></div>
+        ${t("Supplier", "Supplier", 'list="dlSuppliers"')}${t("Invoice no", "Invoice number")}${d("Warranty end", "Warranty ends")}
+      </div>
+      <label>Notes</label><textarea id="f_Notes" rows="2">${esc(a.Notes)}</textarea>
+      <div class="err" id="fErr"></div>
+      <button class="btn" onclick="saveAsset()">${cur ? "Save changes" : "Add asset"}</button>
+    </div>`;
+}
+async function saveAsset() {
+  const keys = ["Category", "Make", "Model", "Serial", "Hostname", "Location", "Department", "Purchase date", "Cost", "Currency", "Supplier", "Invoice no", "Warranty end", "Notes"];
+  const asset = { Tag: cur || "" }; keys.forEach(k => asset[k] = $("f_" + k.replace(/ /g, "_")).value.trim());
+  const r = await api("saveAsset", { asset }).catch(() => ({ ok: false, error: "Can't reach the system." }));
+  if (!r.ok) return $("fErr").textContent = r.error;
+  toast(cur ? "Saved." : "Added as " + r.tag + ".");
+  cur = r.tag; view = "detail"; await load();
+}
+
+/* ---------- Who has what ---------- */
+function renderPeople() {
+  const by = {};
+  D.assets.filter(a => a.Status === "Deployed").forEach(a => (by[a["Assigned to"]] = by[a["Assigned to"]] || []).push(a));
+  const names = Object.keys(by).sort();
+  $("view").innerHTML = `<div class="card"><h2>Who has what</h2><p class="small muted">${names.length} people holding ${D.assets.filter(a => a.Status === "Deployed").length} assets. Handy when someone leaves ZCL.</p>
+    <input id="pq" placeholder="Search a name…" oninput="document.querySelectorAll('.person').forEach(p=>p.classList.toggle('hidden',!p.dataset.n.includes(this.value.toLowerCase())))"></div>
+    ${names.map(n => `<div class="card person" data-n="${esc(n.toLowerCase())}"><h3>${esc(n)} <span class="muted small">· ${by[n].length}</span></h3>
+      ${by[n].map(a => `<div class="line" style="cursor:pointer" onclick="open_('${esc(a.Tag)}')"><div><span class="mono muted">${esc(a.Tag)}</span> <b>${esc(item(a))}</b><div class="small muted">${esc(a.Category)}${a.Serial ? " · SN " + esc(a.Serial) : ""}</div></div>
+        <div class="small muted">since ${fmtD(a["Assigned since"])}</div></div>`).join("")}</div>`).join("") || `<div class="card muted">Nothing is checked out right now.</div>`}`;
+}
+
+/* ---------- Audit log ---------- */
+async function renderAudit() {
+  $("view").innerHTML = `<div class="card"><h2>Audit log</h2><p class="muted">Loading…</p></div>`;
+  const r = await api("auditLog").catch(() => ({ ok: false, error: "Can't reach the system." }));
+  if (!r.ok) return $("view").innerHTML = `<div class="card err">${esc(r.error)}</div>`;
+  $("view").innerHTML = `<div class="card"><h2>Audit log</h2><p class="small muted">Every change in this app, newest first.</p>
+    <input placeholder="Search…" oninput="document.querySelectorAll('#aud tr.r').forEach(t=>t.classList.toggle('hidden',!t.textContent.toLowerCase().includes(this.value.toLowerCase())))">
+    <div style="margin-top:10px"><table class="tbl" id="aud"><tr><th>When</th><th>Asset</th><th>Who</th><th>Action</th><th>Details</th></tr>
+    ${r.rows.map(x => `<tr class="r"><td data-l="When" class="small">${fmtDT(x.when)}</td><td data-l="Asset">${esc(x.record)}</td><td data-l="Who">${esc(x.by)}</td><td data-l="Action"><b>${esc(x.action)}</b></td><td data-l="Details" class="small muted">${esc(x.details)}</td></tr>`).join("")}
+    </table></div></div>`;
+}
+
+/* ---------- Users ---------- */
+let newRole = "it";
+async function renderTeam() {
+  const r = await api("listUsers");
+  if (!r.ok) return $("view").innerHTML = `<div class="card err">${esc(r.error)}</div>`;
+  $("view").innerHTML = `<div class="card"><h2>Add or update a user</h2>
+      <div class="grid2"><div><label>Full name</label><input id="uName"></div><div><label>Temporary PIN (they change it on first sign-in)</label><input id="uPin" inputmode="numeric" maxlength="6"></div></div>
+      <label>Role</label><div class="chips" id="uRole">${["it", "viewer", "admin"].map(x => `<button class="chip" onclick="newRole='${x}';renderTeamRoles()">${x}</button>`).join("")}</div>
+      <p class="small muted" id="roleHelp"></p>
+      <div class="err" id="uErr"></div><button class="btn" onclick="saveUser()">Save user</button></div>
+    <div class="card"><h2>Users</h2>${r.users.map(u => `<div class="line"><div><b>${esc(u.name)}</b> <span class="muted small">${esc(u.role)}${u.active ? "" : " · switched off"}</span></div>
+      <button class="chip" onclick="toggleUser('${esc(u.name).replace(/'/g, "\\'")}')">${u.active ? "Switch off" : "Switch on"}</button></div>`).join("")}</div>`;
+  renderTeamRoles();
+}
+function renderTeamRoles() { $("uRole").querySelectorAll(".chip").forEach(b => b.classList.toggle("on", b.textContent === newRole)); $("roleHelp").textContent = ROLE_HELP[newRole]; }
+async function saveUser() {
+  const r = await api("saveUser", { user: { name: $("uName").value, pin: $("uPin").value, role: newRole } });
+  if (!r.ok) return $("uErr").textContent = r.error;
+  toast(r.updated ? "User updated." : "User added."); renderTeam();
+}
+async function toggleUser(n) { const r = await api("toggleUser", { target: n }); if (!r.ok) return toast(r.error); renderTeam(); }
+
+/* ---------- Excel export (the list as filtered on screen) ---------- */
+function loadXLSX() {
+  return window.XLSX ? Promise.resolve() : new Promise((ok, no) => { const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+}
+async function exportXlsx() {
+  await loadXLSX().catch(() => toast("Couldn't load the Excel tool."));
+  if (!window.XLSX) return;
+  const rows = (window._list || D.assets).map(a => ({ Tag: a.Tag, Category: a.Category, Make: a.Make, Model: a.Model, Serial: a.Serial, Hostname: a.Hostname,
+    Status: a.Status, "Assigned to": a["Assigned to"], "Assigned since": fmtD(a["Assigned since"]), Department: a.Department, Location: a.Location,
+    "Purchase date": fmtD(a["Purchase date"]), Currency: a.Currency, Cost: a.Cost, Supplier: a.Supplier, "Invoice no": a["Invoice no"],
+    "Warranty end": fmtD(a["Warranty end"]), Notes: a.Notes }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "IT Assets");
+  XLSX.writeFile(wb, "ZCL IT Assets " + isoD(Date.now()) + ".xlsx");
+}
+
+/* ---------- Sample-data preview (only while API is empty) ---------- */
+const DEMO = (() => {
+  const day = 864e5, now = Date.now(), ago = n => now - n * day;
+  const mk = (n, c, mk_, mo, sn, host, loc, dep, st, who, since, pd, cost, sup, we) => ({ Tag: "ZCL-IT-" + String(n).padStart(4, "0"), Category: c, Make: mk_, Model: mo,
+    Serial: sn, Hostname: host, Location: loc, Department: dep, Status: st, "Assigned to": who, "Assigned since": since ? ago(since) : "", "Purchase date": ago(pd),
+    Cost: cost, Currency: "TZS", Supplier: sup, "Invoice no": "", "Warranty end": we === "" ? "" : now + we * day, Notes: "", Created: ago(pd), "Created by": "Kenny Rodgers", Updated: ago(1) });
+  const assets = [
+    mk(1, "Laptop", "HP", "ProBook 450 G9", "5CD2341ABC", "ZCL-LT-001", "Dar HQ", "Finance", "Deployed", "Humphrey Kwiligwa", 120, 400, 2450000, "Computer Mart", 330),
+    mk(2, "Laptop", "Dell", "Latitude 5440", "7HX92Q3", "ZCL-LT-002", "Dar HQ", "Operations", "Deployed", "Nickson Visuwa", 60, 200, 2800000, "Infotech Ltd", 530),
+    mk(3, "Laptop", "Lenovo", "ThinkPad E14", "PF3KQ12M", "ZCL-LT-003", "Dar HQ", "IT", "Ready", "", 0, 30, 2100000, "Computer Mart", 700),
+    mk(4, "Desktop", "HP", "ProDesk 400 G7", "8CC1290XYZ", "ZCL-PC-014", "Yard office", "Operations", "Deployed", "Vyonsi Manda", 300, 900, 1650000, "Computer Mart", -170),
+    mk(5, "Printer / scanner", "HP", "LaserJet MFP M428", "PHBQK12345", "", "Dar HQ", "Admin", "In repair", "", 0, 700, 1350000, "Infotech Ltd", 30),
+    mk(6, "Switch", "Cisco", "CBS350-24P", "FOC2512X0AB", "SW-CORE-01", "Server room", "IT", "Ready", "", 0, 500, 3900000, "Infotech Ltd", 600),
+    mk(7, "Router / firewall", "Check Point", "1590 Appliance", "CP1590-88213", "FW-01", "Server room", "IT", "Ready", "", 0, 800, 6500000, "Infotech Ltd", 120),
+    mk(8, "Phone", "Samsung", "Galaxy A35", "R58W12ABCD", "", "Dar HQ", "Commercial", "Deployed", "Robert Kaluba", 45, 50, 850000, "Vodacom Shop", 315),
+    mk(9, "CCTV camera", "Hikvision", "DS-2CD2143G2", "K12345678", "CAM-GATE-1", "Main gate", "Technical", "Ready", "", 0, 650, 380000, "SecureVision", 80),
+    mk(10, "Laptop", "HP", "EliteBook 840 G5", "5CG8123QWE", "ZCL-LT-OLD3", "Store", "IT", "Retired", "", 0, 2000, 2200000, "Computer Mart", "")
+  ];
+  const history = [];
+  assets.forEach(a => {
+    history.push({ When: a.Created, Tag: a.Tag, Who: "Kenny Rodgers", Action: "Added", From: "", To: "Ready", Note: item(a) });
+    if (a["Assigned to"]) history.push({ When: a["Assigned since"], Tag: a.Tag, Who: "Kenny Rodgers", Action: "Checked out", From: "", To: a["Assigned to"], Note: "" });
+  });
+  history.push({ When: ago(12), Tag: "ZCL-IT-0005", Who: "Kenny Rodgers", Action: "Status", From: "Ready", To: "In repair", Note: "Paper jam, sent to Infotech" });
+  history.push({ When: ago(40), Tag: "ZCL-IT-0010", Who: "Kenny Rodgers", Action: "Status", From: "Ready", To: "Retired", Note: "Battery and hinge gone" });
+  return { assets, history, users: [{ name: "Kenny Rodgers", role: "admin", active: true }, { name: "IT Officer", role: "it", active: true }, { name: "Management", role: "viewer", active: true }] };
+})();
+function demoApi(action, b, who) {
+  const me = DEMO.users.find(u => u.name === who?.name);
+  if (!me || who.pin !== "1234" && who.pin !== DEMO.pins?.[me.name]) return { ok: false, error: "Wrong name or PIN." };
+  const now = Date.now(), log = (tag, a, f, t, n) => DEMO.history.push({ When: now, Tag: tag, Who: me.name, Action: a, From: f || "", To: t || "", Note: n || "" });
+  const find = t => DEMO.assets.find(a => a.Tag === t), edit = ["it", "admin"].includes(me.role);
+  const deny = { ok: false, error: "You don't have permission for that." };
+  switch (action) {
+    case "login": return { ok: true, role: me.role, mustChange: false };
+    case "changePin": (DEMO.pins = DEMO.pins || {})[me.name] = b.newPin; return { ok: true };
+    case "data": return { ok: true, role: me.role, assets: DEMO.assets, history: DEMO.history };
+    case "saveAsset": {
+      if (!edit) return deny; const f = { ...b.asset };
+      if (!f.Category) return { ok: false, error: "Pick a category." };
+      if (!f.Make && !f.Model) return { ok: false, error: "Enter the make or model." };
+      const dup = f.Serial && DEMO.assets.find(a => a.Tag !== f.Tag && String(a.Serial).toLowerCase() === f.Serial.toLowerCase());
+      if (dup) return { ok: false, error: "Serial " + f.Serial + " is already on " + dup.Tag + "." };
+      ["Purchase date", "Warranty end"].forEach(k => f[k] = f[k] ? new Date(f[k]).getTime() : "");
+      f.Cost = f.Cost === "" ? "" : Number(String(f.Cost).replace(/[, ]/g, ""));
+      if (f.Tag) { Object.assign(find(f.Tag), f, { Updated: now }); log(f.Tag, "Edited", "", "", "details"); return { ok: true, tag: f.Tag }; }
+      const tag = "ZCL-IT-" + String(DEMO.assets.length + 1).padStart(4, "0");
+      DEMO.assets.push({ ...f, Tag: tag, Status: "Ready", "Assigned to": "", "Assigned since": "", Created: now, "Created by": me.name, Updated: now });
+      log(tag, "Added", "", "Ready", [f.Make, f.Model].filter(Boolean).join(" ")); return { ok: true, tag };
+    }
+    case "checkOut": { if (!edit) return deny; const a = find(b.tag);
+      if (a.Status !== "Ready") return { ok: false, error: "Only Ready assets can be checked out." };
+      if (String(b.person || "").trim().length < 3) return { ok: false, error: "Enter who is receiving it." };
+      Object.assign(a, { Status: "Deployed", "Assigned to": b.person.trim(), "Assigned since": now, Location: b.location || a.Location, Department: b.department || a.Department });
+      log(a.Tag, "Checked out", "", a["Assigned to"], b.note); return { ok: true }; }
+    case "checkIn": { if (!edit) return deny; const a = find(b.tag), was = a["Assigned to"];
+      Object.assign(a, { Status: b.status || "Ready", "Assigned to": "", "Assigned since": "", Location: b.location || a.Location });
+      log(a.Tag, "Checked in", was, a.Status, b.note); return { ok: true }; }
+    case "setStatus": { if (!edit) return deny; const a = find(b.tag);
+      if (["Retired", "Lost / stolen"].includes(b.status) && !String(b.note || "").trim()) return { ok: false, error: "Add a note saying why." };
+      log(a.Tag, "Status", a.Status, b.status, b.note); a.Status = b.status; return { ok: true }; }
+    case "removeAsset": { if (me.role !== "admin") return deny;
+      if (String(b.reason || "").trim().length < 3) return { ok: false, error: "Give a reason." };
+      const a = find(b.tag); DEMO.assets.splice(DEMO.assets.indexOf(a), 1); log(a.Tag, "Removed", a.Status, "", b.reason); return { ok: true }; }
+    case "auditLog": return edit ? { ok: true, rows: DEMO.history.slice().sort((x, y) => y.When - x.When).map(h => {
+      const a = find(h.Tag); return { when: h.When, record: h.Tag + (a ? " · " + item(a) : ""), by: h.Who, action: h.Action,
+        details: [h.From || h.To ? (h.From || "—") + " → " + (h.To || "—") : "", h.Note || ""].filter(Boolean).join(" · ") }; }) } : deny;
+    case "listUsers": return me.role === "admin" ? { ok: true, users: DEMO.users } : deny;
+    case "saveUser": { const u = DEMO.users.find(x => x.name === b.user.name); if (u) { u.role = b.user.role; return { ok: true, updated: true }; }
+      if (!b.user.pin) return { ok: false, error: "Give them a temporary PIN." }; DEMO.users.push({ name: b.user.name, role: b.user.role, active: true }); return { ok: true }; }
+    case "toggleUser": { const u = DEMO.users.find(x => x.name === b.target); u.active = !u.active; return { ok: true }; }
+  }
+  return { ok: false, error: "Unknown action." };
+}
+
+boot();
+setInterval(() => { if (API && store.get(KEY) && !document.hidden && view === "list" && tab === "assets") load(true); }, 120000);
+</script>
+</body>
+</html>
