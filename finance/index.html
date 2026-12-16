@@ -70,7 +70,8 @@
 <body>
 <header>
   <div><b>ZCL FINANCE</b> <small>Finance management</small></div>
-  <div class="row"><small id="who"></small> <button class="chip hidden" id="outBtn" onclick="signOut()">Sign out</button></div>
+  <div class="row"><small id="who"></small> <button class="chip hidden" id="demoBtn" onclick="startDemo()" title="See ZCL Finance with sample data — nothing is saved">🧪 Demo</button>
+    <button class="chip hidden" id="outBtn" onclick="signOut()">Sign out</button></div>
 </header>
 <main>
   <!-- Sign in -->
@@ -81,9 +82,6 @@
     <label>PIN</label><input id="lPin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="6">
     <div class="err" id="lErr"></div>
     <button class="btn" style="width:100%" id="lBtn" onclick="signIn()">Sign in</button>
-    <details style="margin-top:16px"><summary class="muted small" style="cursor:pointer">👀 Try the demo (sample data, nothing is saved)</summary>
-      <p class="muted small">See how ZCL Finance works with made-up suppliers, invoices, requisitions and tenders. Pick who you want to be:</p>
-      <div id="demoPeople" class="row" style="flex-wrap:wrap;gap:6px"></div></details>
   </div>
   <!-- First sign-in: choose own PIN -->
   <div class="card login hidden" id="pinCard">
@@ -98,8 +96,10 @@
   <!-- The app -->
   <div id="app" class="hidden">
     <div id="demoBar" class="hidden" style="background:var(--warn);color:#111;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:14px">
-      <b>DEMO</b> — sample data only, nothing is saved. <a href="#" onclick="signOut();return false" style="color:#111;font-weight:700">Leave the demo</a> · switch to:
-      <select id="demoSwitch" onchange="startDemo(this.value)" style="width:auto;padding:4px 8px;font-size:14px;background:#fff;color:#111"></select></div>
+      <b>DEMO</b> — sample data only, nothing is saved. <a href="#" onclick="leaveDemo();return false" style="color:#111;font-weight:700">Back to the real system</a>
+      <span id="demoSwitchBox"> · see it as:
+      <select id="demoSwitch" onchange="startDemo(this.value)" style="width:auto;padding:4px 8px;font-size:14px;background:#fff;color:#111"></select></span></div>
+    <div class="depts" id="ctryBar"></div>
     <div class="depts" id="depts"></div>
     <div id="view"></div>
   </div>
@@ -109,7 +109,7 @@
 <script>
 // ---- Settings ----
 const API = "https://script.google.com/macros/s/AKfycbxsD656IwJSpRW-udRpuwdqfnd-sCijX1LgzZ5rS2infzrDr51w5rL9Z6YeH_s0tCZ_/exec";   // the Apps Script web app (…/exec)
-const APP_VERSION = "2026-12-07d";
+const APP_VERSION = "2026-12-16a";
 
 // ---- Small helpers ----
 const $ = id => document.getElementById(id);
@@ -123,7 +123,7 @@ let toastT;
 function toast(t) { const el = $("toast"); el.textContent = t; el.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.add("hidden"), 3500); }
 async function api(action, data = {}) {
   const s = store.get("session", {});
-  if (s.demo) { await loadDemo(); window.ZCL_DEMO.signIn(s.name); return window.ZCL_DEMO.api(action, JSON.parse(JSON.stringify(data))); }
+  if (s.demo) { await loadDemo(); window.ZCL_DEMO.signInAs(s); return window.ZCL_DEMO.api(action, JSON.parse(JSON.stringify(data))); }
   const r = await fetch(API, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ action, name: s.name, pin: s.pin, ...data }) });
   return r.json();
 }
@@ -148,7 +148,7 @@ async function signIn() {
   try {
     const r = await api("login");
     if (!r.ok) { store.del("session"); $("lErr").textContent = r.error; return; }
-    store.set("session", { name, pin, role: r.role, department: r.department, mustChange: r.mustChange });
+    store.set("session", { name, pin, role: r.role, department: r.department, country: r.country || "Tanzania", mustChange: r.mustChange });
     $("lPin").value = ""; route();
   } catch { store.del("session"); $("lErr").textContent = "No connection — try again."; }
   finally { $("lBtn").disabled = false; }
@@ -162,29 +162,71 @@ async function savePin() {
   const s = store.get("session"); s.pin = a; s.mustChange = false; store.set("session", s);
   $("p1").value = $("p2").value = ""; toast("PIN saved."); route();
 }
-function signOut() { const wasDemo = store.get("session", {}).demo; store.del("session"); D = null; dept = ""; if (wasDemo) return location.reload(); route(); }
+function signOut() { store.del("session"); store.del("real"); RAW = D = null; dept = ""; route(); }
 
 // ---- Demo mode: sample data in the browser only (demo.js), never the real Sheet ----
+// Any signed-in user can open it. They see the demo as their own role, department and country;
+// Finance, the CFO and admin can also switch to other roles to see what each person sees.
 let demoLoading = null;
 function loadDemo() {
   if (window.ZCL_DEMO) return Promise.resolve();
   return demoLoading = demoLoading || new Promise((ok, fail) => { const sc = document.createElement("script");
-    sc.src = "demo.js?v=" + APP_VERSION; sc.onload = ok; sc.onerror = () => fail(new Error("Couldn't load the demo.")); document.head.appendChild(sc); });
+    sc.src = "demo.js?v=" + APP_VERSION; sc.onload = ok; sc.onerror = () => { demoLoading = null; fail(new Error("Couldn't load the demo.")); }; document.head.appendChild(sc); });
 }
-const DEMO_ROLE = p => p.role === "staff" ? "Head of " + p.department : p.role === "user" ? p.department + " user" : ROLE_NAME[p.role];
-async function showDemoPeople() {
-  try { await loadDemo(); } catch { return; }
-  $("demoPeople").innerHTML = window.ZCL_DEMO.people.map(p => `<button class="chip" onclick="startDemo('${esc(p.name)}')">${esc(DEMO_ROLE(p))}<br><small class="muted">${esc(p.name)}</small></button>`).join("");
-}
+const SEES_ALL = ["finance", "finmanager", "cfo", "admin"];
+const realMe = () => { const s = me(); return s.demo ? store.get("real", {}) : s; };
+const canSwitchDemo = () => SEES_ALL.includes(realMe().role);
+const DEMO_ROLE = p => (p.role === "staff" ? "Head of " + p.department : p.role === "user" ? p.department + " user" : ROLE_NAME[p.role]) + (p.country ? " · " + FLAG[p.country] + " " + p.country : "");
 async function startDemo(name) {
-  await loadDemo();
-  const p = window.ZCL_DEMO.signIn(name);
-  store.set("session", { name: p.name, pin: "demo", role: p.role, department: p.department, mustChange: false, demo: true });
-  D = null; dept = ""; sec = "invoices"; route();
+  const real = realMe();
+  if (!real.role) return;
+  try { await loadDemo(); } catch (e) { return toast(e.message); }
+  // Yourself (default), or — Finance and admin only — one of the sample people
+  const self = { name: real.name, role: real.role, department: real.department || "", country: real.country || "Tanzania" };
+  const p = name && name !== real.name && canSwitchDemo() ? (window.ZCL_DEMO.people.find(x => x.name === name) || self) : self;
+  if (!me().demo) store.set("real", me());
+  store.set("session", { name: p.name, pin: "demo", role: p.role, department: p.department, country: p.country, mustChange: false, demo: true });
+  window.ZCL_DEMO.signInAs(p);
+  RAW = D = null; sec = "invoices"; route();
+}
+function leaveDemo() {
+  const real = store.get("real", null);
+  store.del("real");
+  if (!real || !real.role) return signOut();
+  store.set("session", real); RAW = D = null; route();
 }
 
+// ---- Countries: department staff see only their own; Finance, the CFO and admin pick one or all ----
+const FLAG = { Tanzania: "🇹🇿", Zambia: "🇿🇲", Namibia: "🇳🇦" };
+let RAW = null;                                // what the server sent (all the countries this person may see)
+let ctry = store.get("ctry", "all");
+const cOf = x => (x && x.Country) || "Tanzania";
+const multi = () => !!RAW && (RAW.countries || []).length > 1;
+const allView = () => multi() && ctry === "all";
+// Country for something new: the one picked above, otherwise the person's own
+const viewCountry = () => multi() && ctry !== "all" ? ctry : (RAW && RAW.me && RAW.me.country) || me().country || "Tanzania";
+const curFor = c => ((RAW && RAW.countryCurrency) || { Tanzania: "TZS", Zambia: "ZMW", Namibia: "NAD" })[c] || "TZS";
+function applyCountry() {
+  if (multi() && ctry !== "all" && !RAW.countries.includes(ctry)) ctry = "all";
+  if (!multi() || ctry === "all") { D = RAW; return; }
+  D = Object.assign({}, RAW);
+  ["suppliers", "invoices", "requisitions", "files", "budgets", "quotes", "plan", "milestones", "complaints", "tenders", "ratings"]
+    .forEach(k => D[k] = (RAW[k] || []).filter(x => cOf(x) === ctry));
+  const t = D.tenders.map(x => x.ID);
+  ["bids", "invites", "scores", "clarifications"].forEach(k => D[k] = (RAW[k] || []).filter(x => t.includes(x["Tender ID"])));
+}
+function setCtry(c) { ctry = c; store.set("ctry", c); applyCountry(); paint(); }
+function paintCountries() {
+  const bar = $("ctryBar");
+  if (!multi()) { bar.innerHTML = ""; bar.classList.add("hidden"); return; }
+  bar.classList.remove("hidden");
+  bar.innerHTML = [["all", "🌍 All countries"], ...RAW.countries.map(c => [c, FLAG[c] + " " + c])]
+    .map(([k, l]) => `<button class="${k === ctry ? "on" : ""}" onclick="setCtry('${k}')">${esc(l)}</button>`).join("");
+}
+const ctryTag = x => allView() ? ` <small class="muted">· ${FLAG[cOf(x)]} ${esc(cOf(x))}</small>` : "";
+
 // ---- State ----
-let D = null;                                  // everything the server sent for this user
+let D = null;                                  // what is shown: RAW narrowed to the picked country
 let dept = store.get("dept", ""), sec = store.get("sec", "invoices");
 const SECS = [["invoices", "🧾 Invoices"], ["suppliers", "🤝 Suppliers"], ["requisitions", "📝 Requisitions"], ["tenders", "📣 Tenders"], ["catalogue", "🛒 Catalogue"]];
 const me = () => store.get("session", {});
@@ -200,11 +242,18 @@ function route() {
   $("pinCard").classList.toggle("hidden", !(s.role && s.mustChange));
   $("app").classList.toggle("hidden", !(s.role && !s.mustChange));
   $("outBtn").classList.toggle("hidden", !s.role);
-  $("who").textContent = s.role ? `${s.name} · ${s.role === "staff" ? "Head of " + s.department : s.role === "user" ? s.department : ROLE_NAME[s.role] || s.role}` : "";
-  if (s.demo && !window.ZCL_DEMO) return loadDemo().then(route).catch(() => signOut());
+  $("demoBtn").classList.toggle("hidden", !s.role || !!s.demo || !!s.mustChange);
+  $("who").textContent = s.role ? `${s.name} · ${s.role === "staff" ? "Head of " + s.department : s.role === "user" ? s.department : ROLE_NAME[s.role] || s.role}` +
+    (s.country && !SEES_ALL.includes(s.role) ? ` · ${FLAG[s.country] || ""} ${s.country}` : "") : "";
+  if (s.demo && !window.ZCL_DEMO) return loadDemo().then(route).catch(() => leaveDemo());
   $("demoBar").classList.toggle("hidden", !s.demo);
-  if (s.demo && window.ZCL_DEMO) $("demoSwitch").innerHTML = window.ZCL_DEMO.people.map(p => `<option value="${esc(p.name)}" ${p.name === s.name ? "selected" : ""}>${esc(DEMO_ROLE(p))} — ${esc(p.name)}</option>`).join("");
-  if (!s.role) showDemoPeople();
+  if (s.demo && window.ZCL_DEMO) {
+    window.ZCL_DEMO.signInAs(s);
+    const real = realMe(), mine = { name: real.name, role: real.role, department: real.department, country: real.country };
+    $("demoSwitchBox").classList.toggle("hidden", !canSwitchDemo());
+    if (canSwitchDemo()) $("demoSwitch").innerHTML = [mine, ...window.ZCL_DEMO.people.filter(p => p.name !== real.name)]
+      .map(p => `<option value="${esc(p.name)}" ${p.name === s.name ? "selected" : ""}>${p.name === real.name ? "Me — " : ""}${esc(DEMO_ROLE(p))}${p.name === real.name ? "" : " — " + esc(p.name)}</option>`).join("");
+  }
   if (s.role && !s.mustChange) load();
 }
 async function load() {
@@ -213,7 +262,8 @@ async function load() {
     const r = await api("data");
     if (!r.ok) { if (/PIN/.test(r.error)) return signOut(); return $("view").innerHTML = `<p class="err">${esc(r.error)}</p>`; }
     // Older backends don't send budgets / quotes / tenders yet — fill in empty lists so the page still works
-    D = Object.assign({ catalogue: [], ratings: [], complaints: [], milestones: [], plan: [], methods: ["Quotations (3 quotes)", "Tender", "Single source", "Framework / catalogue"], budgets: [], quotes: [], tenders: [], bids: [], invites: [], scores: [], clarifications: [], people: [], canTender: false, fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
+    RAW = Object.assign({ countries: [], countryCurrency: {}, catalogue: [], ratings: [], complaints: [], milestones: [], plan: [], methods: ["Quotations (3 quotes)", "Tender", "Single source", "Framework / catalogue"], budgets: [], quotes: [], tenders: [], bids: [], invites: [], scores: [], clarifications: [], people: [], canTender: false, fy: fyOf(Date.now()), docTypes: ["TIN certificate", "Business licence", "Tax clearance", "VAT certificate", "Other"] }, r);
+    applyCountry();
   } catch { return $("view").innerHTML = `<p class="err">No connection — <button class="chip" onclick="load()">try again</button></p>`; }
   try { paint(); }
   catch (e) { console.error(e); $("view").innerHTML = `<p class="err">Something went wrong showing this page (${esc(e.message)}). <button class="chip" onclick="load()">Reload</button></p>`; }
@@ -225,10 +275,11 @@ function tabsList() {
   if (isFin()) t.push(["overview", "🏦 Overview"]);
   D.departments.forEach(d => t.push([d, d]));
   if (canApprove() || isCFO()) t.push(["audit", "🧾 Audit"]);
-  if (me().role === "admin") t.push(["users", "👥 Users"]);
+  if (["admin", "finance", "finmanager"].includes(me().role)) t.push(["users", "👥 Users"]);
   return t;
 }
 function paint() {
+  paintCountries();
   const t = tabsList();
   if (!t.some(x => x[0] === dept)) dept = t[0][0];
   $("depts").innerHTML = t.map(([k, l]) => `<button class="${k === dept ? "on" : ""}" onclick="setDept('${k}')">${esc(l)}${badge(k)}</button>`).join("");
@@ -279,7 +330,7 @@ function field(kind, id, [key, type, ph], val, locked) {
   const fid = `f-${kind}-${id}-${key.replace(/\W/g, "")}`, dis = locked ? "disabled" : "";
   const label = key === "Supplier ID" ? "Supplier" : key;
   if (type === "area") return `<label>${esc(label)}</label><textarea id="${fid}" rows="2" ${dis} placeholder="${esc(ph || "")}">${esc(val)}</textarea>`;
-  if (type === "cur") return `<label>Currency</label><select id="${fid}" ${dis}>${D.currencies.map(c => `<option ${c === (val || "TZS") ? "selected" : ""}>${c}</option>`).join("")}</select>`;
+  if (type === "cur") return `<label>Currency</label><select id="${fid}" ${dis}>${D.currencies.map(c => `<option ${c === (val || curFor(viewCountry())) ? "selected" : ""}>${c}</option>`).join("")}</select>`;
   if (type === "ms") {
     const list = D.milestones.filter(m => m.Department === dept);
     const supName = id => (D.suppliers.find(s => s.ID === id) || {}).Supplier || "";
@@ -298,7 +349,7 @@ function field(kind, id, [key, type, ph], val, locked) {
     const list = D.suppliers.filter(s => s.Department === dept);
     return `<label>Supplier *</label><select id="${fid}" ${dis} onchange="$('${fid}-other').classList.toggle('hidden', this.value !== '')">
         <option value="">— not in our supplier list (type below) —</option>
-        ${list.map(s => `<option value="${esc(s.ID)}" ${s.ID === val.id ? "selected" : ""}>${esc(s.Supplier)}</option>`).join("")}</select>
+        ${list.map(s => `<option value="${esc(s.ID)}" ${s.ID === val.id ? "selected" : ""}>${esc(s.Supplier)}${allView() ? " · " + FLAG[cOf(s)] + " " + esc(cOf(s)) : ""}</option>`).join("")}</select>
       <input id="${fid}-other" class="${val.id || (!val.name && list.length) ? "hidden" : ""}" style="margin-top:6px" ${dis} placeholder="Supplier name" value="${esc(val.id ? "" : val.name)}">`;
   }
   const t = type === "num" ? `type="text" inputmode="decimal"` : `type="${type}"`;
@@ -306,7 +357,9 @@ function field(kind, id, [key, type, ph], val, locked) {
 }
 function form(kind, rec, locked) {
   const id = rec ? rec.ID : "new";
-  return `<div class="grid2">${F[kind].map(f => {
+  const pick = !rec && allView() ? `<div><label>Country *</label><select id="f-${kind}-new-Country">${RAW.countries.map(c =>
+    `<option value="${c}" ${c === viewCountry() ? "selected" : ""}>${FLAG[c]} ${c}</option>`).join("")}</select></div>` : "";
+  return `<div class="grid2">${pick}${F[kind].map(f => {
     const v = f[1] === "sup" ? { id: rec ? rec["Supplier ID"] : "", name: rec ? rec.Supplier : "" } : rec ? rec[f[0]] ?? "" : "";
     const wide = f[1] === "area" ? ' style="grid-column:1/-1"' : "";
     return `<div${wide}>${field(kind, id, f, v, locked)}</div>`;
@@ -323,7 +376,11 @@ function readForm(kind, id) {
 }
 async function saveItem(kind, id) {
   const item = readForm(kind, id), btn = $(`sv-${kind}-${id}`);
-  if (id === "new") item.Department = dept; else item.id = id;
+  if (id === "new") {
+    item.Department = dept;
+    const sup = kind === "invoice" && D.suppliers.find(x => x.ID === item["Supplier ID"]);
+    item.Country = sup ? cOf(sup) : $(`f-${kind}-new-Country`) ? $(`f-${kind}-new-Country`).value : viewCountry();
+  } else item.id = id;
   btn.disabled = true; $(`er-${kind}-${id}`).textContent = "";
   try {
     const r = await api({ supplier: "saveSupplier", invoice: "saveInvoice", requisition: "saveRequisition" }[kind], { item });
@@ -688,15 +745,17 @@ function supplierCard(s) {
 // ---- Budgets (like NeST's rule: no procurement without a budget line). Financial year July–June ----
 function fyOf(ms) { const d = new Date(ms || Date.now()), y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return y + "/" + String(y + 1).slice(2); }
 const reqAmt = r => Number(r["Estimated amount"] || 0);
-function budgetOf(d, fy = D.fy) {
-  const b = D.budgets.find(x => x.Department === d && x["Financial year"] === fy);
+function budgetOf(d, fy = D.fy, c = viewCountry()) {
+  const b = D.budgets.find(x => x.Department === d && x["Financial year"] === fy && cOf(x) === c);
   if (!b) return null;
-  const mine = D.requisitions.filter(r => r.Department === d && fyOf(r.Created) === fy && r.Currency === b.Currency);
+  const mine = D.requisitions.filter(r => r.Department === d && cOf(r) === c && fyOf(r.Created) === fy && r.Currency === b.Currency);
   const committed = mine.filter(r => ["Approved", "Ordered", "Closed"].includes(r.Status)).reduce((t, r) => t + reqAmt(r), 0);
   const pending = mine.filter(r => ["Submitted", "Awaiting head"].includes(r.Status)).reduce((t, r) => t + reqAmt(r), 0);
   return { cur: b.Currency, amount: Number(b.Amount || 0), committed, pending, left: Number(b.Amount || 0) - committed };
 }
 function budgetBar(d) {
+  if (allView()) return `<div class="stat" style="margin-bottom:10px"><span class="muted small">Budget ${D.fy}</span><b style="font-size:16px">Set per country</b>
+    <span class="muted small">Pick 🇹🇿 Tanzania, 🇿🇲 Zambia or 🇳🇦 Namibia above to see this department's budget.</span></div>`;
   const b = budgetOf(d);
   if (!b) return `<div class="stat" style="margin-bottom:10px"><span class="muted small">Budget ${D.fy}</span><b style="font-size:16px">Not set yet</b>
     <span class="muted small">${canApprove() ? "Set it in 🏦 Overview → Budgets." : "The Finance Manager sets each department's budget."}</span></div>`;
@@ -742,15 +801,15 @@ function planBox(d) {
     </div></details>`;
 }
 async function addPlan(d) {
-  const item = { Department: d, "Financial year": D.fy, Item: $("pl-item").value.trim(), Category: $("pl-cat").value.trim(), Quantity: $("pl-qty").value.trim(),
+  const item = { Department: d, Country: viewCountry(), "Financial year": D.fy, Item: $("pl-item").value.trim(), Category: $("pl-cat").value.trim(), Quantity: $("pl-qty").value.trim(),
     "Estimated cost": $("pl-cost").value.trim(), Currency: $("pl-cur").value, Quarter: $("pl-q").value, Method: $("pl-m").value };
   const r = await api("savePlanLine", { item }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return $("pl-err").textContent = r.error;
-  toast("Added to the plan."); openId = "plan"; load();
+  toast("Added to the plan" + (multi() ? " (" + item.Country + ")." : ".")); openId = "plan"; load();
 }
 async function approvePlan(d, btn) {
   if (!armOrConfirm(btn, "Tap again to approve")) return;
-  const r = await api("approvePlan", { department: d, fy: D.fy }).catch(() => ({ ok: false, error: "No connection." }));
+  const r = await api("approvePlan", { department: d, fy: D.fy, country: allView() ? "" : viewCountry() }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return toast(r.error);
   toast(`Plan approved (${r.count} item${r.count === 1 ? "" : "s"}).`); openId = "plan"; load();
 }
@@ -771,8 +830,8 @@ function reqFlags(r) {
     if (line.Status !== "Approved") f.push(["warn", "Its plan item isn't approved yet"]);
     if (line.Currency === r.Currency && planUse(line) > Number(line["Estimated cost"])) f.push(["warn", `Requests for “${esc(line.Item)}” total ${money(line.Currency, planUse(line))} — over the planned ${money(line.Currency, line["Estimated cost"])}`]);
   }
-  const b = budgetOf(r.Department, fyOf(r.Created));
-  if (!b) f.push(["warn", `No ${fyOf(r.Created)} budget set for ${r.Department}`]);
+  const b = budgetOf(r.Department, fyOf(r.Created), cOf(r));
+  if (!b) f.push(["warn", `No ${fyOf(r.Created)} budget set for ${r.Department}${multi() ? " (" + cOf(r) + ")" : ""}`]);
   else if (r.Currency === b.Cur || r.Currency === b.cur) {
     const already = r.Status === "Approved" ? reqAmt(r) : 0;
     if (reqAmt(r) > b.left + already) f.push(["stop", `Over budget: ${money(b.cur, reqAmt(r))} asked, ${money(b.cur, Math.max(0, b.left + already))} left`]);
@@ -886,7 +945,7 @@ function paintOverview() {
   });
   const mineNow = waitingOnMe("");
   const due = D.invoices.filter(i => i.Status === "Approved").sort((a, b) => (a["Due date"] || 9e15) - (b["Due date"] || 9e15)).slice(0, 15);
-  $("view").innerHTML = `<div class="card"><h2>All departments</h2>
+  $("view").innerHTML = `<div class="card"><h2>All departments${multi() ? " · " + (allView() ? "🌍 all countries" : FLAG[ctry] + " " + esc(ctry)) : ""}</h2>
     <div style="overflow-x:auto"><table><tr><th>Department</th><th>Waiting for approval</th><th>Overdue</th><th>Unpaid</th><th>Requisitions</th><th>Contracts expiring</th><th>Plan ${D.fy}</th><th>Late milestones</th><th>⚠ Red flags</th></tr>
     ${rows.map(r => `<tr style="cursor:pointer" onclick="setDept('${r.d}')"><td><b>${esc(r.d)}</b></td><td>${r.wait || "—"}</td>
       <td style="color:${r.late ? "var(--stop)" : "inherit"}">${r.late || "—"}</td><td>${r.owed}</td><td>${r.reqs || "—"}</td>
@@ -897,21 +956,22 @@ function paintOverview() {
     <p class="muted small">Tap a department to open it.</p></div>
     <div class="card"><h2>${canApprove() ? "Waiting for your approval" : "Waiting for you"}</h2>
     ${mineNow.length ? mineNow.map(x => `<div class="att" style="cursor:pointer" onclick="jump('${x.Department}','${x.Title ? "requisitions" : "invoices"}','${x.ID}')">
-      <span class="nm"><b>${esc(x.Supplier && !x.Title ? x.Supplier : x.Title)}</b> <small class="muted">· ${esc(x.Department)} · ${x.Title ? "requisition" : "invoice"}</small></span>
+      <span class="nm"><b>${esc(x.Supplier && !x.Title ? x.Supplier : x.Title)}</b> <small class="muted">· ${esc(x.Department)} · ${x.Title ? "requisition" : "invoice"}</small>${ctryTag(x)}</span>
       <span class="amt">${money(x.Currency, x.Amount ?? x["Estimated amount"])}</span> ${(x.Title ? reqFlags(x) : flagsOf(x)).some(f => f[0] === "stop") ? `<span class="pill" style="color:var(--stop)">⚠</span> ` : ""}${pill(x.Status)}</div>`).join("")
       : `<p class="muted">Nothing waiting for you. 👍</p>`}</div>
     <div class="card"><h2>Approved — next to pay</h2><p class="muted small" style="margin-top:0">Approved by the Finance Manager, earliest due date first.</p>
     ${due.length ? `<div style="overflow-x:auto"><table><tr><th>Due</th><th>Department</th><th>Supplier</th><th>Amount</th><th>Status</th></tr>
       ${due.map(i => `<tr style="cursor:pointer" onclick="jump('${i.Department}','invoices','${i.ID}')">
         <td style="color:${i["Due date"] && i["Due date"] < today0() ? "var(--stop)" : "inherit"}">${day(i["Due date"]) || "—"}</td>
-        <td>${esc(i.Department)}</td><td>${esc(i.Supplier)}</td><td class="amt" style="text-align:left">${money(i.Currency, i.Amount)}</td><td>${pill(i.Status)}</td></tr>`).join("")}</table></div>`
+        <td>${esc(i.Department)}${ctryTag(i)}</td><td>${esc(i.Supplier)}</td><td class="amt" style="text-align:left">${money(i.Currency, i.Amount)}</td><td>${pill(i.Status)}</td></tr>`).join("")}</table></div>`
       : `<p class="muted">Nothing approved and waiting to be paid.</p>`}</div>
     ${complaintsCard()}
-    <div class="card"><h2>Budgets ${D.fy}</h2><p class="muted small" style="margin-top:0">Financial year July–June. Approved requisitions count against the budget.
-      ${canApprove() ? "Only the Finance Manager can change these." : ""}</p>
-      ${D.departments.map(d => { const b = budgetOf(d), raw = D.budgets.find(x => x.Department === d && x["Financial year"] === D.fy);
+    <div class="card"><h2>Budgets ${D.fy}${multi() && !allView() ? " · " + FLAG[ctry] + " " + esc(ctry) : ""}</h2><p class="muted small" style="margin-top:0">Financial year July–June. Approved requisitions count against the budget.
+      ${canApprove() ? "Only the Finance Manager can change these." : ""}${multi() ? " Each country has its own budget per department." : ""}</p>
+      ${allView() ? `<p class="muted">Pick a country above to see and set its budgets.</p>` :
+      D.departments.map(d => { const b = budgetOf(d), raw = D.budgets.find(x => x.Department === d && x["Financial year"] === D.fy && cOf(x) === viewCountry());
         return `<div style="margin-top:10px"><b>${esc(d)}</b>${budgetBar(d)}
-          ${canApprove() ? `<div class="row"><select id="bc-${d}" style="width:90px">${D.currencies.map(c => `<option ${c === (raw ? raw.Currency : "TZS") ? "selected" : ""}>${c}</option>`).join("")}</select>
+          ${canApprove() ? `<div class="row"><select id="bc-${d}" style="width:90px">${D.currencies.map(c => `<option ${c === (raw ? raw.Currency : curFor(viewCountry())) ? "selected" : ""}>${c}</option>`).join("")}</select>
             <input id="ba-${d}" inputmode="decimal" style="flex:1;min-width:120px" placeholder="Budget amount" value="${raw ? raw.Amount : ""}">
             <button class="chip" onclick="saveBudget('${d}')">Save</button></div>` : ""}</div>`; }).join("")}</div>`;
 }
@@ -934,9 +994,9 @@ async function respond(id, close) {
   toast(close ? "Responded and closed." : "Response sent."); load();
 }
 async function saveBudget(d) {
-  const r = await api("saveBudget", { budget: { department: d, fy: D.fy, currency: $("bc-" + d).value, amount: $("ba-" + d).value.trim() } }).catch(() => ({ ok: false, error: "No connection." }));
+  const r = await api("saveBudget", { budget: { department: d, fy: D.fy, country: viewCountry(), currency: $("bc-" + d).value, amount: $("ba-" + d).value.trim() } }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return toast(r.error);
-  toast(d + " budget saved."); load();
+  toast(d + " budget saved" + (multi() ? " for " + viewCountry() + "." : ".")); load();
 }
 // ================= e-Catalogue: common items at agreed prices =================
 const canCatalog = () => isFin() || (me().role === "staff" && me().department === "Procurement");
@@ -983,7 +1043,7 @@ async function toggleCat(id) {
 async function orderCat(id) {
   const qty = $("cq-" + id).value.trim();
   if (!qty) return toast("Enter the quantity.");
-  const r = await api("orderCatalog", { id, quantity: qty, department: dept, planItem: $("cp-" + id) ? $("cp-" + id).value : "" }).catch(() => ({ ok: false, error: "No connection." }));
+  const r = await api("orderCatalog", { id, quantity: qty, department: dept, country: viewCountry(), planItem: $("cp-" + id) ? $("cp-" + id).value : "" }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return toast(r.error);
   toast("Ordered — a requisition is waiting for the Finance Manager."); jump(dept, "requisitions", r.id); load();
 }
@@ -1147,69 +1207,46 @@ function cancelTender(id, btn) {
 
 function jump(d, s, id) { dept = d; sec = s; openId = id; invFilter = "All"; store.set("dept", d); store.set("sec", s); paint(); }
 
-// ---- Admin: user accounts ----
+// ---- Accounts: admin and the Finance team (Finance can't create or change admin accounts) ----
 let users = [];
+const COUNTRY_LIST = ["Tanzania", "Zambia", "Namibia"];
 async function paintUsers() {
+  const admin = realMe().role === "admin" || me().role === "admin";
   $("view").innerHTML = `<div class="card"><h2>Add or change an account</h2>
     <p class="muted small" style="margin-top:0">New accounts start with PIN 1234 and choose their own at first sign-in.
-      Add an email so they get alerts (new items to approve, approvals, queries). <b>Department users</b> submit and their <b>head of department</b> endorses; both see only their department · <b>Finance team</b>, <b>Finance Manager</b> and <b>CFO</b> see every department (the CFO only views, and gets an email for every approval) ·
-      only the <b>Finance Manager</b> approves.</p>
+      Add an email so they get alerts (new items to approve, approvals, queries). <b>Department users</b> submit and their <b>head of department</b> endorses; both see only their department <b>in their own country</b> · <b>Finance team</b>, <b>Finance Manager</b> and <b>CFO</b> see every department in every country (the CFO only views, and gets an email for every approval) ·
+      only the <b>Finance Manager</b> approves.${admin ? "" : " Only an admin can create admin accounts."}</p>
     <div class="grid2"><div><label>Full name</label><input id="uName" placeholder="First and last name"></div>
+      <div><label>Country</label><select id="uCountry">${COUNTRY_LIST.map(c => `<option value="${c}" ${c === viewCountry() ? "selected" : ""}>${FLAG[c]} ${c}</option>`).join("")}</select></div>
       <div><label>Role</label><select id="uRole" onchange="$('uDeptBox').classList.toggle('hidden', !['staff','user'].includes(this.value))">
         <option value="user">Department user (head endorses their items)</option><option value="staff">Head of department (one department)</option><option value="finance">Finance team (reviews &amp; pays)</option>
-        <option value="finmanager">Finance Manager (approves)</option><option value="cfo">CFO (view only · gets approval emails)</option><option value="admin">Admin</option></select></div>
+        <option value="finmanager">Finance Manager (approves)</option><option value="cfo">CFO (view only · gets approval emails)</option>${admin ? `<option value="admin">Admin</option>` : ""}</select></div>
       <div id="uDeptBox"><label>Department</label><select id="uDept">${D.departments.map(d => `<option>${d}</option>`).join("")}</select></div>
       <div><label>Email (for alerts)</label><input id="uEmail" type="email" placeholder="name@zamcargo.co.tz"></div>
       <div><label>&nbsp;</label><label class="row" style="margin:0;color:var(--text)"><input type="checkbox" id="uReset" style="width:auto"> Reset PIN to 1234</label></div></div>
     <div class="err" id="uErr"></div><button class="btn" onclick="saveUser()">Save account</button></div>
-    <div class="card"><h2>Accounts</h2><div id="uList"><p class="muted">Loading…</p></div></div>
-    <div class="card"><h2>🧪 Demo data</h2>
-      <p class="muted small" style="margin-top:0">Fills Finance with sample suppliers, invoices, requisitions, budgets, plan, milestones, catalogue and tenders
-        across all departments, so everyone can see how it looks with their own sign-in. Every sample record has <b>DEMO</b> in its ID,
-        sends <b>no emails</b>, and is removed with one tap. Real records and real budgets are never touched.</p>
-      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" id="seedBtn" onclick="seedDemo()">Load demo data</button>
-        <button class="btn ghost" id="clearDemoBtn" onclick="clearDemo()">Remove demo data</button></div>
-      <div class="err" id="demoErr"></div></div>`;
+    <div class="card"><h2>Accounts</h2><div id="uList"><p class="muted">Loading…</p></div></div>`;
   const r = await api("listUsers").catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return $("uList").innerHTML = `<p class="err">${esc(r.error)}</p>`;
   users = r.users;
-  $("uList").innerHTML = users.map(u => `<div class="att" style="${u.active ? "" : "opacity:.5"}"><span class="nm"><b>${esc(u.name)}</b>
-      <small class="muted">· ${u.role === "staff" ? "Head of " + esc(u.department) : u.role === "user" ? esc(u.department) + " user" : ROLE_NAME[u.role] || u.role}${u.email ? " · " + esc(u.email) : " · no email"}</small></span>
-      <button class="chip" onclick="editUser('${esc(u.name)}')">Edit</button>
-      <button class="chip" onclick="toggleUser('${esc(u.name)}')">${u.active ? "Switch off" : "Switch on"}</button></div>`).join("");
+  const shown = allView() ? users : users.filter(u => !multi() || (u.country || "Tanzania") === ctry);
+  $("uList").innerHTML = (shown.length ? "" : `<p class="muted">No accounts in ${esc(ctry)} yet.</p>`) + shown.map(u => `<div class="att" style="${u.active ? "" : "opacity:.5"}"><span class="nm"><b>${esc(u.name)}</b>
+      <small class="muted">· ${FLAG[u.country || "Tanzania"]} ${esc(u.country || "Tanzania")} · ${u.role === "staff" ? "Head of " + esc(u.department) : u.role === "user" ? esc(u.department) + " user" : ROLE_NAME[u.role] || u.role}${u.email ? " · " + esc(u.email) : " · no email"}</small></span>
+      ${u.role !== "admin" || admin ? `<button class="chip" onclick="editUser('${esc(u.name)}')">Edit</button>
+      <button class="chip" onclick="toggleUser('${esc(u.name)}')">${u.active ? "Switch off" : "Switch on"}</button>` : ""}</div>`).join("");
 }
 function editUser(n) {
   const u = users.find(x => x.name === n); if (!u) return;
   $("uName").value = u.name; $("uRole").value = u.role; $("uEmail").value = u.email || ""; $("uDept").value = u.department || D.departments[0];
+  $("uCountry").value = u.country || "Tanzania";
   $("uDeptBox").classList.toggle("hidden", !["staff", "user"].includes(u.role)); window.scrollTo({ top: 0, behavior: "smooth" });
 }
 async function saveUser() {
-  const user = { name: $("uName").value.trim(), role: $("uRole").value, department: $("uDept").value, email: $("uEmail").value.trim(), resetPin: $("uReset").checked };
+  const user = { name: $("uName").value.trim(), role: $("uRole").value, department: $("uDept").value, country: $("uCountry").value,
+    email: $("uEmail").value.trim(), resetPin: $("uReset").checked };
   const r = await api("saveUser", { user }).catch(() => ({ ok: false, error: "No connection." }));
   if (!r.ok) return $("uErr").textContent = r.error;
   toast("Account saved."); paintUsers();
-}
-async function seedDemo() {
-  const btn = $("seedBtn"); $("demoErr").textContent = ""; btn.disabled = true; btn.textContent = "Loading…";
-  try {
-    await loadDemo();
-    const r = await api("seedDemo", { db: window.ZCL_DEMO.seedPayload() });
-    if (!r.ok) return $("demoErr").textContent = r.error;
-    toast("Demo data loaded — " + Object.values(r.count).reduce((a, b) => a + b, 0) + " sample records."); D = null; dept = "overview"; load();
-  } catch (e) { $("demoErr").textContent = e.message || "No connection — nothing loaded."; }
-  finally { if ($("seedBtn")) { btn.disabled = false; btn.textContent = "Load demo data"; } }
-}
-async function clearDemo() {
-  const btn = $("clearDemoBtn");
-  if (!armOrConfirm(btn, "Tap again to remove all DEMO records")) return;
-  btn.disabled = true;
-  try {
-    const r = await api("clearDemo");
-    if (!r.ok) return $("demoErr").textContent = r.error;
-    const n = Object.values(r.removed).reduce((a, b) => a + b, 0);
-    toast(n ? `Removed ${n} demo records.` : "No demo data to remove."); D = null; load();
-  } catch { $("demoErr").textContent = "No connection — nothing removed."; }
-  finally { if ($("clearDemoBtn")) { btn.disabled = false; btn.textContent = "Remove demo data"; } }
 }
 async function toggleUser(n) {
   const r = await api("toggleUser", { target: n }).catch(() => ({ ok: false, error: "No connection." }));
