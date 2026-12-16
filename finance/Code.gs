@@ -573,7 +573,7 @@ function welcome_(name, email, role, dept, country, isNew, me) {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(email).trim())) return false;
   try {
     if (MailApp.getRemainingDailyQuota() < 1) return false;
-    MailApp.sendEmail({ to: String(email).trim(), name: "ZCL Finance", subject: "Welcome to ZCL Finance — how to sign in",
+    sendMail_({ to: String(email).trim(), name: "ZCL Finance", subject: "Welcome to ZCL Finance — how to sign in",
       body: welcomeText_(name, role, dept, country, isNew) });
     if (me) audit_(me, "Welcome email", "User " + name, String(email).trim());
     return true;
@@ -685,6 +685,24 @@ function clearDemo_(me) {
 }
 
 /* ---------- Email alerts ---------- */
+// Every email goes out from the company mailbox system@zamcargo.co.tz (added to this Gmail under "Send mail as",
+// sent through Microsoft 365), so zamcargo's filters trust it. If that alias is ever missing, it falls back to Gmail.
+const MAIL_FROM = "system@zamcargo.co.tz";
+function sendMail_(o) {
+  const opts = { name: o.name || "ZCL Finance" };
+  ["cc", "bcc", "replyTo", "htmlBody", "attachments"].forEach(k => { if (o[k]) opts[k] = o[k]; });
+  try {
+    if (GmailApp.getAliases().indexOf(MAIL_FROM) >= 0) { opts.from = MAIL_FROM; return GmailApp.sendEmail(o.to, o.subject, o.body || "", opts); }
+  } catch (e) { Logger.log("send as " + MAIL_FROM + " failed, using Gmail: " + e); }
+  return MailApp.sendEmail(o);
+}
+// Run from the editor: sends one test email to the admin's address
+function testMailFrom() {
+  const me = rows_("Users").find(u => u.Name === ADMIN_NAME && u.Email);
+  Logger.log("aliases: " + GmailApp.getAliases().join(", "));
+  sendMail_({ to: me.Email, subject: "ZCL Finance — test from " + MAIL_FROM, body: "If this arrived in your Inbox (not Junk), Finance emails now come from " + MAIL_FROM + "." });
+  Logger.log("test sent to " + me.Email);
+}
 function APPROVERS_ROLE_() { return ["finmanager"]; }
 // roles: send to every active user with one of these roles (and an email); name: send to that one person
 let QUIET_ = false;
@@ -696,7 +714,7 @@ function notify_(roles, name, subject, body) {
     if (!to.length && roles && roles.includes("finmanager")) to = rows_("Users").filter(u => u.Active === true && u.Email && u.Role === "admin").map(u => String(u.Email).trim());
     to = to.filter(e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
     if (!to.length || MailApp.getRemainingDailyQuota() < to.length) return;
-    MailApp.sendEmail({ to: to.join(","), subject: "[ZCL Finance] " + subject, name: "ZCL Finance",
+    sendMail_({ to: to.join(","), subject: "[ZCL Finance] " + subject, name: "ZCL Finance",
       body: body + "\n\nOpen ZCL Finance: " + APP_URL + "\n\n— Sent automatically by ZCL Finance. Please don't reply." });
   } catch (e) { Logger.log("notify failed: " + e); }
 }
@@ -777,7 +795,7 @@ function inviteSupplier_(me, id, x) {
   audit_(me, "Invite supplier", "Tender " + id + " (" + t.Title + ")", name);
   if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     try {
-      MailApp.sendEmail({ to: email, name: "ZCL Procurement", subject: "Invitation to tender: " + t.Title + " (Zambia Cargo & Logistics)",
+      sendMail_({ to: email, name: "ZCL Procurement", subject: "Invitation to tender: " + t.Title + " (Zambia Cargo & Logistics)",
         body: "Dear " + name + ",\n\nZambia Cargo & Logistics invites you to submit a bid for: " + t.Title + ".\n\nClosing: " +
           Utilities.formatDate(t.Closing, TZ, "EEEE d MMMM yyyy, HH:mm") + " (East Africa Time).\n\nSee the details, ask questions and submit your bid here:\n" +
           APP_URL + "bid.html?t=" + token + "\n\nThis link is private to your company — please don't share it.\n\nZCL Procurement" });
@@ -837,7 +855,7 @@ function awardTender_(me, id, bidId, note) {
   rows_("Invites").filter(i => i["Tender ID"] === id && i.Email).forEach(i => {
     const won = i.Token === bid.Token;
     try {
-      MailApp.sendEmail({ to: i.Email, name: "ZCL Procurement", subject: (won ? "Award: " : "Tender result: ") + t.Title,
+      sendMail_({ to: i.Email, name: "ZCL Procurement", subject: (won ? "Award: " : "Tender result: ") + t.Title,
         body: "Dear " + i.Supplier + ",\n\n" + (won ? "We are pleased to inform you that your bid for " + t.Title + " has been accepted. ZCL Procurement will contact you about the order / contract."
           : "Thank you for bidding for " + t.Title + ". The tender has been awarded to " + bid.Supplier + ". We hope to work with you on future tenders.") +
           "\n\nDetails: " + APP_URL + "bid.html?t=" + i.Token + "\n\nZCL Procurement" });
@@ -1093,7 +1111,7 @@ function respondComplaint_(me, id, response, close) {
   sh_("Complaints").getRange(c._row, COLS.Complaints.indexOf("Status") + 1, 1, 4).setValues([[close ? "Closed" : "Responded", response, me.Name, new Date()]]);
   audit_(me, close ? "Close complaint" : "Respond to complaint", "Complaint " + id + " (" + c.Supplier + ")", response.slice(0, 120));
   const inv = rows_("Invites").find(x => x.Token === c.Token);
-  if (inv && inv.Email) try { MailApp.sendEmail({ to: inv.Email, name: "ZCL Procurement", subject: "Response to your complaint: " + c.Subject,
+  if (inv && inv.Email) try { sendMail_({ to: inv.Email, name: "ZCL Procurement", subject: "Response to your complaint: " + c.Subject,
     body: "Dear " + c.Supplier + ",\n\n" + response + "\n\nSee it on your tender page: " + APP_URL + "bid.html?t=" + c.Token + "\n\nZCL Procurement" }); } catch (e) {}
   return { ok: true };
 }
