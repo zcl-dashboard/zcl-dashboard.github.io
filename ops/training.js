@@ -146,9 +146,11 @@
       case "myOrders": return { ok: true, orders: db.orders.filter(o => !o.removed && ops(o.operator).includes(me.name) && !["Done", "Cancelled"].includes(o.status)) };
       case "assign": {
         const x = p.order || {}; if (me.role === "viewer" || me.role === "operator") return err("You can't create orders.");
+        if (["CFS", "ICD"].indexOf(x.terminal) < 0) return err("Pick CFS or ICD for this order.");
         const id = "TRN-" + String(++db.seq).padStart(3, "0");
         db.orders.push({ id, customer: x.customer, clerk: x.clerk || "", operator: x.operator || "", equipment: x.equipment || "", machine: x.machine || "",
-          truck: x.truck || "", containers: (x.containers || []).map(c => ({ no: c.no, size: c.size, commodity: c.commodity || "", task: c.task, done: false })),
+          truck: x.truck || "", terminal: x.terminal || "",
+          containers: (x.containers || []).map(c => ({ no: c.no, size: c.size, commodity: c.commodity || "", ...(c.bags ? { bags: c.bags } : {}), task: c.task, done: false })),
           status: "Assigned", assigned: now(), assignedBy: by, started: null, comment: "", commentBy: "" });
         audit(by, "Assign order", id, "customer", "", x.customer); save(); return { ok: true, id };
       }
