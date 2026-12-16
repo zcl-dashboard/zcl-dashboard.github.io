@@ -122,6 +122,8 @@
 <datalist id="dlPeople"></datalist>
 <datalist id="dlSuppliers"></datalist>
 <datalist id="dlMakes"></datalist>
+<datalist id="dlTags"></datalist>
+<datalist id="dlSoftware"></datalist>
 
 <script>
 /* Empty API = sample-data preview. Paste the Apps Script web app URL here once it's deployed. */
@@ -135,6 +137,8 @@ const DEPARTMENTS = ["IT", "HR", "Admin", "Technical", "Procurement", "Operation
 const ROLE_HELP = { it: "Adds and edits assets, checks them out and in, sees the audit log.", viewer: "Can look but not change anything.",
   admin: "Everything, plus removing assets and managing users." };
 const EDIT_ROLES = ["it", "admin"];
+const MNT_TYPES = ["Repair", "Service", "Upgrade", "Inspection", "Software", "Other"];
+const CURRENCIES = ["TZS", "USD", "ZMW", "NAD"];
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -152,7 +156,7 @@ const item = a => [a.Make, a.Model].filter(Boolean).join(" ") || a.Category;
 let toastT;
 function toast(m) { $("toast").textContent = m; $("toast").classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => $("toast").classList.add("hidden"), 3500); }
 
-let D = { assets: [], history: [] }, role = "", tab = "assets", view = "list", cur = null, fStatus = "", fCat = "", fText = "";
+let D = { assets: [], history: [], licenses: [], seats: [], items: [], issues: [], maint: [] }, fKind = "", role = "", tab = "assets", view = "list", cur = null, fStatus = "", fCat = "", fText = "";
 const canEdit = () => EDIT_ROLES.includes(role);
 
 async function api(action, extra = {}, who = store.get(KEY)) {
@@ -205,6 +209,7 @@ async function enter() {
 async function load(silent) {
   const r = await api("data").catch(() => ({ ok: false, error: "Can't reach the system." }));
   if (!r.ok) { if (!silent) toast(r.error); return; }
+  ["licenses", "seats", "items", "issues", "maint"].forEach(k => r[k] = r[k] || []);
   D = r; role = r.role;
   fillLists(); render();
 }
@@ -216,21 +221,32 @@ function fillLists() {
   $("dlMakes").innerHTML = uniq("Make").map(v => `<option value="${esc(v)}">`).join("");
   const people = new Set(D.assets.map(a => a["Assigned to"]).filter(Boolean));
   D.history.forEach(h => h.Action === "Checked out" && h.To && people.add(h.To));
+  D.seats.forEach(x => x["Assigned to"] && people.add(x["Assigned to"]));
+  D.issues.forEach(x => x["Issued to"] && people.add(x["Issued to"]));
+  $("dlTags").innerHTML = D.assets.map(a => `<option value="${esc(a.Tag)}">${esc(item(a))}</option>`).join("");
+  $("dlSoftware").innerHTML = [...new Set(D.licenses.map(l => l.Software))].sort().map(v => `<option value="${esc(v)}">`).join("");
+  $("dlSuppliers").innerHTML = [...new Set(D.assets.map(a => a.Supplier).concat(D.licenses.map(l => l.Supplier), D.items.map(i => i.Supplier)).filter(Boolean))].sort().map(v => `<option value="${esc(v)}">`).join("");
   $("dlPeople").innerHTML = [...people].sort().map(v => `<option value="${esc(v)}">`).join("");
 }
 
 /* ---------- Layout ---------- */
 function render() {
-  const tabs = [["assets", "Assets"], ["people", "Who has what"]];
+  const alertN = licAlerts().length + D.items.filter(lowStock).length;
+  const openM = D.maint.filter(m => m.Status === "Open").length;
+  const tabs = [["assets", "Assets"], ["licenses", "Licences"], ["items", "Accessories & consumables"], ["maint", "Maintenance" + (openM ? " · " + openM : "")], ["people", "Who has what"]];
   if (canEdit()) tabs.push(["audit", "Audit log"]);
   if (role === "admin") tabs.push(["team", "Users"]);
-  $("tabs").innerHTML = tabs.map(([k, l]) => `<button class="chip ${tab === k ? "on" : ""}" onclick="go('${k}')">${l}</button>`).join("");
+  $("tabs").innerHTML = tabs.map(([k, l]) => `<button class="chip ${tab === k ? "on" : ""}" onclick="go('${k}')">${l}</button>`).join("") +
+    (alertN && tab === "assets" && view === "list" ? `<div class="banner" style="width:100%;margin:6px 0 0">${alertN} alert${alertN === 1 ? "" : "s"}: ${[licAlerts().length ? licAlerts().length + " licence(s) expiring or full" : "", D.items.filter(lowStock).length ? D.items.filter(lowStock).length + " item(s) low on stock" : ""].filter(Boolean).join(" · ")}</div>` : "");
   if (tab === "assets") view === "detail" ? renderDetail() : view === "form" ? renderForm() : renderList();
+  else if (tab === "licenses") view === "detail" ? renderLicDetail() : view === "form" ? renderLicForm() : renderLicenses();
+  else if (tab === "items") view === "detail" ? renderItemDetail() : view === "form" ? renderItemForm() : renderItems();
+  else if (tab === "maint") view === "form" ? renderMaintForm() : renderMaint();
   else if (tab === "people") renderPeople();
   else if (tab === "audit") renderAudit();
   else if (tab === "team") renderTeam();
 }
-function go(t) { tab = t; view = "list"; cur = null; render(); window.scrollTo(0, 0); }
+function go(t) { if (t !== tab) fText = ""; tab = t; view = "list"; cur = null; render(); window.scrollTo(0, 0); }
 function open_(tag) { tab = "assets"; view = "detail"; cur = tag; render(); window.scrollTo(0, 0); }
 
 /* ---------- Asset list ---------- */
@@ -308,6 +324,11 @@ function renderDetail() {
       ${a.Notes ? `<div class="sub small">${esc(a.Notes)}</div>` : ""}
       <div class="row" style="margin-top:14px">${actions}</div>
       <div id="act"></div>
+    </div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h3>Maintenance</h3>${canEdit() ? `<button class="chip" onclick="newMaint('${esc(a.Tag)}')">+ Log maintenance</button>` : ""}</div>
+      ${maintLines(D.maint.filter(m => m.Tag === a.Tag)) || `<p class="muted small">None logged.</p>`}
+      ${D.seats.filter(x => x["Asset tag"] === a.Tag).length ? `<h3 style="margin-top:12px">Licences on this device</h3>` + D.seats.filter(x => x["Asset tag"] === a.Tag).map(x => { const l = licById(x["License ID"]) || {};
+        return `<div class="line" style="cursor:pointer" onclick="openLic('${esc(l.ID)}')"><div><b>${esc(l.Software)}</b> <span class="muted small">${esc(l.Edition)}</span></div><div class="small muted">since ${fmtD(x.Since)}</div></div>`; }).join("") : ""}
     </div>
     <div class="card"><h3>History</h3>
       ${hist.length ? hist.map(h => `<div class="line"><div><b>${esc(h.Action)}</b>${h.From || h.To ? ` <span class="muted">${esc(h.From || "—")} → ${esc(h.To || "—")}</span>` : ""}
@@ -389,16 +410,208 @@ async function saveAsset() {
   cur = r.tag; view = "detail"; await load();
 }
 
-/* ---------- Who has what ---------- */
+/* ---------- Who has what (assets, licence seats, accessories still out) ---------- */
 function renderPeople() {
-  const by = {};
-  D.assets.filter(a => a.Status === "Deployed").forEach(a => (by[a["Assigned to"]] = by[a["Assigned to"]] || []).push(a));
+  const by = {}, add = (n, line) => { if (n) (by[n] = by[n] || []).push(line); };
+  D.assets.filter(a => a.Status === "Deployed").forEach(a => add(a["Assigned to"], `<div class="line" style="cursor:pointer" onclick="open_('${esc(a.Tag)}')"><div><span class="mono muted">${esc(a.Tag)}</span> <b>${esc(item(a))}</b><div class="small muted">${esc(a.Category)}${a.Serial ? " · SN " + esc(a.Serial) : ""}</div></div>
+    <div class="small muted">since ${fmtD(a["Assigned since"])}</div></div>`));
+  D.seats.filter(x => x["Assigned to"]).forEach(x => { const l = licById(x["License ID"]) || {};
+    add(x["Assigned to"], `<div class="line" style="cursor:pointer" onclick="openLic('${esc(l.ID)}')"><div><span class="pill" style="background:var(--st-all)">licence</span> <b>${esc(l.Software)}</b> <span class="small muted">${esc(l.Edition)}</span></div><div class="small muted">since ${fmtD(x.Since)}</div></div>`); });
+  D.issues.filter(x => x.Returned === false).forEach(x => { const it = itemById(x["Item ID"]) || {};
+    add(x["Issued to"], `<div class="line" style="cursor:pointer" onclick="openItem('${esc(it.ID)}')"><div><span class="pill" style="background:var(--st-repair)">accessory</span> <b>${esc(x.Qty)} × ${esc(it.Name)}</b></div><div class="small muted">since ${fmtD(x.When)}</div></div>`); });
   const names = Object.keys(by).sort();
-  $("view").innerHTML = `<div class="card"><h2>Who has what</h2><p class="small muted">${names.length} people holding ${D.assets.filter(a => a.Status === "Deployed").length} assets. Handy when someone leaves ZCL.</p>
+  $("view").innerHTML = `<div class="card"><h2>Who has what</h2><p class="small muted">${names.length} people holding assets, licence seats or accessories. Use it when someone leaves ZCL so everything comes back.</p>
     <input id="pq" placeholder="Search a name…" oninput="document.querySelectorAll('.person').forEach(p=>p.classList.toggle('hidden',!p.dataset.n.includes(this.value.toLowerCase())))"></div>
-    ${names.map(n => `<div class="card person" data-n="${esc(n.toLowerCase())}"><h3>${esc(n)} <span class="muted small">· ${by[n].length}</span></h3>
-      ${by[n].map(a => `<div class="line" style="cursor:pointer" onclick="open_('${esc(a.Tag)}')"><div><span class="mono muted">${esc(a.Tag)}</span> <b>${esc(item(a))}</b><div class="small muted">${esc(a.Category)}${a.Serial ? " · SN " + esc(a.Serial) : ""}</div></div>
-        <div class="small muted">since ${fmtD(a["Assigned since"])}</div></div>`).join("")}</div>`).join("") || `<div class="card muted">Nothing is checked out right now.</div>`}`;
+    ${names.map(n => `<div class="card person" data-n="${esc(n.toLowerCase())}"><h3>${esc(n)} <span class="muted small">· ${by[n].length}</span></h3>${by[n].join("")}</div>`).join("") || `<div class="card muted">Nothing is out with anyone right now.</div>`}`;
+}
+
+/* ---------- Shared bits for licences, items, maintenance ---------- */
+const licById = id => D.licenses.find(l => l.ID === id);
+const itemById = id => D.items.find(i => i.ID === id);
+const seatsOf = id => D.seats.filter(x => x["License ID"] === id);
+const lowStock = i => i.Kind === "Consumable" || i.Kind === "Accessory" ? (i["Min stock"] !== "" && i["Min stock"] != null && Number(i["In stock"]) <= Number(i["Min stock"])) : false;
+const daysTo = v => v ? Math.floor((v - Date.now()) / 864e5) : null;
+function licAlerts() { return D.licenses.filter(l => { const d = daysTo(l.Expiry); return (d !== null && d <= 30) || seatsOf(l.ID).length >= Number(l.Seats); }); }
+function expiryNote(l) { const d = daysTo(l.Expiry); return d === null ? "" : d < 0 ? `<span class="bad small">expired</span>` : d <= 30 ? `<span class="warn small">expires in ${d} d</span>` : ""; }
+function openLic(id) { tab = "licenses"; view = "detail"; cur = id; render(); window.scrollTo(0, 0); }
+function openItem(id) { tab = "items"; view = "detail"; cur = id; render(); window.scrollTo(0, 0); }
+const back = label => `<button class="chip" onclick="view='list';render()">← ${label}</button>`;
+const fld = (id, l, v = "", attrs = "") => `<div><label>${l}</label><input id="${id}" value="${esc(v)}" ${attrs}></div>`;
+const dfld = (id, l, v) => `<div><label>${l}</label><input type="date" id="${id}" value="${isoD(v)}"></div>`;
+const costFld = (cur_, cost) => `<div><label>Cost</label><div class="row" style="flex-wrap:nowrap"><select id="x_Currency" style="width:90px">${CURRENCIES.map(c => `<option ${(cur_ || "TZS") === c ? "selected" : ""}>${c}</option>`).join("")}</select><input id="x_Cost" inputmode="decimal" value="${esc(cost)}"></div></div>`;
+const val = id => $(id) ? $(id).value.trim() : "";
+async function call(action, body, errId, okMsg) {
+  const r = await api(action, body).catch(() => ({ ok: false, error: "Can't reach the system." }));
+  if (!r.ok) { if ($(errId)) $(errId).textContent = r.error; else toast(r.error); return null; }
+  if (okMsg) toast(okMsg); return r;
+}
+function histLines(id) {
+  const h = D.history.filter(x => x.Tag === id).sort((a, b) => b.When - a.When);
+  return h.length ? h.map(x => `<div class="line"><div><b>${esc(x.Action)}</b>${x.From !== "" || x.To !== "" ? ` <span class="muted">${esc(x.From === "" ? "—" : x.From)} → ${esc(x.To === "" ? "—" : x.To)}</span>` : ""}
+    ${x.Note ? `<div class="small muted">${esc(x.Note)}</div>` : ""}</div><div class="small muted" style="text-align:right">${fmtDT(x.When)}<br>${esc(x.Who)}</div></div>`).join("") : `<p class="muted">Nothing yet.</p>`;
+}
+
+/* ---------- Licences ---------- */
+function renderLicenses() {
+  const q = fText.toLowerCase();
+  const list = D.licenses.filter(l => !q || [l.ID, l.Software, l.Edition, l.Supplier].join(" ").toLowerCase().includes(q)).sort((a, b) => String(a.Software).localeCompare(String(b.Software)));
+  $("view").innerHTML = `<div class="card">
+    <div class="row"><input class="grow" placeholder="Search software, edition, supplier…" value="${esc(fText)}" oninput="fText=this.value;renderLicenses();this.focus();this.setSelectionRange(this.value.length,this.value.length)">
+      ${canEdit() ? `<button class="btn" onclick="view='form';cur=null;render()">+ Add licence</button>` : ""}</div>
+    <div style="margin-top:12px">${!list.length ? `<p class="muted">${D.licenses.length ? "Nothing matches." : "No licences yet."}</p>` :
+    `<table class="tbl"><tr><th>Software</th><th>Seats used</th><th>Expiry</th><th>Supplier</th></tr>${list.map(l => { const u = seatsOf(l.ID).length;
+      return `<tr class="click" onclick="openLic('${esc(l.ID)}')"><td data-l="Software"><b>${esc(l.Software)}</b><div class="small muted"><span class="mono">${esc(l.ID)}</span>${l.Edition ? " · " + esc(l.Edition) : ""}</div></td>
+      <td data-l="Seats"><b class="${u >= Number(l.Seats) ? "warn" : ""}">${u} / ${esc(l.Seats)}</b></td><td data-l="Expiry">${fmtD(l.Expiry) || '<span class="muted">—</span>'} ${expiryNote(l)}</td><td data-l="Supplier">${esc(l.Supplier)}</td></tr>`; }).join("")}</table>`}</div></div>`;
+}
+function renderLicDetail() {
+  const l = licById(cur); if (!l) { view = "list"; return renderLicenses(); }
+  const seats = seatsOf(l.ID), free = Number(l.Seats) - seats.length;
+  const f = (k, v) => v === "" || v == null ? "" : `<div><small>${k}</small><b>${v}</b></div>`;
+  $("view").innerHTML = `${back("All licences")}
+    <div class="card" style="margin-top:12px"><div class="mono muted">${esc(l.ID)}</div><h2>${esc(l.Software)}</h2><div class="muted small">${esc(l.Edition)}</div>
+      <div class="facts">${f("Seats", seats.length + " used of " + l.Seats)}${f("Expiry", fmtD(l.Expiry) + " " + expiryNote(l))}${f("Product key", `<span class="mono">${esc(l["Product key"])}</span>`)}
+        ${f("Supplier", esc(l.Supplier))}${f("Purchase date", fmtD(l["Purchase date"]))}${f("Cost", money(l.Cost, l.Currency))}</div>
+      ${l.Notes ? `<div class="sub small">${esc(l.Notes)}</div>` : ""}
+      ${canEdit() ? `<div class="row" style="margin-top:14px">${free > 0 ? `<button class="btn blue" onclick="$('lAct').classList.toggle('hidden')">Assign a seat</button>` : `<span class="warn small">All seats in use.</span>`}
+        <button class="btn ghost" onclick="view='form';render()">Edit</button>${role === "admin" ? `<button class="btn danger" onclick="$('lRem').classList.toggle('hidden')">Remove</button>` : ""}</div>
+      <div class="sub hidden" id="lAct"><h3>Assign a seat (${free} free)</h3><div class="grid2">${fld("sPerson", "To a person", "", 'list="dlPeople"')}${fld("sTag", "And/or a device (asset tag)", "", 'list="dlTags" placeholder="ZCL-IT-0001"')}</div>
+        <div class="err" id="sErr"></div><button class="btn blue" onclick="assignSeat()">Assign</button></div>
+      <div class="sub hidden" id="lRem"><p class="small muted">Only for mistakes. Release all seats first. Stays in the audit log.</p>${fld("lReason", "Reason")}<div class="err" id="lrErr"></div>
+        <button class="btn danger" onclick="removeRec('removeLicense','lReason','lrErr')">Remove licence</button></div>` : ""}
+    </div>
+    <div class="card"><h3>Seats in use</h3>${seats.length ? seats.map(x => { const a = D.assets.find(y => y.Tag === x["Asset tag"]);
+      return `<div class="line"><div><b>${esc(x["Assigned to"] || "—")}</b>${x["Asset tag"] ? ` <span class="mono muted small">${esc(x["Asset tag"])}${a ? " · " + esc(item(a)) : ""}</span>` : ""}<div class="small muted">since ${fmtD(x.Since)}</div></div>
+      ${canEdit() ? `<button class="chip" onclick="releaseSeat('${esc(x["Seat ID"])}')">Release</button>` : ""}</div>`; }).join("") : `<p class="muted">No seats assigned.</p>`}</div>
+    <div class="card"><h3>History</h3>${histLines(l.ID)}</div>`;
+}
+function renderLicForm() {
+  const l = cur ? licById(cur) : {};
+  $("view").innerHTML = `<button class="chip" onclick="view=cur?'detail':'list';render()">← Back</button>
+    <div class="card" style="margin-top:12px"><h2>${cur ? "Edit " + esc(cur) : "Add licence"}</h2>
+      <div class="grid3">${fld("x_Software", "Software", l.Software, 'list="dlSoftware" placeholder="e.g. Microsoft 365 Business Standard"')}${fld("x_Edition", "Edition / plan", l.Edition, 'placeholder="e.g. Annual, per user"')}
+        ${fld("x_Seats", "Number of seats", l.Seats, 'inputmode="numeric"')}${fld("x_Key", "Product key (IT only)", l["Product key"] === "•••• hidden" ? "" : l["Product key"])}
+        ${fld("x_Supplier", "Supplier", l.Supplier, 'list="dlSuppliers"')}${dfld("x_Purchase", "Purchase date", l["Purchase date"])}${costFld(l.Currency, l.Cost)}${dfld("x_Expiry", "Expiry / renewal date", l.Expiry)}</div>
+      <label>Notes</label><textarea id="x_Notes" rows="2">${esc(l.Notes)}</textarea>
+      <div class="err" id="xErr"></div><button class="btn" onclick="saveLic()">${cur ? "Save changes" : "Add licence"}</button></div>`;
+}
+async function saveLic() {
+  const lic = { ID: cur || "", Software: val("x_Software"), Edition: val("x_Edition"), Seats: val("x_Seats"), "Product key": val("x_Key"), Supplier: val("x_Supplier"),
+    "Purchase date": val("x_Purchase"), Cost: val("x_Cost"), Currency: val("x_Currency"), Expiry: val("x_Expiry"), Notes: val("x_Notes") };
+  const r = await call("saveLicense", { lic }, "xErr", cur ? "Saved." : "Licence added."); if (!r) return;
+  cur = r.id; view = "detail"; await load();
+}
+async function assignSeat() { if (await call("assignSeat", { id: cur, person: val("sPerson"), tag: val("sTag") }, "sErr", "Seat assigned.")) await load(); }
+async function releaseSeat(seatId) { if (await call("releaseSeat", { seatId }, null, "Seat released.")) await load(); }
+async function removeRec(action, reasonId, errId) {
+  if (await call(action, { id: cur, reason: val(reasonId) }, errId, "Removed.")) { view = "list"; cur = null; await load(); }
+}
+
+/* ---------- Accessories & consumables ---------- */
+function renderItems() {
+  const q = fText.toLowerCase();
+  const list = D.items.filter(i => (!fKind || i.Kind === fKind) && (!q || [i.ID, i.Name, i.Category, i.Location].join(" ").toLowerCase().includes(q))).sort((a, b) => String(a.Name).localeCompare(String(b.Name)));
+  const out = id => D.issues.filter(x => x["Item ID"] === id && x.Returned === false).reduce((s, x) => s + Number(x.Qty), 0);
+  $("view").innerHTML = `<div class="card">
+    <div class="row"><input class="grow" placeholder="Search items…" value="${esc(fText)}" oninput="fText=this.value;renderItems();this.focus();this.setSelectionRange(this.value.length,this.value.length)">
+      <div class="chips">${[["", "All"], ["Accessory", "Accessories"], ["Consumable", "Consumables"]].map(([k, l]) => `<button class="chip ${fKind === k ? "on" : ""}" onclick="fKind='${k}';renderItems()">${l}</button>`).join("")}</div>
+      ${canEdit() ? `<button class="btn" onclick="view='form';cur=null;render()">+ Add item</button>` : ""}</div>
+    <p class="small muted">Accessories come back (mouse, headset, dock). Consumables are used up (toner, cables, batteries).</p>
+    ${!list.length ? `<p class="muted">${D.items.length ? "Nothing matches." : "No items yet."}</p>` :
+    `<table class="tbl"><tr><th>Item</th><th>In stock</th><th>Out with people</th><th>Location</th></tr>${list.map(i => `<tr class="click" onclick="openItem('${esc(i.ID)}')">
+      <td data-l="Item"><b>${esc(i.Name)}</b><div class="small muted"><span class="mono">${esc(i.ID)}</span> · ${esc(i.Kind)}${i.Category ? " · " + esc(i.Category) : ""}</div></td>
+      <td data-l="In stock"><b class="${lowStock(i) ? "bad" : ""}">${esc(i["In stock"])}</b>${lowStock(i) ? ` <span class="bad small">low (min ${esc(i["Min stock"])})</span>` : ""}</td>
+      <td data-l="Out">${i.Kind === "Accessory" ? out(i.ID) : '<span class="muted">—</span>'}</td><td data-l="Location">${esc(i.Location)}</td></tr>`).join("")}</table>`}</div>`;
+}
+function renderItemDetail() {
+  const i = itemById(cur); if (!i) { view = "list"; return renderItems(); }
+  const outL = D.issues.filter(x => x["Item ID"] === i.ID && x.Returned === false);
+  const f = (k, v) => v === "" || v == null ? "" : `<div><small>${k}</small><b>${v}</b></div>`;
+  $("view").innerHTML = `${back("All items")}
+    <div class="card" style="margin-top:12px"><div class="mono muted">${esc(i.ID)}</div><h2>${esc(i.Name)}</h2><div class="muted small">${esc(i.Kind)}${i.Category ? " · " + esc(i.Category) : ""}</div>
+      <div class="facts">${f("In stock", `<span class="${lowStock(i) ? "bad" : ""}">${esc(i["In stock"])}</span>`)}${f("Alert at", esc(i["Min stock"]))}${f("Location", esc(i.Location))}
+        ${f("Supplier", esc(i.Supplier))}${f("Unit cost", money(i["Unit cost"], i.Currency))}</div>
+      ${i.Notes ? `<div class="sub small">${esc(i.Notes)}</div>` : ""}
+      ${canEdit() ? `<div class="row" style="margin-top:14px"><button class="btn blue" onclick="$('iIss').classList.toggle('hidden')">Issue</button>
+        <button class="btn" onclick="$('iRe').classList.toggle('hidden')">Restock</button><button class="btn ghost" onclick="view='form';render()">Edit</button>
+        ${role === "admin" ? `<button class="btn danger" onclick="$('iRem').classList.toggle('hidden')">Remove</button>` : ""}</div>
+      <div class="sub hidden" id="iIss"><h3>Issue ${esc(i.Name)}</h3><div class="grid3">${fld("iPerson", "To (full name)", "", 'list="dlPeople"')}${fld("iQty", "Quantity", "1", 'inputmode="numeric"')}${fld("iNote", "Note (optional)")}</div>
+        <div class="err" id="iErr"></div><button class="btn blue" onclick="issueItem()">Issue</button></div>
+      <div class="sub hidden" id="iRe"><h3>Restock</h3><div class="grid2">${fld("rQty", "How many came in", "", 'inputmode="numeric"')}${fld("rNote", "Note (e.g. supplier invoice)")}</div>
+        <div class="err" id="rErr"></div><button class="btn" onclick="restock()">Add to stock</button></div>
+      <div class="sub hidden" id="iRem"><p class="small muted">Only for mistakes. Stays in the audit log.</p>${fld("iReason", "Reason")}<div class="err" id="irErr"></div>
+        <button class="btn danger" onclick="removeRec('removeItem','iReason','irErr')">Remove item</button></div>` : ""}
+    </div>
+    ${i.Kind === "Accessory" ? `<div class="card"><h3>Out with people</h3>${outL.length ? outL.map(x => `<div class="line"><div><b>${esc(x["Issued to"])}</b> <span class="muted">× ${esc(x.Qty)}</span><div class="small muted">since ${fmtD(x.When)}</div></div>
+      ${canEdit() ? `<button class="chip" onclick="returnItem('${esc(x["Issue ID"])}')">Returned</button>` : ""}</div>`).join("") : `<p class="muted">None out.</p>`}</div>` : ""}
+    <div class="card"><h3>History</h3>${histLines(i.ID)}</div>`;
+}
+function renderItemForm() {
+  const i = cur ? itemById(cur) : { Kind: fKind || "Accessory" };
+  $("view").innerHTML = `<button class="chip" onclick="view=cur?'detail':'list';render()">← Back</button>
+    <div class="card" style="margin-top:12px"><h2>${cur ? "Edit " + esc(cur) : "Add item"}</h2>
+      <label>Kind</label><select id="x_Kind">${["Accessory", "Consumable"].map(k => `<option ${i.Kind === k ? "selected" : ""}>${k}</option>`).join("")}</select>
+      <div class="grid3">${fld("x_Name", "Name", i.Name, 'placeholder="e.g. Logitech M185 mouse, HP 59A toner"')}${fld("x_Category", "Category", i.Category, 'placeholder="e.g. Mouse, Toner, Cable"')}
+        ${cur ? "" : fld("x_Stock", "Starting stock", "0", 'inputmode="numeric"')}${fld("x_Min", "Alert when stock is at or below", i["Min stock"], 'inputmode="numeric"')}
+        ${fld("x_Location", "Kept at", i.Location, 'list="dlLocations"')}${fld("x_Supplier", "Supplier", i.Supplier, 'list="dlSuppliers"')}
+        <div><label>Unit cost</label><div class="row" style="flex-wrap:nowrap"><select id="x_Currency" style="width:90px">${CURRENCIES.map(c => `<option ${(i.Currency || "TZS") === c ? "selected" : ""}>${c}</option>`).join("")}</select><input id="x_Unit" inputmode="decimal" value="${esc(i["Unit cost"])}"></div></div></div>
+      <label>Notes</label><textarea id="x_Notes" rows="2">${esc(i.Notes)}</textarea>
+      <div class="err" id="xErr"></div><button class="btn" onclick="saveItem()">${cur ? "Save changes" : "Add item"}</button></div>`;
+}
+async function saveItem() {
+  const item_ = { ID: cur || "", Kind: val("x_Kind"), Name: val("x_Name"), Category: val("x_Category"), "In stock": val("x_Stock"), "Min stock": val("x_Min"),
+    Location: val("x_Location"), Supplier: val("x_Supplier"), "Unit cost": val("x_Unit"), Currency: val("x_Currency"), Notes: val("x_Notes") };
+  const r = await call("saveItem", { item: item_ }, "xErr", cur ? "Saved." : "Item added."); if (!r) return;
+  cur = r.id; view = "detail"; await load();
+}
+async function issueItem() { const r = await call("issueItem", { id: cur, person: val("iPerson"), qty: val("iQty"), note: val("iNote") }, "iErr", "Issued."); if (r) await load(); }
+async function restock() { if (await call("restock", { id: cur, qty: val("rQty"), note: val("rNote") }, "rErr", "Stock updated.")) await load(); }
+async function returnItem(issueId) { if (await call("returnItem", { issueId }, null, "Back in stock.")) await load(); }
+
+/* ---------- Maintenance ---------- */
+let fMaint = "Open", mTag = "";
+function maintLines(list) {
+  return list.sort((a, b) => b.Start - a.Start).map(m => { const a = D.assets.find(x => x.Tag === m.Tag);
+    return `<div class="line"><div><span class="pill" style="background:${m.Status === "Open" ? "var(--st-repair)" : "var(--st-ready)"}">${esc(m.Status)}</span> <b>${esc(m.Title)}</b>
+      <div class="small muted"><span class="mono">${esc(m.ID)}</span> · ${esc(m.Type)} · <a href="#" style="color:inherit" onclick="open_('${esc(m.Tag)}');return false">${esc(m.Tag)}${a ? " " + esc(item(a)) : ""}</a>${m["Done by"] ? " · by " + esc(m["Done by"]) : ""}</div>
+      ${m.Notes ? `<div class="small muted">${esc(m.Notes)}</div>` : ""}</div>
+      <div class="small muted" style="text-align:right">${fmtD(m.Start)}${m.End ? " → " + fmtD(m.End) : ""}<br>${money(m.Cost, m.Currency)}
+      ${m.Status === "Open" && canEdit() ? `<br><button class="chip" style="margin-top:6px" onclick="doneMaint('${esc(m.ID)}')">Complete</button>` : ""}</div></div>
+      <div id="done_${esc(m.ID)}"></div>`; }).join("");
+}
+function renderMaint() {
+  const list = D.maint.filter(m => !fMaint || m.Status === fMaint);
+  const spend = D.maint.filter(m => m.Currency === "TZS" && m.Start >= new Date(new Date().getFullYear(), 0, 1).getTime()).reduce((s, m) => s + (Number(m.Cost) || 0), 0);
+  $("view").innerHTML = `<div class="card"><div class="row"><div class="chips grow">${[["Open", "Open"], ["Done", "Completed"], ["", "All"]].map(([k, l]) => `<button class="chip ${fMaint === k ? "on" : ""}" onclick="fMaint='${k}';renderMaint()">${l} · ${D.maint.filter(m => !k || m.Status === k).length}</button>`).join("")}</div>
+      ${canEdit() ? `<button class="btn" onclick="newMaint('')">+ Log maintenance</button>` : ""}</div>
+    <p class="small muted">Spent this year (TZS records): <b>${money(spend, "TZS")}</b></p>
+    <div>${maintLines(list) || `<p class="muted">Nothing here.</p>`}</div></div>`;
+}
+function newMaint(tag) { mTag = tag; tab = "maint"; view = "form"; cur = null; render(); window.scrollTo(0, 0); }
+function renderMaintForm() {
+  const a = D.assets.find(x => x.Tag === mTag);
+  $("view").innerHTML = `<button class="chip" onclick="view='list';render()">← Maintenance</button>
+    <div class="card" style="margin-top:12px"><h2>Log maintenance</h2>
+      <div class="grid3">${fld("m_Tag", "Asset tag", mTag, 'list="dlTags" placeholder="ZCL-IT-0001"')}
+        <div><label>Type</label><select id="m_Type">${MNT_TYPES.map(t => `<option>${t}</option>`).join("")}</select></div>
+        ${fld("m_Title", "What is being done", "", 'placeholder="e.g. Replace keyboard"')}${fld("m_By", "Done by (technician / supplier)", "", 'list="dlSuppliers"')}
+        ${dfld("m_Start", "Start date", Date.now())}${costFld("TZS", "")}</div>
+      <label>Notes</label><textarea id="x_Notes" rows="2"></textarea>
+      <label class="row" style="color:var(--text)"><input type="checkbox" id="m_Repair" style="width:auto" ${a && a.Status === "Ready" ? "checked" : ""}> Mark the asset In repair (only if it's Ready)</label>
+      <div class="err" id="mErr"></div><button class="btn" onclick="saveMaint()">Log it</button></div>`;
+}
+async function saveMaint() {
+  const m = { Tag: val("m_Tag"), Type: val("m_Type"), Title: val("m_Title"), "Done by": val("m_By"), Start: val("m_Start"), Cost: val("x_Cost"), Currency: val("x_Currency"), Notes: val("x_Notes") };
+  const r = await call("saveMaint", { m: Object.assign(m, { setRepair: $("m_Repair").checked }) }, "mErr"); if (!r) return;
+  toast("Logged as " + r.id + "."); view = "list"; fMaint = "Open"; await load();
+}
+function doneMaint(id) {
+  const m = D.maint.find(x => x.ID === id), a = D.assets.find(x => x.Tag === m.Tag);
+  $("done_" + id).innerHTML = `<div class="sub"><h3>Complete ${esc(id)}</h3><div class="grid3">${dfld("d_End", "Finished on", Date.now())}${fld("d_Cost", "Final cost (" + esc(m.Currency || "TZS") + ")", m.Cost, 'inputmode="decimal"')}${fld("d_Note", "Outcome note")}</div>
+    ${a && a.Status === "In repair" ? `<label>Asset goes back as</label><select id="d_Status"><option>Ready</option><option>Retired</option></select>` : ""}
+    <div class="err" id="dErr"></div><button class="btn" onclick="completeMaint('${esc(id)}')">Mark complete</button></div>`;
+}
+async function completeMaint(id) {
+  if (await call("completeMaint", { id, end: val("d_End"), cost: val("d_Cost"), note: val("d_Note"), assetStatus: val("d_Status") }, "dErr", "Completed.")) await load();
 }
 
 /* ---------- Audit log ---------- */
