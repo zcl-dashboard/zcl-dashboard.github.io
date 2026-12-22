@@ -22,7 +22,7 @@
     return {
       seq: 2,
       users: [
-        u("Admin Trainer", "admin"), u("Supervisor Trainer", "supervisor"),
+        u("Admin Trainer", "admin"), u("Supervisor Trainer", "supervisor"), u("Manager Trainer", "manager"),
         u("Clerk Amina", "clerk"), u("Clerk Juma", "clerk"), u("Office TV", "viewer"),
         u("Hamisi (trainee)", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" }),
         u("Rashidi (trainee)", "operator", { pin: "", clerk: "Clerk Amina", kind: "Forklift" }),
@@ -145,7 +145,25 @@
         if (me.role === "clerk") list = list.filter(o => o.clerk === me.name);
         return { ok: true, orders: JSON.parse(JSON.stringify(list)) };
       }
-      case "myOrders": return { ok: true, orders: db.orders.filter(o => !o.removed && ops(o.operator).includes(me.name) && !["Done", "Cancelled"].includes(o.status)) };
+      case "myOrders": return { ok: true, orders: db.orders.filter(o => !o.removed && ops(o.operator).includes(me.name) && (o.approval || "Approved") === "Approved" && !["Done", "Cancelled"].includes(o.status)) };
+      case "approve": {
+        if (me.role !== "manager" && me.role !== "admin") return err("Only the Operations Manager approves orders.");
+        const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
+        const stage = p.stage === "done" ? "done" : "start", ok = p.decision === "Approved", note = String(p.note || "").trim();
+        if (!ok && note.length < 3) return err("Write why you are declining.");
+        if (stage === "start" && o.status !== "Assigned") return err("This order has already started.");
+        if (stage === "done" && o.status !== "Done") return err("This order isn't finished yet.");
+        const value = ok ? (stage === "start" ? "Approved" : "Verified") : "Declined";
+        if (stage === "start") Object.assign(o, { approval: value, approvalBy: by, approvalAt: now(), approvalNote: note });
+        else Object.assign(o, { check: value, checkBy: by, checkAt: now(), checkNote: note });
+        audit(by, stage === "start" ? "Approve order" : "Check finished order", o.id, stage, "", value, note); save(); return { ok: true, value };
+      }
+      case "resubmit": {
+        if (!isBoss(me.role)) return err("Supervisors only");
+        const o = db.orders.find(x => x.id === p.id);
+        if (!o || o.approval !== "Declined" || o.status !== "Assigned") return err("Only a declined order that hasn't started can be sent back.");
+        o.approval = "Pending"; audit(by, "Resubmit order", o.id); save(); return { ok: true };
+      }
       case "assign": {
         const x = p.order || {}; if (me.role === "viewer" || me.role === "operator") return err("You can't create orders.");
         if (["CFS", "ICD"].indexOf(x.terminal) < 0) return err("Pick CFS or ICD for this order.");
@@ -153,11 +171,13 @@
         db.orders.push({ id, customer: x.customer, clerk: x.clerk || "", operator: x.operator || "", equipment: x.equipment || "", machine: x.machine || "",
           truck: x.truck || "", terminal: x.terminal || "",
           containers: (x.containers || []).map(c => ({ no: c.no, size: c.size, commodity: c.commodity || "", ...(c.bags ? { bags: c.bags } : {}), task: c.task, done: false })),
-          status: "Assigned", assigned: now(), assignedBy: by, started: null, comment: "", commentBy: "" });
+          status: "Assigned", assigned: now(), assignedBy: by, started: null, comment: "", commentBy: "",
+          approval: "Pending", approvalBy: "", approvalAt: 0, approvalNote: "", check: "", checkBy: "", checkAt: 0, checkNote: "" });
         audit(by, "Assign order", id, "customer", "", x.customer); save(); return { ok: true, id };
       }
       case "startOrder": {
         const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
+        if ((o.approval || "Approved") !== "Approved") return err("This order is waiting for the Operations Manager's approval.");
         if (!o.started) o.started = now(); o.status = "In progress";
         (p.machines || []).forEach(n => setMachine(n, "In use", "", by)); save(); return { ok: true };
       }

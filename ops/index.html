@@ -136,7 +136,7 @@
     <input id="opPin" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
     <div class="err" id="loginErr"></div>
     <button class="big go" onclick="login()">Sign in</button>
-    <p id="trainHint" class="muted hidden" style="font-size:14px;margin:12px 0 0">Training accounts: Supervisor Trainer, Clerk Amina, Clerk Juma, Admin Trainer, Office TV (dashboard) and the trainee operators. Every PIN is <b>1234</b>.</p>
+    <p id="trainHint" class="muted hidden" style="font-size:14px;margin:12px 0 0">Training accounts: Supervisor Trainer, Manager Trainer (approves orders), Clerk Amina, Clerk Juma, Admin Trainer, Office TV (dashboard) and the trainee operators. Every PIN is <b>1234</b>.</p>
     <a id="trainLink" href="?training" class="muted" style="display:block;margin-top:14px;font-size:14px">🎓 Training mode — practise with sample data (nothing is saved to the real system)</a>
   </section>
 
@@ -500,7 +500,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#2a3a4a;color:var(--text);padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-22a"></script>
+<script src="training.js?v=2026-12-22b"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -573,11 +573,14 @@ async function fillLoginNames() {
 
 const isBoss = r => r === "supervisor" || r === "admin";
 const isAdmin = () => store.get("session")?.role === "admin";
-const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
+const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "manager", "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
 const canManage = u => isAdmin() || u.role === "clerk" || u.role === "operator";
 const canRun = () => ["clerk", "admin"].includes(store.get("session")?.role);   // who runs the timers
 const isWorker = r => r === "operator";            // operators sign in to press Start / Done on their own orders
 const CLERK_TABS = ["orders"];  // the clerk has one screen: his orders, Start / Finish
+const MANAGER_TABS = ["orders", "live", "dash", "ops", "machines"];   // Operations Manager: approves orders, reads the reports
+const isManager = () => ["manager", "admin"].includes(store.get("session")?.role);   // who approves orders
+const approved = x => (x.approval || "Approved") === "Approved";   // orders from before the approval step count as approved
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
 
 // The clerk can time several operators at once: running work orders are kept in "actives"
@@ -1223,7 +1226,8 @@ async function renderOrders() {
 }
 function paintOrderList(orders) {
   const order = { "In progress": 0, "Part done": 1, Assigned: 2, Done: 3, Cancelled: 4 };
-  const list = orders.slice().sort((a, b) => order[a.status] - order[b.status] || b.assigned - a.assigned);
+  const waits = x => isManager() && ((x.status === "Assigned" && x.approval === "Pending") || (x.status === "Done" && !x.check)) ? 0 : 1;
+  const list = orders.slice().sort((a, b) => (store.get("session").role === "manager" ? waits(a) - waits(b) : 0) || order[a.status] - order[b.status] || b.assigned - a.assigned);
   if (store.get("session").role === "clerk") return paintClerkOrders(list);
     $("ordList").innerHTML = list.length ? list.map(x => {
       const done = x.containers.filter(c => c.done).length;
@@ -1233,11 +1237,12 @@ function paintOrderList(orders) {
       return `<details class="job" style="display:block" ${!x.operator && (x.status === "Assigned" || x.status === "Part done") ? "open" : ""}>
         <summary style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;list-style:none">
           <div><b>${esc(x.customer)}</b>${termTag(x)}<br><small class="muted">${x.operator ? esc(x.operator) : "operators not chosen"}${x.clerk ? " · clerk " + esc(x.clerk) : ""} · ${done}/${x.containers.length} containers · ${wait}${x.comment ? " · 💬" : ""}</small></div>
-          <div style="text-align:right"><span class="st ${x.status.split(" ")[0]}">${x.status}</span>${startBtn(x)}</div>
+          <div style="text-align:right"><span class="st ${x.status.split(" ")[0]}">${x.status}</span>${approvalTag(x)}${startBtn(x)}</div>
         </summary>
         <div style="font-size:14px;margin-top:8px" class="muted">${x.id} · ${esc(x.machine ? x.machine + " (" + x.equipment + ")" : x.equipment)}${x.truck ? " · " + esc(x.truck) : ""} · assigned ${clock(x.assigned)} by ${esc(x.assignedBy)}</div>
         ${x.containers.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:6px">
           <span>${c.done ? "✅" : "⬜"} ${esc(c.no)} <small class="muted">${c.size}${cmd(c)}${c.op ? " · 👷 " + esc(c.op) : ""}</small></span><span class="muted">${esc(c.task)}</span></div>`).join("")}
+        ${approvalBox(x)}
         ${commentBox(x)}
         ${teamPicker(x)}
         ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
@@ -1261,11 +1266,12 @@ function paintClerkOrders(list) {
         <div><b style="font-size:18px">${esc(x.customer)}</b>${termTag(x)}<br>
           <small class="muted">🚜 ${esc(x.machine || x.equipment)}${x.truck ? " · " + esc(x.truck) : ""}</small><br>
           <small class="muted">👷 ${x.operator ? esc(x.operator) : "operators not chosen yet"}</small></div>
-        <span class="st ${x.status.split(" ")[0]}" style="align-self:flex-start">${x.status}</span>
+        <span class="st ${x.status.split(" ")[0]}" style="align-self:flex-start">${x.status}${approvalTag(x)}</span>
       </div>
       <div style="margin-top:8px">${left.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:4px">
         <span>⬜ ${esc(c.no)} <small class="muted">${c.size}${cmd(c)}</small>${who[c.no] ? ` <small style="color:var(--go)">→ ${esc(who[c.no])}</small>` : ""}</span><span class="muted">${esc(c.task)}</span></div>`).join("")}
         <small class="muted">${left.length} container${left.length === 1 ? "" : "s"} to do${x.containers.length > left.length ? ` · ${x.containers.length - left.length} done` : ""}</small></div>
+      ${approvalBox(x)}
       ${commentBox(x)}
       ${teamPicker(x)}
     </div>`;
@@ -1340,6 +1346,7 @@ async function saveCrew() {
 function teamPicker(x) {
   const me = store.get("session");
   if (!canRun() || !["Assigned", "In progress", "Part done"].includes(x.status)) return "";
+  if (!approved(x)) return `<p class="muted" style="margin:10px 0 0">${x.approval === "Declined" ? "Declined by the Operations Manager — waiting for the supervisor." : "⏳ Waiting for the Operations Manager's approval before work can start."}</p>`;
   const running = Object.values(getActives()), mine = running.filter(a => a.orderId === x.id);
   const busyOps = new Set(running.flatMap(teamOps)), busyMs = new Set(running.flatMap(teamMachines));
   const machines = store.get("machines", []);
@@ -1596,9 +1603,52 @@ async function assignOrder() {
     if (!r.ok) return $("oErr").textContent = r.error;
     $("oErr").textContent = ""; draft = []; $("oTruck").value = ""; $("oCommodity").value = "";
     document.querySelectorAll(".oM:checked,.oO:checked").forEach(b => b.checked = false); paintOperatorPicker();
-    toast(`Order ${r.id} assigned to ${order.operator || order.clerk}.`);
+    toast(`Order ${r.id} assigned to ${order.operator || order.clerk} — it starts once the Operations Manager approves it.`);
     renderOrders();
   } catch { $("oErr").textContent = "No connection — try again."; }
+}
+
+// ---- Operations Manager: approve before work, check after ----
+function approvalTag(x) {
+  const t = x.approval === "Pending" ? ["⏳ To approve", "var(--wait)"] : x.approval === "Declined" ? ["✗ Declined", "var(--stop)"]
+    : x.check === "Verified" ? ["✓ Checked", "var(--go)"] : x.check === "Declined" ? ["✗ Check declined", "var(--stop)"]
+    : x.status === "Done" && x.approvalBy ? ["⏳ To check", "var(--wait)"] : null;
+  return t ? `<br><small style="color:${t[1]};font-weight:600">${t[0]}</small>` : "";
+}
+function approvalBox(x) {
+  const line = (label, v, by, at, note, bad) => v && by ? `<div style="margin-top:10px;padding:10px;border-radius:10px;background:var(--card);border-left:3px solid ${bad ? "var(--stop)" : "var(--go)"};font-size:14px">
+    <b>${label}:</b> ${esc(v)} by ${esc(by)}${at ? " · " + nice(at) + " " + clock(at) : ""}${note ? `<br>${bad ? "Reason" : "Note"}: ${esc(note)}` : ""}</div>` : "";
+  let html = line("Before work", x.approval, x.approvalBy, x.approvalAt, x.approvalNote, x.approval === "Declined")
+           + line("After work", x.check, x.checkBy, x.checkAt, x.checkNote, x.check === "Declined");
+  const role = store.get("session")?.role;
+  const stage = x.status === "Assigned" && x.approval === "Pending" ? "start" : x.status === "Done" && !x.check && approved(x) ? "done" : "";
+  if (isManager() && stage) html += `<div style="margin-top:10px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px">
+    <b style="font-size:15px">${stage === "start" ? "Approve this order before work starts?" : "Check the finished work and its times"}</b>
+    <textarea id="ap-${x.id}" rows="2" style="width:100%;box-sizing:border-box;margin-top:6px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit"
+      placeholder="Reason (needed if you decline)"></textarea>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button class="big go" style="margin:0;padding:12px" onclick="decide('${x.id}','${stage}','Approved')">✓ ${stage === "start" ? "Approve" : "Verify"}</button>
+      <button class="big stop" style="margin:0;padding:12px" onclick="decide('${x.id}','${stage}','Declined')">✗ Decline</button>
+    </div></div>`;
+  if (x.approval === "Declined" && x.status === "Assigned" && isBoss(role)) html += `<button class="chip" style="margin-top:10px" onclick="resubmit('${x.id}')">↩ Send back to the Operations Manager</button>`;
+  return html;
+}
+async function decide(id, stage, decision) {
+  const note = $("ap-" + id).value.trim();
+  if (decision === "Declined" && note.length < 3) { $("ap-" + id).focus(); return toast("Write why you are declining."); }
+  try {
+    const r = await api("approve", { id, stage, decision, note });
+    if (!r.ok) return toast(r.error);
+    toast(decision === "Approved" ? (stage === "start" ? "Approved — the clerk and operators can start it." : "Checked and verified.") : "Declined — everyone on the order can see your reason.");
+    renderOrders();
+  } catch { toast("No connection — try again."); }
+}
+async function resubmit(id) {
+  try {
+    const r = await api("resubmit", { id });
+    if (!r.ok) return toast(r.error);
+    toast("Sent back to the Operations Manager."); renderOrders();
+  } catch { toast("No connection — try again."); }
 }
 
 // ---- Clerk's comment on a work order (the supervisor sees it; every change goes to the Audit tab) ----
@@ -2491,7 +2541,7 @@ function route() {
   if (s.mustChange) { setCpMode(false); show("changePin"); return $("newPin1").focus(); }
   document.querySelectorAll(".pin-btn").forEach(b => b.classList.toggle("hidden", s.role === "viewer"));   // shared office TV account keeps its PIN
   if (isDesk(s.role) && a) { show("running"); return renderRunning(a); }
-  if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk") {
+  if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk" || s.role === "manager") {
     show("super");
     document.querySelectorAll(".admin-only").forEach(b => b.classList.toggle("hidden", s.role !== "admin"));
     document.querySelectorAll(".boss-only").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role)));
@@ -2500,15 +2550,18 @@ function route() {
     document.querySelectorAll(".no-clerk").forEach(b => b.classList.toggle("boss-hide", s.role === "clerk"));
     $("ordTitle").textContent = s.role === "clerk" ? "Your orders" : "Orders";
     $("supTabs").classList.toggle("boss-hide", s.role === "clerk");
-    $("ordSub").textContent = s.role === "clerk" ? "Orders the supervisor gave you — pick the operator, then Start" : "Open orders, plus finished ones from the last 7 days";
+    $("ordSub").textContent = s.role === "clerk" ? "Orders the supervisor gave you — pick the operator, then Start"
+      : s.role === "manager" ? "Approve each new order before work starts, and check finished ones" : "Open orders, plus finished ones from the last 7 days";
     // Viewers (office TV, managers) only get the dashboard
     document.querySelectorAll("#supTabs button").forEach(b => {
       if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash");
       else if (s.role === "clerk") b.classList.toggle("hidden", !CLERK_TABS.includes(b.dataset.tab));
+      else if (s.role === "manager") b.classList.toggle("hidden", !MANAGER_TABS.includes(b.dataset.tab));
       // Supervisor/admin: show every tab again — a clerk may have used this phone before
       else b.classList.toggle("hidden", b.classList.contains("admin-only") && s.role !== "admin");
     });
     if (s.role === "clerk" && !CLERK_TABS.includes(supTab)) supTab = "orders";
+    if (s.role === "manager" && !MANAGER_TABS.includes(supTab)) supTab = "orders";
     if (s.role === "viewer" || wantTV) supTab = "dash";
     if (supTab === "records" && s.role !== "admin") supTab = "orders";
     setTab(supTab);
@@ -2528,7 +2581,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-22a";
+const APP_VERSION = "2026-12-22b";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
