@@ -184,6 +184,7 @@
       </div>
       <div id="todayList"></div>
     </div>
+    <button class="big ghost note-btn" onclick="toggleNotes()">🔔 Turn on notifications</button>
     <button class="big ghost pin-btn" onclick="openChangePin()">🔑 Change my PIN</button>
     <button class="big ghost" onclick="logout()">Sign out</button>
   </section>
@@ -492,6 +493,7 @@
       <div id="userList"></div>
     </div>
 
+    <button class="big ghost note-btn" onclick="toggleNotes()">🔔 Turn on notifications</button>
     <button class="big ghost pin-btn" onclick="openChangePin()">🔑 Change my PIN</button>
     <button class="big ghost" onclick="logout()">Sign out</button>
   </section>
@@ -500,7 +502,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#2a3a4a;color:var(--text);padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-22c"></script>
+<script src="training.js?v=2026-12-22d"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -699,7 +701,7 @@ async function login() {
   store.set("session", { name, pin, role, mustChange, loginAt: Date.now() });
   const creds = store.get("creds", {}); creds[name] = pin; store.set("creds", creds);
   $("opPin").value = ""; $("loginErr").textContent = "";
-  route(); sync();
+  route(); sync(); noteKeyFor(name);
 }
 // ---- Change PIN: forced at first sign-in (PIN given by someone else), or chosen any time
 // from "Change my PIN". The voluntary change asks for the current PIN first, so nobody can
@@ -2540,6 +2542,7 @@ function route() {
   if (!s) { fillLoginNames(); return show("login"); }
   if (s.mustChange) { setCpMode(false); show("changePin"); return $("newPin1").focus(); }
   document.querySelectorAll(".pin-btn").forEach(b => b.classList.toggle("hidden", s.role === "viewer"));   // shared office TV account keeps its PIN
+  paintNoteBtn();
   if (isDesk(s.role) && a) { show("running"); return renderRunning(a); }
   if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk" || s.role === "manager") {
     show("super");
@@ -2573,6 +2576,75 @@ function route() {
   show("newJob"); renderNewJob();
 }
 
+// ---- Phone notifications ----
+// Free, with no extra account or service: while the app is open (or in the background) the phone asks the
+// Sheet every 30 seconds (every minute when hidden) for news meant for this person, and shows it as a phone
+// notification. The phone keeps a key for the last person who turned notifications on, or signed in after them,
+// so news still arrives after the 5-minute sign-out. When the app is fully closed, news waits until it is opened.
+const NOTE_OK = "Notification" in window && "serviceWorker" in navigator;
+let swReg = null, notePolling = false, lastNotePoll = 0;
+if (NOTE_OK) navigator.serviceWorker.register("sw.js").then(r => { swReg = r; }).catch(() => {});
+function paintNoteBtn() {
+  const s = store.get("session"), n = store.get("notify");
+  const on = !!(s && n && n.name === s.name && NOTE_OK && Notification.permission === "granted");
+  document.querySelectorAll(".note-btn").forEach(b => {
+    b.classList.toggle("hidden", !s || s.role === "viewer");
+    b.textContent = on ? "🔕 Turn off notifications on this phone" : "🔔 Turn on notifications";
+  });
+}
+async function toggleNotes() {
+  const s = store.get("session"), n = store.get("notify"); if (!s) return;
+  if (n && n.name === s.name && NOTE_OK && Notification.permission === "granted") {
+    store.del("notify"); paintNoteBtn(); return toast("Notifications are off on this phone.");
+  }
+  if (!NOTE_OK) return toast(/iPhone|iPad/.test(navigator.userAgent)
+    ? "On iPhone, first add the app to the Home Screen (Share, then Add to Home Screen) and open it from there."
+    : "This browser can't show notifications. Try Chrome.");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") return toast("Notifications are blocked. Allow them for this site in the browser's settings.");
+  if (await noteKeyFor(s.name, true)) {
+    toast("Notifications are on for " + s.name + " on this phone.");
+    showNote("Notifications are on", "You'll get news about your work orders here.");
+  }
+}
+// Gets a key for this person. Without "force" it only acts when this phone already has notifications on for someone else.
+async function noteKeyFor(name, force) {
+  const n = store.get("notify");
+  if (!NOTE_OK || Notification.permission !== "granted" || (!force && (!n || n.name === name))) return false;
+  try {
+    const r = await api("notifyKey", { old: n ? n.key : "" });
+    if (!r.ok) { toast(r.error); return false; }
+    store.set("notify", { key: r.key, name, since: r.now }); paintNoteBtn(); return true;
+  } catch { toast("No connection. Notifications will turn on when you try again with signal."); return false; }
+}
+function showNote(title, body, tag) {
+  const opts = { body, icon: "../icons/icon-192.png", badge: "../icons/icon-192.png", tag: tag || undefined, renotify: !!tag,
+    data: { url: location.pathname + (TRAIN ? "?training" : "") } };
+  if (TRAIN) title = "TRAINING · " + title;
+  if (swReg) swReg.showNotification(title, opts).catch(() => {});
+  else try { new Notification(title, opts); } catch {}
+}
+async function pollNotes() {
+  const n = store.get("notify");
+  if (!n || notePolling || !navigator.onLine || !NOTE_OK || Notification.permission !== "granted") return;
+  notePolling = true; lastNotePoll = Date.now();
+  try {
+    const r = TRAIN ? window.ZCL_TRAIN.updates(n.key, n.since)
+      : await (await fetch(API + "?action=updates&key=" + encodeURIComponent(n.key) + "&since=" + n.since, { cache: "no-store" })).json();
+    if (!r.ok) { store.del("notify"); paintNoteBtn(); return; }
+    if (!r.items.length) return;
+    r.items.forEach(it => showNote(it.order ? "Order " + it.order : "ZCL Work Orders", it.msg, it.order || undefined));
+    store.set("notify", Object.assign(n, { since: Math.max(...r.items.map(i => i.at)) }));
+    const s = store.get("session");   // bring the screen up to date with the news
+    if (s && s.name === n.name) {
+      if (!$("super").classList.contains("hidden")) refreshSuper();
+      else if (!$("newJob").classList.contains("hidden")) loadMyOrders();
+    }
+  } catch {} finally { notePolling = false; }
+}
+setInterval(() => { if (!document.hidden || Date.now() - lastNotePoll > 55000) pollNotes(); }, 30000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNotes(); });
+
 // ---- Start ----
 if (TRAIN) { $("trainBar").classList.remove("hidden"); $("trainHint").classList.remove("hidden"); $("trainLink").classList.add("hidden"); document.title = "TRAINING · " + document.title; }
 chips($("taskChips"), TASKS, task, v => { task = v; otherBox("taskOther", v); });
@@ -2581,7 +2653,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-22c";
+const APP_VERSION = "2026-12-22d";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

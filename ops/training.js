@@ -49,6 +49,15 @@
   save();
 
   const find = n => db.users.find(u => u.name === n);
+  // Phone notifications, as the real Sheet does them: one note per person per change, read with a device key
+  db.notes = db.notes || []; db.devices = db.devices || {};
+  function notify(to, orderId, msg, from) {
+    const names = [];
+    to.forEach(v => ops(v).forEach(n => { if (n !== from && !names.includes(n)) names.push(n); }));
+    names.forEach(n => db.notes.push({ at: now(), to: n, order: orderId || "", msg, from: from || "" }));
+    db.notes = db.notes.slice(-300);
+  }
+  const managers = () => db.users.filter(u => u.active && u.role === "manager").map(u => u.name);
   const audit = (by, action, record, field, oldV, newV, reason) => db.audit.push([now(), by, action, record, field || "", oldV ?? "", newV ?? "", reason || ""]);
   const isBoss = r => r === "supervisor" || r === "admin";
   const err = e => ({ ok: false, error: e });
@@ -71,12 +80,17 @@
       if (!me || !me.active) return err("Unknown or inactive account.");
       // Operators sign in too. One who never chose a PIN starts with 1234 and must change it.
       if (String(p.pin) !== String(me.pin || (me.role === "operator" ? "1234" : ""))) return err("Wrong PIN.");
-      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "live", "submit"].indexOf(action) < 0) return err("Operators can only work their own orders.");
+      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
     }
     const by = me ? me.name : "";
     switch (action) {
       case "login": return { ok: true, role: me.role, mustChange: !!me.mustChange || (me.role === "operator" && !me.pin) };
       case "changePin": me.pin = String(p.newPin); me.mustChange = false; audit(by, "Change PIN", by); return { ok: true };
+      case "notifyKey": {
+        if (p.old) delete db.devices[p.old];
+        const key = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+        db.devices[key] = by; save(); return { ok: true, key, now: now() };
+      }
 
       case "listUsers": return { ok: true, users: db.users.map(u => ({ name: u.name, role: u.role, active: u.active, clerk: u.clerk || "", kind: u.kind || "" })) };
       case "saveUser": {
@@ -159,13 +173,20 @@
         const value = ok ? (stage === "start" ? "Approved" : "Verified") : "Declined";
         if (stage === "start") Object.assign(o, { approval: value, approvalBy: by, approvalAt: now(), approvalNote: note });
         else Object.assign(o, { check: value, checkBy: by, checkAt: now(), checkNote: note });
-        audit(by, stage === "start" ? "Approve order" : "Check finished order", o.id, stage, "", value, note); save(); return { ok: true, value };
+        audit(by, stage === "start" ? "Approve order" : "Check finished order", o.id, stage, "", value, note);
+        const what = "order " + o.id + " (" + o.customer + ")";
+        if (stage === "start" && ok) notify([o.assignedBy, o.clerk, o.operator], o.id, by + " approved " + what + ". Work can start.", by);
+        else if (stage === "start") notify([o.assignedBy], o.id, by + " declined " + what + ": " + note, by);
+        else if (ok) notify([o.assignedBy, o.clerk, o.operator], o.id, by + " verified the times on " + what + ".", by);
+        else notify([o.assignedBy, o.clerk], o.id, by + " declined the times on " + what + ": " + note, by);
+        save(); return { ok: true, value };
       }
       case "resubmit": {
         if (!isBoss(me.role)) return err("Supervisors only");
         const o = db.orders.find(x => x.id === p.id);
         if (!o || o.approval !== "Declined" || o.status !== "Assigned") return err("Only a declined order that hasn't started can be sent back.");
-        o.approval = "Pending"; audit(by, "Resubmit order", o.id); save(); return { ok: true };
+        o.approval = "Pending"; audit(by, "Resubmit order", o.id);
+        notify(managers(), o.id, by + " sent order " + o.id + " (" + o.customer + ") back for your approval.", by); save(); return { ok: true };
       }
       case "assign": {
         const x = p.order || {}; if (me.role === "viewer" || me.role === "operator") return err("You can't create orders.");
@@ -176,15 +197,27 @@
           containers: (x.containers || []).map(c => ({ no: c.no, size: c.size, commodity: c.commodity || "", ...(c.bags ? { bags: c.bags } : {}), task: c.task, done: false })),
           status: "Assigned", assigned: now(), assignedBy: by, started: null, comment: "", commentBy: "",
           approval: "Pending", approvalBy: "", approvalAt: 0, approvalNote: "", check: "", checkBy: "", checkAt: 0, checkNote: "" });
-        audit(by, "Assign order", id, "customer", "", x.customer); save(); return { ok: true, id };
+        audit(by, "Assign order", id, "customer", "", x.customer);
+        notify(managers(), id, "New order " + id + " for " + x.customer + " is waiting for your approval (from " + by + ").", by);
+        save(); return { ok: true, id };
       }
       case "startOrder": {
         const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
         if ((o.approval || "Approved") !== "Approved") return err("This order is waiting for the Operations Manager's approval.");
-        if (!o.started) o.started = now(); o.status = "In progress";
+        if (!o.started) { o.started = now(); notify([o.assignedBy, o.clerk], o.id, by + " began order " + o.id + " (" + o.customer + ").", by); }
+        o.status = "In progress";
         (p.machines || []).forEach(n => setMachine(n, "In use", "", by)); save(); return { ok: true };
       }
-      case "setOperator": { const o = db.orders.find(x => x.id === p.id); if (o) { o.operator = p.operator; save(); } return { ok: true }; }
+      case "setOperator": {
+        const o = db.orders.find(x => x.id === p.id);
+        if (o) {
+          const added = ops(p.operator).filter(n => !ops(o.operator).includes(n));
+          o.operator = p.operator;
+          if ((o.approval || "Approved") === "Approved") notify(added, o.id, "You have a new order: " + o.id + " (" + o.customer + "). Open the app and press Begin when you start.", by);
+          save();
+        }
+        return { ok: true };
+      }
       case "orderComment": {
         const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
         audit(by, "Comment", o.id, "comment", o.comment, p.comment);
@@ -210,7 +243,8 @@
           if (o) { (j.containers || []).forEach(c => { const k = o.containers.find(x => x.no === c.no); if (k) k.done = true; }); }
           const broke = /breakdown/i.test(j.delay || "");
           ops(j.machine).forEach(n => { if (!Object.values(db.live).some(a => a && a.id !== j.id && ops(a.machine).includes(n))) setMachine(n, broke ? "Breakdown" : "Available", broke ? "Reported at finish" : "", j.by || by); });
-          if (o) restatus(o);
+          if (o) { const was = o.status; restatus(o);
+            if (o.status === "Done" && was !== "Done") notify(managers().concat([o.assignedBy]), o.id, "Order " + o.id + " for " + o.customer + " is finished. The Operations Manager checks the times.", ""); }
         });
         (p.shifts || []).forEach(s => { if (!db.shifts.some(x => x.id === s.id)) db.shifts.push(s); saved.shifts.push(s.id); });
         save(); return { ok: true, saved };
@@ -236,6 +270,11 @@
   window.ZCL_TRAIN = {
     api: async (action, payload) => { const r = api(action, payload || {}); save(); return JSON.parse(JSON.stringify(r)); },
     names: () => db.users.filter(u => u.active).map(u => u.name),
+    updates(key, since) {   // what the phone's 30-second check gets
+      const name = db.devices[key], u = name && find(name);
+      if (!u || !u.active) return { ok: false, error: "Turn notifications on again." };
+      return { ok: true, items: db.notes.filter(n => n.to === name && n.at > since).slice(-10) };
+    },
     people: () => db.users.filter(u => u.active && u.role !== "operator").map(u => ({ name: u.name, role: u.role })),
     reset() {   // wipe practice data and the training copies of sign-ins, timers and saved work
       Object.keys(localStorage).filter(k => k.startsWith("train:")).forEach(k => localStorage.removeItem(k));
