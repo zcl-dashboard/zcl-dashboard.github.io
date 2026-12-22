@@ -663,9 +663,9 @@ async function renderUsers() {
         <button class="chip" onclick="toggleUser(${i})">${u.active ? "Deactivate" : "Activate"}</button>` : `<small class="muted">admin only</small>`}
       </div>
     </div>`; };
-  $("userList").innerHTML = ["admin", "supervisor", "clerk", "operator", "viewer"].map(role => {
+  $("userList").innerHTML = ["admin", "manager", "supervisor", "clerk", "operator", "viewer"].map(role => {
     const list = serverUsers.filter(u => u.role === role);
-    return `<div class="role-h">${role}s · ${list.filter(u => u.active).length} active</div>` +
+    return `<div class="role-h">${role === "manager" ? "operations manager" : role}s · ${list.filter(u => u.active).length} active</div>` +
       (list.length ? list.map(row).join("") : `<p class="muted" style="margin:4px 0">None yet.</p>`);
   }).join("");
 }
