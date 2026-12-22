@@ -136,7 +136,7 @@
     <input id="opPin" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
     <div class="err" id="loginErr"></div>
     <button class="big go" onclick="login()">Sign in</button>
-    <p id="trainHint" class="muted hidden" style="font-size:14px;margin:12px 0 0">Training accounts: Supervisor Trainer, Clerk Amina, Clerk Juma, Admin Trainer and Office TV (dashboard). Every PIN is <b>1234</b>.</p>
+    <p id="trainHint" class="muted hidden" style="font-size:14px;margin:12px 0 0">Training accounts: Supervisor Trainer, Clerk Amina, Clerk Juma, Admin Trainer, Office TV (dashboard) and the trainee operators. Every PIN is <b>1234</b>.</p>
     <a id="trainLink" href="?training" class="muted" style="display:block;margin-top:14px;font-size:14px">🎓 Training mode — practise with sample data (nothing is saved to the real system)</a>
   </section>
 
@@ -190,7 +190,7 @@
 
   <!-- RUNNING -->
   <section id="running" class="hidden">
-  <button class="big ghost" style="margin-top:0" onclick="backToDesk()">← All work (timer keeps running)</button>
+  <button class="big ghost" id="backBtn" style="margin-top:0" onclick="backToDesk()">← All work (timer keeps running)</button>
   <div class="card">
     <div class="center muted" id="runInfo"></div>
     <div class="center muted" style="margin-top:8px">Work order time</div>
@@ -500,7 +500,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#2a3a4a;color:var(--text);padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-16a"></script>
+<script src="training.js?v=2026-12-22a"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -576,7 +576,7 @@ const isAdmin = () => store.get("session")?.role === "admin";
 const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
 const canManage = u => isAdmin() || u.role === "clerk" || u.role === "operator";
 const canRun = () => ["clerk", "admin"].includes(store.get("session")?.role);   // who runs the timers
-const isWorker = r => r === "operator";            // operators no longer sign in (kept for old phones)
+const isWorker = r => r === "operator";            // operators sign in to press Start / Done on their own orders
 const CLERK_TABS = ["orders"];  // the clerk has one screen: his orders, Start / Finish
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
 
@@ -604,7 +604,7 @@ const fitsMachine = (u, type) => !OP_KINDS[type] || !u.kind || u.kind === type;
 function pickRole(v) {
   newRole = v; pickKind(OP_KINDS[newKind]);
   chips($("roleChips"), roleList(), newRole, pickRole);
-  $("pinBox").classList.toggle("hidden", v === "operator");
+  $("pinBox").classList.remove("hidden");   // operators sign in too, so everyone has a PIN
   $("clerkBox").classList.toggle("hidden", v !== "operator");
   const keep = $("uClerk").value;
   $("uClerk").innerHTML = `<option value="">— not assigned yet —</option>` + serverUsers
@@ -614,24 +614,24 @@ function pickRole(v) {
 async function saveUser() {
   const name = $("uName").value.trim().replace(/\s+/g, " "), pin = $("uPin").value.trim(), clerk = $("uClerk").value;
   if (name.length < 3) return $("uErr").textContent = "Enter the full name.";
-  if (newRole !== "operator" && pin && !/^\d{4,6}$/.test(pin)) return $("uErr").textContent = "PIN must be 4–6 digits (or leave it blank for 1234).";
+  if (pin && !/^\d{4,6}$/.test(pin)) return $("uErr").textContent = "PIN must be 4–6 digits (or leave it blank for 1234).";
   const existing = serverUsers.find(u => u.name.toLowerCase() === name.toLowerCase());
   if (existing && !armOrConfirm($("uSave"), `Tap again to update ${existing.name}`)) return;
   $("uErr").textContent = "Saving…";
   try {
-    const r = await api("saveUser", { user: { name, pin: newRole === "operator" ? "" : pin, role: newRole, clerk: newRole === "operator" ? clerk : "", kind: newRole === "operator" ? newKind : "" } });
+    const r = await api("saveUser", { user: { name, pin, role: newRole, clerk: newRole === "operator" ? clerk : "", kind: newRole === "operator" ? newKind : "" } });
     if (!r.ok) return $("uErr").textContent = r.error;
     $("uErr").textContent = ""; $("uSave").textContent = "+ Save account"; $("uName").value = ""; $("uPin").value = "";
-    toast(r.updated ? `${name} updated${pin ? " — they'll choose a new PIN at next sign-in" : ""}.` : newRole === "operator" ? `${name} added${clerk ? " to " + clerk + "'s crew" : ""}.`
-      : `${name} can sign in with PIN ${pin ? "you set" : "1234"} — they'll be asked to change it.`);
+    toast(r.updated ? `${name} updated${pin ? " — they'll choose a new PIN at next sign-in" : ""}.`
+      : `${name} ${newRole === "operator" && clerk ? "added to " + clerk + "'s crew and " : ""}can sign in with PIN ${pin ? "you set" : "1234"} — they'll be asked to change it.`);
     renderUsers();
   } catch { $("uErr").textContent = "No connection — try again."; }
 }
 function editUser(i) {
   const u = serverUsers[i];
   $("uName").value = u.name; $("uPin").value = ""; if (u.kind) newKind = u.kind; pickRole(u.role); $("uClerk").value = u.clerk || "";
-  if (u.role !== "operator") $("uPin").focus();
-  toast(u.role === "operator" ? `Change ${u.name}'s clerk or role, then Save.` : `Set a new PIN and/or role for ${u.name}, then Save.`);
+  $("uPin").focus();
+  toast(u.role === "operator" ? `Change ${u.name}'s clerk, or set a new PIN, then Save.` : `Set a new PIN and/or role for ${u.name}, then Save.`);
 }
 async function toggleUser(i) {
   const u = serverUsers[i];
@@ -842,9 +842,38 @@ function paintMyOrders() {
           <small class="muted">${esc(o.equipment)}${o.truck ? " · " + esc(o.truck) : ""} · assigned ${clock(o.assigned)}</small></div>
         <span class="st ${o.status.split(" ")[0]}">${o.status}</span>
       </div>
-      <button class="big go" style="margin-top:12px;padding:16px" onclick="beginWork('${o.id}')">▶ Begin</button>
+      ${names(o.machine).length > 1 ? `<label>Your machine</label><select id="opm-${o.id}"><option value="">— pick the machine you are on —</option>${names(o.machine).map(n => `<option>${esc(n)}</option>`).join("")}</select>` : ""}
+      <button class="big go" style="margin-top:12px;padding:16px" onclick="opBegin('${o.id}')">▶ Begin</button>
     </div>`;
   }).join("") : `<p class="muted">No orders assigned to you right now. Ask the data clerk, then tap ↻ Refresh.</p>`;
+}
+
+// Operator on his own phone: ▶ Begin starts his own timer on an order given to him
+function opBegin(orderId) {
+  const s = store.get("session"), list = store.get("myOrders", []), o = list.find(x => x.id === orderId);
+  if (!o) return toast("Order not found — tap ↻ Refresh.");
+  if (Object.keys(getActives()).length) return toast("Finish your running work order first.");
+  const om = names(o.machine), ms = om.length > 1 ? [$("opm-" + o.id).value].filter(Boolean) : om;
+  if (om.length > 1 && !ms.length) return toast("Pick the machine you are on.");
+  const plan = o.containers.filter(c => !c.done && (!c.op || c.op === s.name));
+  if (!plan.length) return toast("Nothing left on this order — tap ↻ Refresh.");
+  startTeam(o, [s.name], ms, plan, plan.some(c => c.op === s.name));
+  o.status = "In progress"; store.set("myOrders", list);
+  route();
+}
+// Clerk: put the ticked operators on the order so it shows on their own phones (they press ▶ Begin there)
+async function sendToPhone(orderId) {
+  const orders = store.get("deskOrders", []), o = orders.find(x => x.id === orderId);
+  if (!o) return toast("Order not found — tap ↻ Refresh.");
+  const ops = ticked("tm-" + o.id);
+  if (!ops.length) return toast("Tick the operator(s) first.");
+  const all = [...new Set([...names(o.operator), ...ops])].join(", ");
+  try {
+    const r = await api("setOperator", { id: o.id, operator: all });
+    if (!r.ok) return toast(r.error);
+    o.operator = all; store.set("deskOrders", orders);
+    toast(`Sent to ${ops.join(", ")} — they press ▶ Begin on their own phone.`); route();
+  } catch { toast("No connection — try again."); }
 }
 
 // A team = the operator(s) and machine(s) the clerk ticked on the order card.
@@ -1024,6 +1053,10 @@ function finishWork() {
     o.status = others ? "In progress" : o.containers.some(c => !c.done) ? "Part done" : "Done";
     return o;
   }));
+  store.set("myOrders", store.get("myOrders", []).map(o => {
+    if (o.id === a.orderId) o.containers.forEach(c => { if (a.containers.some(x => x.no === c.no)) c.done = true; });
+    return o;
+  }).filter(o => o.containers.some(c => !c.done)));
   delete a.plan;
   // One record per operator: each is credited with the team's containers. Reports count a container once
   // for the yard totals (same container + same start time = one container).
@@ -1062,7 +1095,8 @@ function renderNewJob() {
 }
 function renderRunning(a) {
   // Clerks may only work the containers the supervisor put on the order
-  $("extraCtr").classList.toggle("hidden", store.get("session")?.role === "clerk");
+  $("extraCtr").classList.toggle("hidden", ["clerk", "operator"].includes(store.get("session")?.role));
+  $("backBtn").classList.toggle("hidden", isWorker(store.get("session")?.role));
   $("runInfo").innerHTML = `<b style="font-size:20px;color:var(--text)">${esc(a.operator)}</b><br>${esc(a.customer || a.task)} · 🚜 ${esc(a.machine || a.equipment)}${a.truck ? " · " + esc(a.truck) : ""}` +
     (a.comment ? `<div style="margin-top:8px;color:var(--text);font-size:14px">💬 ${esc(a.comment)}</div>` : "");
   const plan = a.plan || [];
@@ -1332,6 +1366,8 @@ function teamPicker(x) {
       !m.down && !m.busy && (pre || freeMs.length === 1), m.down || m.busy ? "disabled" : "")).join("") : ""}
     ${pre && (freeOps.length > 1 || freeMs.length > 1) ? `<small class="muted">Tick all = one team works the whole order. Tick some, start, then start another team with the rest.</small>` : ""}
     <button class="big go" style="margin-top:10px;padding:16px" onclick="beginWork('${x.id}')">▶ ${mine.length ? "Start another team" : "Start"}</button>
+    <button class="big ghost" style="margin-top:8px;padding:12px" onclick="sendToPhone('${x.id}')">📲 Send to operator's phone</button>
+    <small class="muted">The operator then presses ▶ Begin and each container's Start / Done himself, as the work happens.</small>
   </div>` + perContainer(x, freeOps, freeMs.map(m => m.n), takenNos);
 }
 
@@ -2479,6 +2515,7 @@ function route() {
     if (wantTV) { wantTV = false; toggleTV(true); }
     return;
   }
+  if (!a && isWorker(s.role) && Object.keys(getActives()).length) { store.set("open", Object.keys(getActives())[0]); return route(); }
   if (a) { show("running"); return renderRunning(a); }
   show("newJob"); renderNewJob();
 }
@@ -2491,7 +2528,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-16a";
+const APP_VERSION = "2026-12-22a";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

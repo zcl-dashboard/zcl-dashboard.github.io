@@ -2,7 +2,7 @@
  * Active only when the page is opened with ?training (e.g. zcl-dashboard.github.io/ops/?training).
  * It stands in for the Google Sheet: every sign-in, order, timer and report stays in this browser only,
  * under its own storage keys, so nothing reaches the real system and the real app on the same phone is untouched.
- * All people, customers and containers below are made up. Every training PIN is 1234. */
+ * All people, customers and containers below are made up. Every training PIN is 1234 (operators choose their own at first sign-in). */
 (function () {
   if (!/[?&]training\b/.test(location.search)) return;
 
@@ -66,11 +66,13 @@
     const me = find(p.name);
     if (action !== "names") {
       if (!me || !me.active) return err("Unknown or inactive account.");
-      if (me.role !== "operator" && String(p.pin) !== String(me.pin)) return err("Wrong PIN.");
+      // Operators sign in too. One who never chose a PIN starts with 1234 and must change it.
+      if (String(p.pin) !== String(me.pin || (me.role === "operator" ? "1234" : ""))) return err("Wrong PIN.");
+      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "live", "submit"].indexOf(action) < 0) return err("Operators can only work their own orders.");
     }
     const by = me ? me.name : "";
     switch (action) {
-      case "login": return { ok: true, role: me.role, mustChange: !!me.mustChange };
+      case "login": return { ok: true, role: me.role, mustChange: !!me.mustChange || (me.role === "operator" && !me.pin) };
       case "changePin": me.pin = String(p.newPin); me.mustChange = false; audit(by, "Change PIN", by); return { ok: true };
 
       case "listUsers": return { ok: true, users: db.users.map(u => ({ name: u.name, role: u.role, active: u.active, clerk: u.clerk || "", kind: u.kind || "" })) };
@@ -81,11 +83,11 @@
         if (ex) {
           if (me.role !== "admin" && !["operator", "clerk"].includes(ex.role)) return err("Only an admin can change that account.");
           ex.role = x.role; ex.clerk = x.clerk || ""; ex.kind = x.kind || "";
-          if (x.pin) { ex.pin = x.pin; ex.mustChange = true; }
+          if (x.pin) { ex.pin = x.pin; ex.mustChange = true; }   // operators too: a PIN set here is temporary
           audit(by, "Edit account", ex.name, "role", "", x.role); save(); return { ok: true, updated: true };
         }
-        db.users.push({ name: x.name, role: x.role, pin: x.role === "operator" ? "" : (x.pin || "1234"), active: true,
-          mustChange: x.role !== "operator", clerk: x.clerk || "", kind: x.kind || "" });
+        db.users.push({ name: x.name, role: x.role, pin: x.pin || "1234", active: true,
+          mustChange: true, clerk: x.clerk || "", kind: x.kind || "" });
         audit(by, "Add account", x.name, "role", "", x.role); save(); return { ok: true, updated: false };
       }
       case "toggleUser": {
@@ -210,7 +212,7 @@
 
   window.ZCL_TRAIN = {
     api: async (action, payload) => { const r = api(action, payload || {}); save(); return JSON.parse(JSON.stringify(r)); },
-    names: () => db.users.filter(u => u.active && u.role !== "operator").map(u => u.name),
+    names: () => db.users.filter(u => u.active).map(u => u.name),
     people: () => db.users.filter(u => u.active && u.role !== "operator").map(u => ({ name: u.name, role: u.role })),
     reset() {   // wipe practice data and the training copies of sign-ins, timers and saved work
       Object.keys(localStorage).filter(k => k.startsWith("train:")).forEach(k => localStorage.removeItem(k));
