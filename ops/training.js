@@ -43,7 +43,10 @@
       audit: [[start, "Supervisor Trainer", "Training", "Practice data", "", "", "", "Training session started"]]
     };
   }
-  let db = load() || seed(); save();
+  let db = load() || seed();
+  // Practice data saved before an update keeps working; any training account added since is topped up
+  seed().users.forEach(u => { if (!db.users.some(x => x.name === u.name)) db.users.push(u); });
+  save();
 
   const find = n => db.users.find(u => u.name === n);
   const audit = (by, action, record, field, oldV, newV, reason) => db.audit.push([now(), by, action, record, field || "", oldV ?? "", newV ?? "", reason || ""]);
