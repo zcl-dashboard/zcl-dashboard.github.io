@@ -42,7 +42,7 @@
   .pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--muted); }
   .pill.sync { background: #3b2d0c; color: var(--brand); }
   .hidden, .boss-hide { display: none !important; }   /* boss-hide: supervisor-only cards, separate from tab switching */
-  .tabs { position: sticky; top: 0; z-index: 5; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px;
+  .tabs { position: sticky; top: 0; z-index: 5; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: 4px; overflow-x: auto;
     background: var(--bg); padding: 6px 0 12px; }
   .tabs button { padding: 10px 2px; font-size: 12px; border-radius: 10px; border: 1px solid var(--line);
     background: var(--card); color: var(--muted); }
@@ -102,6 +102,11 @@
   .tl-key { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin: 4px 0 8px; }
   .tl-key i { display: inline-block; width: 14px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
   @media (max-width: 560px) { .tl-row { grid-template-columns: 92px minmax(0, 1fr); } .tl-axis { margin-left: 102px; } }
+  .ap-parts { display: flex; gap: 8px; margin: 12px 0 4px; }
+  .ap-parts.hidden { display: none; }
+  .ap-parts button { flex: 1; padding: 14px 6px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-weight: 600; font-size: 15px; }
+  .ap-parts #apNo.on { background: var(--brand); border-color: var(--brand); color: #111; }
+  .ap-parts #apYes.on { background: var(--go); border-color: var(--go); color: #fff; }
   .role-h { margin: 14px 0 4px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--brand); }
 .ticks{background:var(--bg);border-radius:10px;padding:6px 12px;max-height:260px;overflow:auto}
 .tick{display:flex;gap:10px;align-items:center;margin:6px 0;font-size:15px;color:var(--text)}
@@ -247,6 +252,7 @@
   <section id="super" class="hidden">
     <nav class="tabs" id="supTabs">
       <button data-tab="orders" onclick="setTab('orders')">📋 Orders</button>
+      <button data-tab="approvals" onclick="setTab('approvals')">✅ Approvals</button>
       <button data-tab="live" onclick="setTab('live')">● Live</button>
       <button data-tab="dash" onclick="setTab('dash')">📈 Dashboard</button>
       <button data-tab="ops" onclick="setTab('ops')">🏆 Ranking</button>
@@ -332,12 +338,16 @@
         <button class="big ghost" id="clearAllBtn" style="border-color:var(--stop);color:var(--stop)" onclick="clearAllWork()">🧹 Clear all work orders</button>
       </details>
     </div>
-    <div class="card" data-tabs="orders">
+    <div class="card" data-tabs="orders approvals">
       <div style="display:flex;justify-content:space-between;align-items:center">
         <b id="ordTitle">Orders</b> <button class="chip" onclick="renderOrders()">↻ Refresh</button>
       </div>
       <small class="muted" id="ordSub">Open orders, plus finished ones from the last 7 days</small>
       <input id="ordReason" class="admin-only hidden" style="margin-top:8px" placeholder="Admin: reason for removing an order (e.g. test data)">
+      <div id="apParts" class="ap-parts hidden">
+        <button id="apNo" onclick="setApPart('no')"></button>
+        <button id="apYes" onclick="setApPart('yes')"></button>
+      </div>
       <div id="ordList"></div>
     </div>
 
@@ -502,7 +512,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-23a"></script>
+<script src="training.js?v=2026-12-23b"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -580,7 +590,7 @@ const canManage = u => isAdmin() || u.role === "clerk" || u.role === "operator";
 const canRun = () => ["clerk", "admin"].includes(store.get("session")?.role);   // who runs the timers
 const isWorker = r => r === "operator";            // operators sign in to press Start / Done on their own orders
 const CLERK_TABS = ["orders"];  // the clerk has one screen: his orders, Start / Finish
-const MANAGER_TABS = ["orders", "live", "dash", "ops", "machines"];   // Operations Manager: approves orders, reads the reports
+const MANAGER_TABS = ["orders", "approvals", "live", "dash", "ops", "machines"];   // Operations Manager: approves orders, reads the reports
 const isManager = () => ["manager", "admin"].includes(store.get("session")?.role);   // who approves orders
 const approved = x => (x.approval || "Approved") === "Approved";   // orders from before the approval step count as approved
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
@@ -701,6 +711,7 @@ async function login() {
   store.set("session", { name, pin, role, mustChange, loginAt: Date.now() });
   const creds = store.get("creds", {}); creds[name] = pin; store.set("creds", creds);
   $("opPin").value = ""; $("loginErr").textContent = "";
+  if (role === "manager") supTab = "approvals";   // his main job: open there
   route(); sync(); noteKeyFor(name);
 }
 // ---- Change PIN: forced at first sign-in (PIN given by someone else), or chosen any time
@@ -1266,11 +1277,34 @@ function keepTyping(paint) {
   if (focus && $(focus)) $(focus).focus();
   deciding.forEach(lockDecide);
 }
+// ---- Approvals tab: two parts. An approved order moves from "Not approved" to "Approved" and stays there while the work goes on ----
+let apPart = "no";
+const AP = {
+  no:  x => x.status === "Assigned" && ["Pending", "Declined"].includes(x.approval),
+  yes: x => x.approval === "Approved" && !!x.approvalBy && x.status !== "Cancelled"
+};
+function setApPart(p) { apPart = p; paintOrderList(store.get("deskOrders", [])); }
+function paintApprovals(list) {
+  const no = list.filter(AP.no).sort((a, b) => (a.approval === "Declined") - (b.approval === "Declined") || a.assigned - b.assigned);   // longest waiting first, declined last
+  const yes = list.filter(AP.yes).sort((a, b) => b.approvalAt - a.approvalAt);                                                       // latest approval first
+  $("apNo").textContent = `Not approved · ${no.length}`; $("apYes").textContent = `✓ Approved · ${yes.length}`;
+  $("apNo").classList.toggle("on", apPart === "no"); $("apYes").classList.toggle("on", apPart === "yes");
+  const l = apPart === "no" ? no : yes;
+  $("ordList").innerHTML = l.length ? l.map(deskCard).join("")
+    : `<p class="muted">${apPart === "no" ? "Nothing waiting. Every order has been approved." : "No approved orders yet."}</p>`;
+}
 function paintDeskOrders(list) {
-    const manager = store.get("session").role === "manager";
+    const manager = store.get("session").role === "manager", ap = supTab === "approvals";
+    const waiting = list.filter(x => x.status === "Assigned" && x.approval === "Pending").length;
+    document.querySelector('#supTabs [data-tab="approvals"]').textContent = "✅ Approvals" + (waiting ? ` (${waiting})` : "");
+    $("apParts").classList.toggle("hidden", !ap);
+    $("ordTitle").textContent = ap ? "Approvals" : "Orders";
+    if (ap) return paintApprovals(list);
     $("ordList").innerHTML = list.length ? inSections(list, manager
       ? ["approve", "approved", "working", "check", "declined", "finished", "cancelled"]
-      : ["approve", "declined", "approved", "working", "check", "finished", "cancelled"], x => {
+      : ["approve", "declined", "approved", "working", "check", "finished", "cancelled"], deskCard) : `<p class="muted">No orders yet.</p>`;
+}
+function deskCard(x) {
       const done = x.containers.filter(c => c.done).length;
       // How long the order sat before the operator began — the "waiting" the supervisor wants to see
       const wait = x.started ? `started after ${Math.round((x.started - x.assigned) / 60000)} min`
@@ -1289,11 +1323,11 @@ function paintDeskOrders(list) {
         ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
         ${isAdmin() && !Object.values(getActives()).some(a => a.orderId === x.id) ? `<button class="chip" id="rm-${x.id}" style="margin-top:10px;border-color:var(--stop);color:var(--stop)" onclick="removeOrder('${x.id}')">🗑 Remove order</button>` : ""}
       </details>`;
-    }) : `<p class="muted">No orders yet.</p>`;
 }
 
 // ---- Clerk's screen: like the original operator screen — his open orders, each with a big Start ----
 function paintClerkOrders(list) {
+  $("apParts").classList.add("hidden");
   const open = list.filter(x => ["Assigned", "In progress", "Part done"].includes(x.status));
   $("ordList").innerHTML = open.length ? inSections(open, ["working", "approved", "approve", "declined"], x => {
     const left = x.containers.filter(c => !c.done), who = {};
@@ -1653,7 +1687,8 @@ async function assignOrder() {
 function approvalTag(x) {
   const t = x.approval === "Pending" ? ["⏳ To approve", "var(--wait)"] : x.approval === "Declined" ? ["✗ Declined", "var(--stop)"]
     : x.check === "Verified" ? ["✓ Checked", "var(--go)"] : x.check === "Declined" ? ["✗ Check declined", "var(--stop)"]
-    : x.status === "Done" && x.approvalBy ? ["⏳ To check", "var(--wait)"] : null;
+    : x.status === "Done" && x.approvalBy ? ["⏳ To check", "var(--wait)"]
+    : x.approval === "Approved" && x.approvalBy ? ["✓ Approved", "var(--go)"] : null;
   return t ? `<br><small style="color:${t[1]};font-weight:600">${t[0]}</small>` : "";
 }
 function approvalBox(x) {
@@ -2451,6 +2486,7 @@ async function clearAllWork() {
 
 // ---- Supervisor tabs ----
 let supTab = store.get("supTab", "orders");
+const onOrders = () => supTab === "orders" || supTab === "approvals";   // both show the same orders, arranged differently
 function setTab(t) {
   supTab = t; store.set("supTab", t);
   document.body.classList.toggle("wide", t === "dash");
@@ -2460,7 +2496,7 @@ function setTab(t) {
   if (t === "records") recPeople = [];   // reload names when opening Records
   if (t === "team") renderUsers();
   else if (t === "audit") renderAudit();
-  else if (t === "orders") renderOrders();
+  else if (onOrders()) renderOrders();
   else if (t === "machines") { renderMachines(); renderSuper(); }
   else refreshSuper();  // fresh data each time a tab opens; also decides the trend card
 }
@@ -2689,7 +2725,7 @@ async function pollNotes() {
     store.set("notify", Object.assign(n, { since: Math.max(...r.items.map(i => i.at)) }));
     const s = store.get("session");   // bring the screen up to date with the news
     if (s && s.name === n.name) {
-      if (!$("super").classList.contains("hidden")) refreshSuper();
+      if (!$("super").classList.contains("hidden")) onOrders() ? watchOrders() : refreshSuper();
       else if (!$("newJob").classList.contains("hidden")) loadMyOrders();
     }
   } catch {} finally { notePolling = false; }
@@ -2705,7 +2741,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-23a";
+const APP_VERSION = "2026-12-23b";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
@@ -2718,7 +2754,7 @@ setInterval(checkForUpdate, 5 * 60000);
 // It waits while someone is ticking operators or typing.
 async function watchOrders() {
   const me = store.get("session");
-  if (!me || document.hidden || !navigator.onLine || supTab !== "orders" || $("super").classList.contains("hidden") || store.get("deskFor") !== me.name || deciding.size) return;
+  if (!me || document.hidden || !navigator.onLine || !onOrders() || $("super").classList.contains("hidden") || store.get("deskFor") !== me.name || deciding.size) return;
   const busy = () => $("ordList").contains(document.activeElement) && /TEXTAREA|SELECT/.test(document.activeElement.tagName) ||
     [...$("ordList").querySelectorAll("input[type=checkbox]")].some(b => b.checked !== b.defaultChecked) ||
     [...$("ordList").querySelectorAll("select")].some(b => b.value && !(b.selectedOptions[0] || {}).defaultSelected);
@@ -2728,7 +2764,7 @@ async function watchOrders() {
     if (!d.ok || busy() || deciding.size || store.get("session")?.name !== me.name) return;
     if (JSON.stringify(d.orders) === JSON.stringify(store.get("deskOrders"))) return;
     store.set("deskOrders", d.orders); store.set("machines", d.machines || []);
-    if (supTab === "orders") { paintRunning(); paintOrderList(d.orders); }
+    if (onOrders()) { paintRunning(); paintOrderList(d.orders); }
   } catch {}
 }
 setInterval(watchOrders, 60000);
