@@ -141,7 +141,7 @@
     <input id="opPin" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
     <div class="err" id="loginErr"></div>
     <button class="big go" onclick="login()">Sign in</button>
-    <p id="trainHint" class="muted hidden" style="font-size:14px;margin:12px 0 0">Training accounts: Supervisor Trainer, Manager Trainer (approves orders), Clerk Amina, Clerk Juma, Admin Trainer, Office TV (dashboard) and the trainee operators. Every PIN is <b>1234</b>.</p>
+    <p id="trainHint" class="muted hidden" style="font-size:14px;margin:12px 0 0">Training accounts: Supervisor Trainer, Manager Trainer (approves orders), Clerk Amina, Clerk Juma, Admin Trainer, Office TV (dashboard) and the trainee operators. Every PIN is <b>1234</b>. To practise approvals, sign in as <b>Manager Trainer</b>: the practice orders start fresh each time he signs in.</p>
     <a id="trainLink" href="?training" class="muted" style="display:block;margin-top:14px;font-size:14px">🎓 Training mode — practise with sample data (nothing is saved to the real system)</a>
   </section>
 
@@ -512,7 +512,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-23b"></script>
+<script src="training.js?v=2026-12-23c"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -2741,7 +2741,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-23b";
+const APP_VERSION = "2026-12-23c";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

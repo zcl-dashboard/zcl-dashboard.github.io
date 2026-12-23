@@ -43,9 +43,45 @@
       audit: [[start, "Supervisor Trainer", "Training", "Practice data", "", "", "", "Training session started"]]
     };
   }
+  // ---- Practice orders for the approval steps ----
+  // A ready-made set: new orders to approve, one already declined, and finished ones to check.
+  // Every time the Operations Manager signs in, this set goes back to how it started, so approving can be practised again and again.
+  // It is not refreshed for the other accounts: a clerk signing in after him must still see what he approved.
+  // Orders people create themselves in training are left alone, and so is an order with a timer running.
+  function practiceOrders() {
+    const t = now(), F = "Forklift", R = "Reach stacker", A = ["Clerk Amina", "Hamisi (trainee)", "RS T1", "Rashidi (trainee)", "Forklift T1"], J = ["Clerk Juma", "Selemani (trainee)", "RS T2", "Baraka (trainee)", "Forklift T2"];
+    const o = (n, customer, terminal, team, kind, mins, list, extra) => Object.assign({ id: "PRACTICE-" + String(n).padStart(2, "0"), practice: true, customer, terminal,
+      clerk: team[0], operator: kind === R ? team[1] : team[3], equipment: kind, machine: kind === R ? team[2] : team[4], truck: "",
+      containers: list.map(([no, size, task, commodity]) => ({ no, size, task, commodity, done: false })),
+      status: "Assigned", assigned: t - mins * MIN, assignedBy: "Supervisor Trainer", started: null, comment: "", commentBy: "",
+      approval: "Pending", approvalBy: "", approvalAt: 0, approvalNote: "", check: "", checkBy: "", checkAt: 0, checkNote: "" }, extra);
+    const done = (x, mins) => { x.containers.forEach(c => c.done = true);
+      return Object.assign(x, { status: "Done", approval: "Approved", approvalBy: "Manager Trainer", approvalAt: x.assigned + 5 * MIN, started: x.assigned + 10 * MIN, finished: x.assigned + (10 + mins) * MIN }); };
+    return [
+      o(1, "Practice Copper Ltd", "CFS", A, R, 95, [["PRCU3000011", "20ft", "Stripping", "Fertiliser"], ["PRCU3000022", "20ft", "Stripping", "Fertiliser"]]),
+      o(2, "Practice Copper Ltd", "CFS", A, F, 80, [["PRCU3000033", "20ft", "Stuffing", "Copper cathodes"]]),
+      o(3, "Sample Mining Co", "ICD", J, R, 65, [["SMCU4000044", "40ft", "Loading", "Machinery"], ["SMCU4000055", "40ft", "Loading", "Machinery"], ["SMCU4000066", "40ft", "Loading", "Spare parts"]]),
+      o(4, "Sample Mining Co", "ICD", J, F, 50, [["SMCU4000077", "20ft", "Stripping", "Bagged cement"]]),
+      o(5, "Training Freight Ltd", "CFS", A, F, 40, [["TRFU5000088", "20ft", "Stripping", "Tyres"]]),
+      o(6, "Training Freight Ltd", "ICD", J, R, 30, [["TRFU5000099", "40ft", "Offloading", "Steel coils"], ["TRFU5000101", "40ft", "Offloading", "Steel coils"]]),
+      o(7, "Practice Copper Ltd", "ICD", A, R, 20, [["PRCU3000112", "40ft", "Loading", "Copper cathodes"]]),
+      o(8, "Training Freight Ltd", "CFS", J, F, 10, [["TRFU5000123", "20ft", "Stuffing", "Maize flour"]]),
+      o(9, "Sample Mining Co", "CFS", A, F, 120, [["SMCU4000134", "20ft", "Stripping", "Chemicals"]],
+        { approval: "Declined", approvalBy: "Manager Trainer", approvalAt: t - 100 * MIN, approvalNote: "Wrong terminal. This customer is ICD." }),
+      done(o(10, "Practice Copper Ltd", "CFS", A, R, 240, [["PRCU3000145", "20ft", "Stripping", "Fertiliser"], ["PRCU3000156", "20ft", "Stripping", "Fertiliser"]]), 55),
+      done(o(11, "Sample Mining Co", "ICD", J, F, 300, [["SMCU4000167", "40ft", "Stuffing", "Copper cathodes"]]), 160)
+    ];
+  }
+  function refreshPractice() {
+    const busy = new Set(Object.values(db.live).filter(Boolean).map(a => a.orderId));
+    const old = db.orders.filter(o => o.practice && !busy.has(o.id)).map(o => o.id);
+    db.jobs = db.jobs.filter(j => !old.includes(j.orderId));
+    db.orders = db.orders.filter(o => !o.practice || busy.has(o.id)).concat(practiceOrders().filter(o => !busy.has(o.id)));
+  }
   let db = load() || seed();
   // Practice data saved before an update keeps working; any training account added since is topped up
   seed().users.forEach(u => { if (!db.users.some(x => x.name === u.name)) db.users.push(u); });
+  if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
   save();
 
   const find = n => db.users.find(u => u.name === n);
@@ -87,7 +123,9 @@
     }
     const by = me ? me.name : "";
     switch (action) {
-      case "login": return { ok: true, role: me.role, mustChange: !!me.mustChange || (me.role === "operator" && !me.pin) };
+      case "login":
+        if (me.role === "manager") refreshPractice();
+        return { ok: true, role: me.role, mustChange: !!me.mustChange || (me.role === "operator" && !me.pin) };
       case "changePin": me.pin = String(p.newPin); me.mustChange = false; audit(by, "Change PIN", by); return { ok: true };
       case "notifyKey": {
         if (p.old) delete db.devices[p.old];
