@@ -58,6 +58,9 @@
     db.notes = db.notes.slice(-300);
   }
   const managers = () => db.users.filter(u => u.active && u.role === "manager").map(u => u.name);
+  // Everyone on an order: Operations Managers, the supervisor who gave it, the clerk and the operators
+  const involved = o => managers().concat([o.assignedBy, o.clerk, o.operator]);
+  const notIn = (list, skip) => list.flatMap(ops).filter(n => !skip.includes(n));
   const audit = (by, action, record, field, oldV, newV, reason) => db.audit.push([now(), by, action, record, field || "", oldV ?? "", newV ?? "", reason || ""]);
   const isBoss = r => r === "supervisor" || r === "admin";
   const err = e => ({ ok: false, error: e });
@@ -171,14 +174,15 @@
         if (stage === "start" && o.status !== "Assigned") return err("This order has already started.");
         if (stage === "done" && o.status !== "Done") return err("This order isn't finished yet.");
         const value = ok ? (stage === "start" ? "Approved" : "Verified") : "Declined";
+        if ((stage === "start" ? o.approval : o.check) === value) return { ok: true, value, already: true };   // a repeat tap changes nothing
         if (stage === "start") Object.assign(o, { approval: value, approvalBy: by, approvalAt: now(), approvalNote: note });
         else Object.assign(o, { check: value, checkBy: by, checkAt: now(), checkNote: note });
         audit(by, stage === "start" ? "Approve order" : "Check finished order", o.id, stage, "", value, note);
         const what = "order " + o.id + " (" + o.customer + ")";
-        if (stage === "start" && ok) notify([o.assignedBy, o.clerk, o.operator], o.id, by + " approved " + what + ". Work can start.", by);
-        else if (stage === "start") notify([o.assignedBy], o.id, by + " declined " + what + ": " + note, by);
-        else if (ok) notify([o.assignedBy, o.clerk, o.operator], o.id, by + " verified the times on " + what + ".", by);
-        else notify([o.assignedBy, o.clerk], o.id, by + " declined the times on " + what + ": " + note, by);
+        if (stage === "start" && ok) notify(involved(o), o.id, by + " approved " + what + ". Work can start.", by);
+        else if (stage === "start") notify(involved(o), o.id, by + " declined " + what + ": " + note, by);
+        else if (ok) notify(involved(o), o.id, by + " verified the times on " + what + ".", by);
+        else notify(involved(o), o.id, by + " declined the times on " + what + ": " + note, by);
         save(); return { ok: true, value };
       }
       case "resubmit": {
@@ -186,7 +190,8 @@
         const o = db.orders.find(x => x.id === p.id);
         if (!o || o.approval !== "Declined" || o.status !== "Assigned") return err("Only a declined order that hasn't started can be sent back.");
         o.approval = "Pending"; audit(by, "Resubmit order", o.id);
-        notify(managers(), o.id, by + " sent order " + o.id + " (" + o.customer + ") back for your approval.", by); save(); return { ok: true };
+        notify(managers(), o.id, by + " sent order " + o.id + " (" + o.customer + ") back for your approval.", by);
+        notify(notIn([o.assignedBy, o.clerk, o.operator], managers()), o.id, by + " sent order " + o.id + " (" + o.customer + ") back to the Operations Manager for approval.", by); save(); return { ok: true };
       }
       case "assign": {
         const x = p.order || {}; if (me.role === "viewer" || me.role === "operator") return err("You can't create orders.");
@@ -199,21 +204,24 @@
           approval: "Pending", approvalBy: "", approvalAt: 0, approvalNote: "", check: "", checkBy: "", checkAt: 0, checkNote: "" });
         audit(by, "Assign order", id, "customer", "", x.customer);
         notify(managers(), id, "New order " + id + " for " + x.customer + " is waiting for your approval (from " + by + ").", by);
+        notify(notIn([x.clerk, x.operator], managers()), id, "New order " + id + " for " + x.customer + " from " + by + ". Wait for the Operations Manager's approval before starting.", by);
         save(); return { ok: true, id };
       }
       case "startOrder": {
         const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
         if ((o.approval || "Approved") !== "Approved") return err("This order is waiting for the Operations Manager's approval.");
-        if (!o.started) { o.started = now(); notify([o.assignedBy, o.clerk], o.id, by + " began order " + o.id + " (" + o.customer + ").", by); }
+        if (!o.started) { o.started = now(); notify(involved(o), o.id, by + " began order " + o.id + " (" + o.customer + ").", by); }
         o.status = "In progress";
         (p.machines || []).forEach(n => setMachine(n, "In use", "", by)); save(); return { ok: true };
       }
       case "setOperator": {
         const o = db.orders.find(x => x.id === p.id);
         if (o) {
-          const added = ops(p.operator).filter(n => !ops(o.operator).includes(n));
+          const had = o.operator, added = ops(p.operator).filter(n => !ops(o.operator).includes(n));
           o.operator = p.operator;
-          if ((o.approval || "Approved") === "Approved") notify(added, o.id, "You have a new order: " + o.id + " (" + o.customer + "). Open the app and press Begin when you start.", by);
+          notify(added, o.id, "You have a new order: " + o.id + " (" + o.customer + "). " + ((o.approval || "Approved") === "Approved"
+            ? "Open the app and press Begin when you start." : "Wait for the Operations Manager's approval before starting."), by);
+          if (ops(had).join() !== ops(o.operator).join()) notify(notIn(involved(o), added), o.id, by + " set the operator on order " + o.id + " (" + o.customer + ") to " + o.operator + ".", by);
           save();
         }
         return { ok: true };
@@ -221,15 +229,18 @@
       case "orderComment": {
         const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
         audit(by, "Comment", o.id, "comment", o.comment, p.comment);
-        o.comment = p.comment || ""; o.commentBy = o.comment ? by + " · " + new Date().toLocaleString("en-GB") : ""; save(); return { ok: true };
+        o.comment = p.comment || ""; o.commentBy = o.comment ? by + " · " + new Date().toLocaleString("en-GB") : "";
+        if (o.comment) notify(involved(o), o.id, by + " commented on order " + o.id + " (" + o.customer + "): " + o.comment, by);
+        save(); return { ok: true };
       }
       case "cancelOrder": {
         const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
+        if (o.status !== "Cancelled") notify(involved(o), o.id, by + " cancelled order " + o.id + " (" + o.customer + ").", by);
         o.status = "Cancelled"; audit(by, "Cancel order", o.id); save(); return { ok: true };
       }
       case "removeOrders": {
         if (me.role !== "admin") return err("Only an admin can remove orders.");
-        (p.ids || []).forEach(id => { const o = db.orders.find(x => x.id === id); if (o) { o.removed = true; audit(by, "Removed", id, "order", "", "", p.reason); } });
+        (p.ids || []).forEach(id => { const o = db.orders.find(x => x.id === id); if (o) { if (!["Done", "Cancelled"].includes(o.status)) notify(involved(o), o.id, by + " removed order " + o.id + " (" + o.customer + "): " + (p.reason || ""), by); o.removed = true; audit(by, "Removed", id, "order", "", "", p.reason); } });
         save(); return { ok: true };
       }
 
@@ -240,11 +251,14 @@
           if (!db.jobs.some(x => x.id === j.id)) db.jobs.push({ ...j, synced: true });
           saved.jobs.push(j.id);
           const o = db.orders.find(x => x.id === j.orderId);
+          const before = o ? o.containers.filter(c => c.done).length : 0;
           if (o) { (j.containers || []).forEach(c => { const k = o.containers.find(x => x.no === c.no); if (k) k.done = true; }); }
           const broke = /breakdown/i.test(j.delay || "");
           ops(j.machine).forEach(n => { if (!Object.values(db.live).some(a => a && a.id !== j.id && ops(a.machine).includes(n))) setMachine(n, broke ? "Breakdown" : "Available", broke ? "Reported at finish" : "", j.by || by); });
           if (o) { const was = o.status; restatus(o);
-            if (o.status === "Done" && was !== "Done") notify(managers().concat([o.assignedBy]), o.id, "Order " + o.id + " for " + o.customer + " is finished. The Operations Manager checks the times.", ""); }
+            if (o.status === "Done" && was !== "Done") notify(involved(o), o.id, "Order " + o.id + " for " + o.customer + " is finished. The Operations Manager checks the times.", by);
+            else if (o.containers.some(c => !c.done) && o.containers.filter(c => c.done).length > before)
+              notify(involved(o), o.id, "Order " + o.id + " for " + o.customer + ": " + o.containers.filter(c => c.done).length + " of " + o.containers.length + " done.", by); }
         });
         (p.shifts || []).forEach(s => { if (!db.shifts.some(x => x.id === s.id)) db.shifts.push(s); saved.shifts.push(s.id); });
         save(); return { ok: true, saved };

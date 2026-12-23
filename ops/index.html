@@ -500,9 +500,9 @@
 
 </main>
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
-  background:#2a3a4a;color:var(--text);padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
+  background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-22d"></script>
+<script src="training.js?v=2026-12-23a"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1230,15 +1230,54 @@ function paintOrderList(orders) {
   const order = { "In progress": 0, "Part done": 1, Assigned: 2, Done: 3, Cancelled: 4 };
   const waits = x => isManager() && ((x.status === "Assigned" && x.approval === "Pending") || (x.status === "Done" && !x.check)) ? 0 : 1;
   const list = orders.slice().sort((a, b) => (store.get("session").role === "manager" ? waits(a) - waits(b) : 0) || order[a.status] - order[b.status] || b.assigned - a.assigned);
-  if (store.get("session").role === "clerk") return paintClerkOrders(list);
-    $("ordList").innerHTML = list.length ? list.map(x => {
+  keepTyping(() => store.get("session").role === "clerk" ? paintClerkOrders(list) : paintDeskOrders(list));
+}
+// ---- Sections: an order moves by itself from "To approve" to "Approved", then "In progress", and so on ----
+const isOpen = x => ["In progress", "Part done"].includes(x.status);
+const SECTIONS = {
+  approve:  ["⏳ To approve", x => x.status === "Assigned" && x.approval === "Pending"],
+  approved: ["✓ Approved — ready to start", x => x.status === "Assigned" && approved(x)],
+  working:  ["🔧 In progress", isOpen],
+  check:    ["🔎 Finished — to check", x => x.status === "Done" && !x.check],
+  declined: ["✗ Declined", x => x.status === "Assigned" && x.approval === "Declined"],
+  finished: ["✅ Finished and checked", x => x.status === "Done" && !!x.check],
+  cancelled:["Cancelled", x => x.status === "Cancelled"]
+};
+const secShut = { check: true, finished: true, cancelled: true };   // folded until tapped (remembered while the app is open)
+function inSections(list, keys, card) {
+  return keys.map(k => {
+    const [title, test] = SECTIONS[k], l = list.filter(test);
+    if (!l.length && k !== "approved" && k !== "approve") return "";
+    const name = k === "approve" && store.get("session").role === "clerk" ? "⏳ Waiting for the Operations Manager" : title;
+    return `<details class="ord-sec" ${secShut[k] ? "" : "open"} ontoggle="secShut.${k} = !this.open">
+      <summary class="role-h" style="cursor:pointer;font-size:14px">${name} · ${l.length}</summary>
+      ${l.length ? l.map(card).join("") : `<p class="muted" style="margin:4px 0">None right now.</p>`}
+    </details>`;
+  }).join("");
+}
+// A refresh must not wipe a reason or comment being typed, or fold an order someone has open
+function keepTyping(paint) {
+  const box = $("ordList"), at = document.activeElement, focus = box.contains(at) && at.id ? at.id : "";
+  const typed = [...box.querySelectorAll("textarea")].filter(t => t.value !== t.defaultValue).map(t => [t.id, t.value]);
+  const open = [...box.querySelectorAll("details.job[open]")].map(d => d.id);
+  paint();
+  open.forEach(id => { const d = $(id); if (d) d.open = true; });
+  typed.forEach(([id, v]) => { const t = $(id); if (t) t.value = v; });
+  if (focus && $(focus)) $(focus).focus();
+  deciding.forEach(lockDecide);
+}
+function paintDeskOrders(list) {
+    const manager = store.get("session").role === "manager";
+    $("ordList").innerHTML = list.length ? inSections(list, manager
+      ? ["approve", "approved", "working", "check", "declined", "finished", "cancelled"]
+      : ["approve", "declined", "approved", "working", "check", "finished", "cancelled"], x => {
       const done = x.containers.filter(c => c.done).length;
       // How long the order sat before the operator began — the "waiting" the supervisor wants to see
       const wait = x.started ? `started after ${Math.round((x.started - x.assigned) / 60000)} min`
                  : x.status === "Assigned" ? `waiting ${ago(x.assigned)}` : "";
-      return `<details class="job" style="display:block" ${!x.operator && (x.status === "Assigned" || x.status === "Part done") ? "open" : ""}>
+      return `<details class="job" id="od-${x.id}" style="display:block" ${!x.operator && (x.status === "Assigned" || x.status === "Part done") ? "open" : ""}>
         <summary style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;list-style:none">
-          <div><b>${esc(x.customer)}</b>${termTag(x)}<br><small class="muted">${x.operator ? esc(x.operator) : "operators not chosen"}${x.clerk ? " · clerk " + esc(x.clerk) : ""} · ${done}/${x.containers.length} containers · ${wait}${x.comment ? " · 💬" : ""}</small></div>
+          <div><b>${esc(x.customer)}</b>${termTag(x)}<br><small class="muted">${x.operator ? esc(x.operator) : "operators not chosen"}${x.clerk ? " · clerk " + esc(x.clerk) : ""} · ${done}/${x.containers.length} containers · ${wait}${x.comment ? " · 💬" : ""}</small><br><small><b>📦 ${x.containers.slice(0, 2).map(c => esc(c.no)).join(", ")}${x.containers.length > 2 ? " +" + (x.containers.length - 2) + " more" : ""}</b></small></div>
           <div style="text-align:right"><span class="st ${x.status.split(" ")[0]}">${x.status}</span>${approvalTag(x)}${startBtn(x)}</div>
         </summary>
         <div style="font-size:14px;margin-top:8px" class="muted">${x.id} · ${esc(x.machine ? x.machine + " (" + x.equipment + ")" : x.equipment)}${x.truck ? " · " + esc(x.truck) : ""} · assigned ${clock(x.assigned)} by ${esc(x.assignedBy)}</div>
@@ -1250,13 +1289,13 @@ function paintOrderList(orders) {
         ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
         ${isAdmin() && !Object.values(getActives()).some(a => a.orderId === x.id) ? `<button class="chip" id="rm-${x.id}" style="margin-top:10px;border-color:var(--stop);color:var(--stop)" onclick="removeOrder('${x.id}')">🗑 Remove order</button>` : ""}
       </details>`;
-    }).join("") : `<p class="muted">No orders yet.</p>`;
+    }) : `<p class="muted">No orders yet.</p>`;
 }
 
 // ---- Clerk's screen: like the original operator screen — his open orders, each with a big Start ----
 function paintClerkOrders(list) {
   const open = list.filter(x => ["Assigned", "In progress", "Part done"].includes(x.status));
-  $("ordList").innerHTML = open.length ? open.map(x => {
+  $("ordList").innerHTML = open.length ? inSections(open, ["working", "approved", "approve", "declined"], x => {
     const left = x.containers.filter(c => !c.done), who = {};
     // Which operator has which container ("Give each container to an operator", or being worked now)
     Object.values(getActives()).filter(a => a.orderId === x.id).forEach(a => {
@@ -1277,7 +1316,7 @@ function paintClerkOrders(list) {
       ${commentBox(x)}
       ${teamPicker(x)}
     </div>`;
-  }).join("") : `<p class="muted">No orders for you right now. Tap ↻ Refresh when the supervisor gives you one.</p>`;
+  }) : `<p class="muted">No orders for you right now. Tap ↻ Refresh when the supervisor gives you one.</p>`;
 }
 
 // ---- Clerk & operator pickers ----
@@ -1635,15 +1674,28 @@ function approvalBox(x) {
   if (x.approval === "Declined" && x.status === "Assigned" && isBoss(role)) html += `<button class="chip" style="margin-top:10px" onclick="resubmit('${x.id}')">↩ Send back to the Operations Manager</button>`;
   return html;
 }
+// The buttons lock on the first tap, and the order moves to its new section as soon as the Sheet confirms
+const deciding = new Set();
 async function decide(id, stage, decision) {
+  if (deciding.has(id)) return;
   const note = $("ap-" + id).value.trim();
   if (decision === "Declined" && note.length < 3) { $("ap-" + id).focus(); return toast("Write why you are declining."); }
+  deciding.add(id); lockDecide(id);
   try {
     const r = await api("approve", { id, stage, decision, note });
-    if (!r.ok) return toast(r.error);
+    if (!r.ok) { deciding.delete(id); toast(r.error); return renderOrders(); }
     toast(decision === "Approved" ? (stage === "start" ? "Approved — the clerk and operators can start it." : "Checked and verified.") : "Declined — everyone on the order can see your reason.");
+    const list = store.get("deskOrders", []), o = list.find(x => x.id === id), by = store.get("session").name;
+    if (o) Object.assign(o, stage === "start" ? { approval: r.value, approvalBy: by, approvalAt: Date.now(), approvalNote: note }
+                                              : { check: r.value, checkBy: by, checkAt: Date.now(), checkNote: note });
+    store.set("deskOrders", list); deciding.delete(id);
     renderOrders();
-  } catch { toast("No connection — try again."); }
+  } catch { deciding.delete(id); toast("No connection — try again."); renderOrders(); }
+}
+function lockDecide(id) {
+  const box = $("ap-" + id)?.parentElement; if (!box) return;
+  box.querySelectorAll("button, textarea").forEach(b => { b.disabled = true; b.style.opacity = .5; });
+  box.querySelector("b").textContent = "Saving… please wait";
 }
 async function resubmit(id) {
   try {
@@ -2653,7 +2705,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-22d";
+const APP_VERSION = "2026-12-23a";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
@@ -2662,6 +2714,24 @@ async function checkForUpdate() {
   } catch {}
 }
 setInterval(checkForUpdate, 5 * 60000);
+// The open Orders list looks for changes every minute, so a clerk sees an approval without tapping Refresh.
+// It waits while someone is ticking operators or typing.
+async function watchOrders() {
+  const me = store.get("session");
+  if (!me || document.hidden || !navigator.onLine || supTab !== "orders" || $("super").classList.contains("hidden") || store.get("deskFor") !== me.name || deciding.size) return;
+  const busy = () => $("ordList").contains(document.activeElement) && /TEXTAREA|SELECT/.test(document.activeElement.tagName) ||
+    [...$("ordList").querySelectorAll("input[type=checkbox]")].some(b => b.checked !== b.defaultChecked) ||
+    [...$("ordList").querySelectorAll("select")].some(b => b.value && !(b.selectedOptions[0] || {}).defaultSelected);
+  if (busy()) return;
+  try {
+    const d = await api("desk", {});
+    if (!d.ok || busy() || deciding.size || store.get("session")?.name !== me.name) return;
+    if (JSON.stringify(d.orders) === JSON.stringify(store.get("deskOrders"))) return;
+    store.set("deskOrders", d.orders); store.set("machines", d.machines || []);
+    if (supTab === "orders") { paintRunning(); paintOrderList(d.orders); }
+  } catch {}
+}
+setInterval(watchOrders, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
 // Keep uploading in the background; supervisors' view refreshes itself every minute
 window.addEventListener("online", () => { toast("Back online — uploading…"); sync(); });
