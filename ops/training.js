@@ -197,6 +197,8 @@
         return { ok: true, orders: o.orders, users: api("listUsers", p).users, machines: api("machines", p).machines,
           customers: p.withCustomers ? api("customers", p).customers : undefined };
       }
+      case "approvals":   // calendar in the Approved part
+        return { ok: true, orders: db.orders.filter(o => !o.removed && o.approval === "Approved" && o.approvalBy && o.status !== "Cancelled" && o.approvalAt >= p.from && o.approvalAt < p.to) };
       case "orders": {
         const week = now() - 7 * DAY;
         let list = db.orders.filter(o => !o.removed && (["Assigned", "In progress", "Part done"].includes(o.status) || o.assigned > week));

@@ -103,7 +103,11 @@
   .tl-key i { display: inline-block; width: 14px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
   @media (max-width: 560px) { .tl-row { grid-template-columns: 92px minmax(0, 1fr); } .tl-axis { margin-left: 102px; } }
   .ap-parts { display: flex; gap: 8px; margin: 12px 0 4px; }
-  .ap-parts.hidden { display: none; }
+  .ap-parts.hidden, .ap-day.hidden { display: none; }
+  .ap-day { display: flex; gap: 6px; align-items: center; margin: 10px 0 4px; }
+  .ap-day input { flex: 1; min-width: 0; margin: 0; }
+  .ap-day .chip { margin: 0; }
+  .ap-day .chip:disabled { opacity: .35; }
   .ap-parts button { flex: 1; padding: 14px 6px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-weight: 600; font-size: 15px; }
   .ap-parts #apNo.on { background: var(--brand); border-color: var(--brand); color: #111; }
   .ap-parts #apYes.on { background: var(--go); border-color: var(--go); color: #fff; }
@@ -348,6 +352,12 @@
         <button id="apNo" onclick="setApPart('no')"></button>
         <button id="apYes" onclick="setApPart('yes')"></button>
       </div>
+      <div id="apDay" class="ap-day hidden">
+        <button class="chip" onclick="moveApDay(-1)" aria-label="Day before">‹</button>
+        <input type="date" id="apDate" aria-label="Approved on" onchange="setApDay(this.value)">
+        <button class="chip" id="apNext" onclick="moveApDay(1)" aria-label="Day after">›</button>
+        <button class="chip" id="apToday" onclick="setApDay('')">Today</button>
+      </div>
       <div id="ordList"></div>
     </div>
 
@@ -512,7 +522,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-23c"></script>
+<script src="training.js?v=2026-12-24a"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -711,6 +721,7 @@ async function login() {
   store.set("session", { name, pin, role, mustChange, loginAt: Date.now() });
   const creds = store.get("creds", {}); creds[name] = pin; store.set("creds", creds);
   $("opPin").value = ""; $("loginErr").textContent = "";
+  apDay = ""; apOld = {}; apPart = "no";
   if (role === "manager") supTab = "approvals";   // his main job: open there
   route(); sync(); noteKeyFor(name);
 }
@@ -1283,15 +1294,43 @@ const AP = {
   no:  x => x.status === "Assigned" && ["Pending", "Declined"].includes(x.approval),
   yes: x => x.approval === "Approved" && !!x.approvalBy && x.status !== "Cancelled"
 };
+// The Approved part shows one day at a time: today, unless a date is picked on the calendar.
+// "Not approved" always shows everything still waiting, so an older order can't be missed.
+let apDay = "", apOld = {};      // "" = today; apOld = days older than the list on this phone, loaded from the Sheet
+const isoDay = d => [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+const apRange = () => { const [y, m, d] = (apDay || isoDay(new Date())).split("-").map(Number); return [new Date(y, m - 1, d), new Date(y, m - 1, d + 1)]; };
 function setApPart(p) { apPart = p; paintOrderList(store.get("deskOrders", [])); }
+function setApDay(v) {
+  const today = isoDay(new Date());
+  apDay = !v || v >= today ? "" : v;
+  paintOrderList(store.get("deskOrders", []));
+  if (apDay && Date.now() - apRange()[0] >= 7 * 86400000) loadApDay(apDay);
+}
+function moveApDay(n) { const d = apRange()[0]; d.setDate(d.getDate() + n); setApDay(isoDay(d)); }
+async function loadApDay(day) {
+  const [from, to] = apRange(), who = store.get("session")?.name;
+  try {
+    const r = await api("approvals", { from: +from, to: +to });
+    if (store.get("session")?.name !== who) return;
+    apOld[who + day] = r.ok ? r.orders : { error: r.error };
+  } catch { apOld[who + day] = { error: "No connection — older days can't load." }; }
+  if (supTab === "approvals" && apDay === day) paintOrderList(store.get("deskOrders", []));
+}
 function paintApprovals(list) {
   const no = list.filter(AP.no).sort((a, b) => (a.approval === "Declined") - (b.approval === "Declined") || a.assigned - b.assigned);   // longest waiting first, declined last
-  const yes = list.filter(AP.yes).sort((a, b) => b.approvalAt - a.approvalAt);                                                       // latest approval first
-  $("apNo").textContent = `Not approved · ${no.length}`; $("apYes").textContent = `✓ Approved · ${yes.length}`;
+  const [from, to] = apRange(), old = apDay && Date.now() - from >= 7 * 86400000, got = old ? apOld[store.get("session").name + apDay] : list;
+  const yes = (Array.isArray(got) ? got : []).filter(x => AP.yes(x) && x.approvalAt >= +from && x.approvalAt < +to).sort((a, b) => b.approvalAt - a.approvalAt);   // latest approval first
+  const dayName = from.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  $("apNo").textContent = `Not approved · ${no.length}`;
+  $("apYes").textContent = `✓ Approved ${apDay ? dayName : "today"} · ${old && !got ? "…" : yes.length}`;
   $("apNo").classList.toggle("on", apPart === "no"); $("apYes").classList.toggle("on", apPart === "yes");
+  $("apDay").classList.toggle("hidden", apPart !== "yes");
+  $("apDate").max = isoDay(new Date()); $("apDate").value = isoDay(from);
+  $("apNext").disabled = !apDay; $("apToday").classList.toggle("on", !apDay);
   const l = apPart === "no" ? no : yes;
   $("ordList").innerHTML = l.length ? l.map(deskCard).join("")
-    : `<p class="muted">${apPart === "no" ? "Nothing waiting. Every order has been approved." : "No approved orders yet."}</p>`;
+    : `<p class="muted">${apPart === "no" ? "Nothing waiting. Every order has been approved."
+      : old && !got ? "Loading…" : old && got.error ? esc(got.error) : apDay ? `No orders were approved on ${dayName}.` : "No orders approved yet today. Pick a date to see earlier ones."}</p>`;
 }
 function paintDeskOrders(list) {
     const manager = store.get("session").role === "manager", ap = supTab === "approvals";
@@ -1300,6 +1339,7 @@ function paintDeskOrders(list) {
     $("apParts").classList.toggle("hidden", !ap);
     $("ordTitle").textContent = ap ? "Approvals" : "Orders";
     if (ap) return paintApprovals(list);
+    $("apDay").classList.add("hidden");
     $("ordList").innerHTML = list.length ? inSections(list, manager
       ? ["approve", "approved", "working", "check", "declined", "finished", "cancelled"]
       : ["approve", "declined", "approved", "working", "check", "finished", "cancelled"], deskCard) : `<p class="muted">No orders yet.</p>`;
@@ -1327,7 +1367,7 @@ function deskCard(x) {
 
 // ---- Clerk's screen: like the original operator screen — his open orders, each with a big Start ----
 function paintClerkOrders(list) {
-  $("apParts").classList.add("hidden");
+  $("apParts").classList.add("hidden"); $("apDay").classList.add("hidden");
   const open = list.filter(x => ["Assigned", "In progress", "Part done"].includes(x.status));
   $("ordList").innerHTML = open.length ? inSections(open, ["working", "approved", "approve", "declined"], x => {
     const left = x.containers.filter(c => !c.done), who = {};
@@ -2741,7 +2781,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-23c";
+const APP_VERSION = "2026-12-24a";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
