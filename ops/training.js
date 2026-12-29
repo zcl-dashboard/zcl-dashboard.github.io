@@ -31,7 +31,7 @@
       seq: 2,
       users: [
         u("Admin Trainer", "admin"), u("Supervisor Trainer", "supervisor"), u("Manager Trainer", "manager"),
-        u("Clerk Amina", "clerk"), u("Clerk Juma", "clerk"), u("Office TV", "viewer"),
+        u("Clerk Amina", "clerk", { kind: "Machine" }), u("Clerk Juma", "clerk", { kind: "Ground" }), u("Office TV", "viewer"),
         u("RS Ops 1", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" }),
         u("FL Ops 1", "operator", { pin: "", clerk: "Clerk Amina", kind: "Forklift" }),
         u("FL Ops 2", "operator", { pin: "", clerk: "Clerk Juma", kind: "Forklift" }),
@@ -124,6 +124,7 @@
   let db = load() || seed();
   // Practice data saved before an update keeps working; any training account added since is topped up
   seed().users.forEach(u => { if (!db.users.some(x => x.name === u.name)) db.users.push(u); });
+  if (!db.clerkTypes) { db.clerkTypes = true; [["Clerk Amina", "Machine"], ["Clerk Juma", "Ground"]].forEach(([n, k]) => { const u = db.users.find(x => x.name === n); if (u && !u.kind) u.kind = k; }); }
   db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4] }, db.targets);
   delete db.targets["Reach stacker"];                 // to be decided, as on the real Sheet
   const COUNT_ALL = ["Forklift"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
@@ -191,7 +192,7 @@
         if (me.role !== "admin" && !["operator", "clerk"].includes(x.role)) return err("Supervisors can only add clerks and operators.");
         if (ex) {
           if (me.role !== "admin" && !["operator", "clerk"].includes(ex.role)) return err("Only an admin can change that account.");
-          ex.role = x.role; ex.clerk = x.clerk || ""; ex.kind = x.kind || "";
+          ex.kind = x.kind || (x.role === "clerk" && ex.role === "clerk" ? ex.kind : "") || ""; ex.role = x.role; ex.clerk = x.clerk || "";
           if (x.pin) { ex.pin = x.pin; ex.mustChange = true; }   // operators too: a PIN set here is temporary
           audit(by, "Edit account", ex.name, "role", "", x.role); save(); return { ok: true, updated: true };
         }
@@ -203,6 +204,11 @@
         const u = find(p.target); if (!u) return err("Account not found.");
         if (!isBoss(me.role) || (me.role !== "admin" && !["operator", "clerk"].includes(u.role))) return err("You can't change that account.");
         u.active = !u.active; audit(by, u.active ? "Activate" : "Deactivate", u.name); save(); return { ok: true };
+      }
+      case "setClerkType": {
+        const u = find(p.clerk); if (!isBoss(me.role)) return err("Supervisors only");
+        if (!u || u.role !== "clerk") return err("Clerk not found.");
+        audit(by, "Set clerk type", u.name, "tally clerk", u.kind, p.kind); u.kind = p.kind; save(); return { ok: true, kind: p.kind };
       }
       case "setCrew": {
         (p.operators || []).forEach(n => { const u = find(n); if (u) u.clerk = p.clerk; });
