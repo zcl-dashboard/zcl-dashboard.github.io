@@ -316,6 +316,9 @@
       <button data-tab="audit" onclick="setTab('audit')" class="admin-only hidden">🧾 Audit</button>
     </nav>
 
+    <!-- A tally clerk's own target -->
+    <div data-tabs="orders"><div class="card hidden" id="myTgC"></div></div>
+
     <!-- ORDERS -->
     <div class="card hidden" id="runCard" data-tabs="orders" style="border-color:var(--go)">
       <b>⏱ Running now</b>
@@ -459,6 +462,24 @@
         <div id="tgDaysR" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:8px"></div>
         <div class="err" id="tgErrR"></div>
         <button class="big go" id="tgSaveR" onclick="saveTarget('R')">Save target</button>
+      </details>
+    </div>
+    <div class="card needs-report" data-tabs="dash ops" id="tgCardG">
+      <b>🎯 Ground tally clerk targets</b><div class="muted" id="tgSubG" style="font-size:13px;margin:2px 0 6px"></div>
+      <div id="tgListG"></div>
+      <details id="tgEditG" class="no-tv" style="margin-top:12px"><summary class="muted" style="cursor:pointer">Change the ground clerk target</summary>
+        <div id="tgDaysG" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:8px"></div>
+        <div class="err" id="tgErrG"></div>
+        <button class="big go" id="tgSaveG" onclick="saveTarget('G')">Save target</button>
+      </details>
+    </div>
+    <div class="card needs-report" data-tabs="dash ops" id="tgCardM">
+      <b>🎯 Machine tally clerk targets</b><div class="muted" id="tgSubM" style="font-size:13px;margin:2px 0 6px"></div>
+      <div id="tgListM"></div>
+      <details id="tgEditM" class="no-tv" style="margin-top:12px"><summary class="muted" style="cursor:pointer">Change the machine clerk target</summary>
+        <div id="tgDaysM" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:8px"></div>
+        <div class="err" id="tgErrM"></div>
+        <button class="big go" id="tgSaveM" onclick="saveTarget('M')">Save target</button>
       </details>
     </div>
     <div class="dgrid needs-report" data-tabs="dash">
@@ -620,7 +641,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29m"></script>
+<script src="training.js?v=2026-12-29n"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1359,7 +1380,7 @@ function finishWork() {
   store.set("jobs", jobs);
   removeActive(a.id); $("delay").value = "";
   toast(`Saved: ${a.operator} · ${n} container${n === 1 ? "" : "s"} · ${fmt(end - a.start - off)}${off ? ` · stopped ${fmt(off)}` : ""}`);
-  route(); liveAll(a, true); sync().then(() => { if (!$("newJob").classList.contains("hidden")) loadMyTarget(); });
+  route(); liveAll(a, true); sync().then(() => { if (!$("newJob").classList.contains("hidden") || store.get("session")?.role === "clerk") loadMyTarget(); });
 }
 
 // ---- Screens ----
@@ -1384,11 +1405,11 @@ function renderNewJob() {
     : `<p class="muted">No jobs yet today.</p>`;
   loadMyOrders(); loadMyTarget();
 }
-// The operator's own target: today, this week and this month, as numbers and percent.
+// The operator's or tally clerk's own target: today, this week and this month, as numbers and percent.
 // The Sheet does the counting, because most work is timed on the clerk's phone.
 async function loadMyTarget() {
   const s = store.get("session"), now = new Date(), day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (!isWorker(s?.role)) return;
+  if (!isWorker(s?.role) && s?.role !== "clerk") return paintMyTarget(null);
   const week = new Date(day); week.setDate(day.getDate() - (day.getDay() + 6) % 7);
   const tag = s.name + "|" + dayKey(day), old = store.get("myTarget");
   paintMyTarget(old && old.tag === tag ? old : null);
@@ -1400,7 +1421,9 @@ async function loadMyTarget() {
 }
 const pctOf = (n, goal) => goal ? Math.round(n / goal * 100) : 0;
 function paintMyTarget(r) {
-  $("myTg").classList.toggle("hidden", !(r && r.days));
+  const clerk = store.get("session")?.role === "clerk", box = $(clerk ? "myTgC" : "myTg");
+  $("myTg").classList.add("hidden"); $("myTgC").classList.add("hidden");
+  box.classList.toggle("hidden", !(r && r.days));
   if (!r || !r.days) return;
   const goal = r.days[new Date().getDay()], all = r.days.reduce((t, n) => t + n, 0);
   let whole = 0;                                 // the month's target: each working day of this calendar month added up
@@ -1409,7 +1432,7 @@ function paintMyTarget(r) {
     <span style="text-align:right"><b style="font-size:20px">${n}</b>${g ? ` <span class="muted">/ ${g}</span><br><b>${pctOf(n, g)}%</b>` : ""}</span>
     ${g ? `<div class="bar"><i style="width:${Math.min(100, pctOf(n, g))}%"></i></div>` : ""}</div>`;
   const left = (n, g) => n >= g ? "✓ Target reached" : `${g - n} to go`;
-  $("myTg").innerHTML = `<b>🎯 Your target</b> <small class="muted">· containers</small>` +
+  box.innerHTML = `<b>🎯 Your target</b> <small class="muted">· containers${clerk ? " you recorded" : ""}</small>` +
     row("Today", r.today, goal, goal ? left(r.today, goal) : "No target today") + row("This week", r.week, all, all ? left(r.week, all) : "No target this week") +
     (r.month === undefined ? "" : row("This month", r.month, whole, whole ? left(r.month, whole) : "No target this month")) +
     `<small class="muted">Counted when the work order is finished.${r.quick ? r.all ? "" : ` ${r.quick} today not counted: done in under 1 minute.` : ""}</small>`;
@@ -2452,7 +2475,7 @@ async function downloadReport() {
     add("Work orders", XLSX.utils.json_to_sheet(woRows), [14, 12, 20, 20, 9, 18, 14, 12, 18, 18, 9, 13, 11, 20, 30, 18]);
     add("Containers", XLSX.utils.json_to_sheet(ctrRows), [14, 20, 20, 15, 7, 7, 16, 9, 13, 18, 18, 9, 13, 15]);
     Object.values(TG_KINDS).forEach(kind => { const tg = targetRows(kind, jobs, from, to);
-    if (tg) add(kind + " targets", XLSX.utils.json_to_sheet(tg.list.map(x => ({ Operator: x.name, "Containers counted": x.done, "Target to date": tg.goal, "Target for the period": tg.full,
+    if (tg) add(kind + (CLERK_TYPES[kind] ? " clerk targets" : " targets"), XLSX.utils.json_to_sheet(tg.list.map(x => ({ [CLERK_TYPES[kind] ? "Clerk" : "Operator"]: x.name, "Containers counted": x.done, "Target to date": tg.goal, "Target for the period": tg.full,
       "% of target": tg.goal ? Math.round(x.done / tg.goal * 100) : "", "Days worked": x.days, [tg.all ? "Of these, logged under 1 min" : "Not counted (under 1 min)"]: x.quick }))), [24, 19, 15, 21, 12, 12, 26]); });
     if (ex.stops.length) add("Stoppages", XLSX.utils.json_to_sheet(ex.stops.map(x => ({ Date: new Date(x.start).toLocaleDateString("en-GB"), Reason: x.reason,
       Stopped: new Date(x.start).toLocaleTimeString("en-GB"), Resumed: new Date(x.end).toLocaleTimeString("en-GB"), "Stopped for (h:mm:ss)": hm(x.minutes), Minutes: r1(x.minutes),
@@ -2869,7 +2892,8 @@ function setTab(t) {
 // report.targets = { Forklift: [Sun … Sat] }, report.drivers = active operators with their type.
 // A container finished in under a minute was logged after the work. It is always shown; whether it counts
 // is set per type on the server (report.countAll), for now yes for forklifts.
-const TG_KINDS = { "": "Forklift", R: "Reach stacker" }, TG_MIN = 60000;   // key = ending of that card's ids
+const TG_KINDS = { "": "Forklift", R: "Reach stacker", G: "Ground", M: "Machine" }, TG_MIN = 60000;   // key = ending of that card's ids
+const TG_WHO = { "Forklift": "Forklift operators", "Reach stacker": "Reach stacker operators", "Ground": "Ground tally clerks", "Machine": "Machine tally clerks" };
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function targetRows(kind, jobs, from, to) {
   const days = report.targets && report.targets[kind];
@@ -2879,7 +2903,8 @@ function targetRows(kind, jobs, from, to) {
   for (const d = new Date(from); d.getTime() < to; d.setDate(d.getDate() + 1)) { full += days[d.getDay()]; if (d.getTime() <= Date.now()) goal += days[d.getDay()]; }
   const team = (report.drivers || []).filter(u => u.kind === kind).map(u => u.name);
   const list = team.map(name => {
-    const cs = jobs.filter(j => j.operator === name).flatMap(j => j.containers || []), quick = cs.filter(c => net(c) < TG_MIN).length;
+    // An operator is credited with what he handled; a clerk with what he recorded, a shared container once
+    const cs = CLERK_TYPES[kind] ? uniqC(jobs.filter(j => j.by === name).flatMap(j => j.containers || [])) : jobs.filter(j => j.operator === name).flatMap(j => j.containers || []), quick = cs.filter(c => net(c) < TG_MIN).length;
     const good = all ? cs : cs.filter(c => net(c) >= TG_MIN);
     return { name, done: good.length, quick, days: new Set(good.map(c => dayKey(c.start))).size };
   }).sort((a, b) => b.done - a.done || b.quick - a.quick || a.name.localeCompare(b.name));
@@ -2890,7 +2915,7 @@ function paintTargets(k, jobs, from, to) {
   $("tgCard" + k).classList.toggle("no-target", !t);
   if (!t) return;
   const hit = t.goal ? t.list.filter(x => x.done >= t.goal).length : 0;
-  $("tgSub" + k).textContent = kind + " operators · " + (from > Date.now() ? "this period hasn't started"
+  $("tgSub" + k).textContent = TG_WHO[kind] + " · " + (from > Date.now() ? "this period hasn't started"
     : !t.goal ? `no target ${period === "Day" ? "on " + new Date(from).toLocaleDateString("en-GB", { weekday: "long" }) : "yet"}`
     : `${t.goal} containers each${period !== "Day" && t.full !== t.goal ? ` by today (${t.full} for the whole ${period.toLowerCase()})` : ""} · ${hit} of ${t.list.length} on target`);
   $("tgList" + k).innerHTML = t.list.length ? t.list.map(x => {
@@ -2899,7 +2924,7 @@ function paintTargets(k, jobs, from, to) {
     return `<div class="tg ${ok ? "hit" : ""}"><span>${ok ? "✓ " : ""}${esc(x.name)}${sub ? `<br><small class="muted">${sub}</small>` : ""}</span>
       <span style="text-align:right;white-space:nowrap"><b>${x.done}</b>${t.goal ? ` <span class="muted">/ ${t.goal}</span> · <b>${pctOf(x.done, t.goal)}%</b>` : ""}</span>
       ${t.goal ? `<div class="bar"><i style="width:${Math.min(100, x.done / t.goal * 100)}%"></i></div>` : ""}</div>`;
-  }).join("") : `<p class="muted">No operators of this type yet.</p>`;
+  }).join("") : `<p class="muted">Nobody has this type yet.</p>`;
   $("tgEdit" + k).classList.toggle("hidden", !(me.role === "manager" || me.role === "admin"));
   if (!$("tgEdit" + k).open || !$("tgDays" + k).children.length)       // don't overwrite figures being typed
     $("tgDays" + k).innerHTML = [1, 2, 3, 4, 5, 6, 0].map(i => `<div><label>${DAYS[i]}</label><input type="number" inputmode="numeric" min="0" max="200" id="tg${k}-${i}" value="${t.days[i]}"></div>`).join("");
@@ -3106,6 +3131,7 @@ function route() {
     if (supTab === "records" && s.role !== "admin") supTab = "orders";
     setTab(supTab);
     if (wantTV) { wantTV = false; toggleTV(true); }
+    loadMyTarget();      // a clerk's own target; hidden for everyone else here
     return;
   }
   if (!a && isWorker(s.role) && Object.keys(getActives()).length) { store.set("open", Object.keys(getActives())[0]); return route(); }
@@ -3190,7 +3216,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29m";
+const APP_VERSION = "2026-12-29n";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
@@ -3222,7 +3248,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) chec
 window.addEventListener("online", () => { toast("Back online — uploading…"); sync(); });
 setInterval(() => {
   sync();
-  if (!$("newJob").classList.contains("hidden") && !document.hidden) loadMyTarget();
+  if ((!$("newJob").classList.contains("hidden") || store.get("session")?.role === "clerk") && !document.hidden) loadMyTarget();
   if (!$("super").classList.contains("hidden") && ["dash", "live", "ops"].includes(supTab)) refreshSuper();
 }, 60000);
 </script>
