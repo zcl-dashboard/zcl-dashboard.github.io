@@ -126,7 +126,7 @@ let S;if(LIVE){S={user:null,edit:{},skip:{},A:[],T:[]};try{S.token=sessionStorag
 let busy=false;const api=async(action,x={})=>{let r;try{r=await(await fetch(API,{method:'POST',body:JSON.stringify({action,token:S.token,...x})})).json()}catch{r={ok:false,error:'Can’t reach the helpdesk. Check your connection and try again.'}}if(r.expired)leave();return r};
 const token=t=>{S.token=t;try{t?sessionStorage.setItem('zclcc',t):sessionStorage.removeItem('zclcc')}catch{}};
 const leave=()=>{token('');S.me=null;S.user=null;S.T=[];S.A=[];S.must=false;delete S.people;delete S.pin;delete S.net;delete S.key;if($('dlg').open)$('dlg').close();draw()};
-const load=async()=>{const r=await api('data');if(r.mustChange){S.must=true;S.user=S.user||'';draw();return}if(!r.ok){if(!r.expired)say(r.error);if(!S.me)draw();return}S.must=false;S.me=r.me;S.user=r.me.name;S.T=r.T;S.A=r.A;S.assetsDown=r.assetsDown;S.net=r.net;if(r.IT)IT=r.IT;if(r.people)S.people=r.people;if(r.me.admin)SEC.people='People';else delete SEC.people;draw()};
+const load=async()=>{const t=S.token,r=await api('data');if(S.token!==t)return; /* signed out while this was loading */if(r.mustChange){S.must=true;S.user=S.user||'';draw();return}if(!r.ok){if(!r.expired)say(r.error);if(!S.me)draw();return}S.must=false;S.me=r.me;S.user=r.me.name;S.T=r.T;S.A=r.A;S.assetsDown=r.assetsDown;S.net=r.net;if(r.IT)IT=r.IT;if(r.people)S.people=r.people;if(r.me.admin)SEC.people='People';else delete SEC.people;draw()};
 const send=async(id,d,x)=>{const r=await api('ticket',{id,do:d,...x});if(r.ok){S.T=S.T.map(t=>t.id===id?r.t:t);draw()}return r};
 const keep=()=>{if(LIVE)return;try{localStorage.setItem('zclhub',JSON.stringify(S))}catch{}};
 const U=()=>LIVE?S.me:USERS.find(u=>u.name===S.user),KIND={firewall:'Firewall',server:'Server',printer:'Printer',wireless:'Access point',network:'Network device',workstation:'Desktop'},upFor=s=>{const h=Math.floor(s/3600);return h>47?Math.floor(h/24)+' days':h?h+' h':Math.floor(s/60)+' min'},
@@ -281,6 +281,16 @@ addEventListener('hashchange',()=>{delete S.pin;delete S.key;if($('dlg').open)$(
 if(LIVE){document.querySelector('.sample').hidden=true;document.querySelector('.band').style.paddingTop='16px';$('me').insertAdjacentHTML('beforeend','<button data-do="pin">Change PIN</button>');
  // Look for new tickets every minute, but never while someone is typing or reading a ticket
  setInterval(()=>{const a=document.activeElement;if(S.me&&!busy&&!document.hidden&&!$('dlg').open&&!(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName))&&!$('new')&&sec()!=='people')load()},6e4)}
-draw();if(LIVE&&S.token)load();
+draw();
+// Signed out after 5 minutes without a tap, key press, scroll or mouse move. The page's own refresh doesn't count as activity.
+// The last activity is remembered, so a laptop that slept or a page that was closed and restored is signed out as well.
+if(LIVE){const IDLE=5*6e4,WARN=3e4;let last=Date.now(),kept=0,warned=false;try{last=+sessionStorage.getItem('zclcc-at')||last}catch{}
+ const idle=()=>{if(!S.token)return false;const t=Date.now()-last;
+  if(t>=IDLE){api('logout');leave();warned=false;$('say').hidden=true;const p=document.createElement('p');p.className='muted';p.id='idle';p.setAttribute('role','status');p.style.marginTop='14px';p.textContent='You were signed out after 5 minutes without activity.';$('signin')?.append(p);return true}
+  if(t>=IDLE-WARN&&!warned){warned=true;say('Signing you out in 30 seconds. Move or tap to stay.');clearTimeout(say.h)}return false},
+ act=()=>{if(idle())return;last=Date.now();if(warned){warned=false;$('say').hidden=true}if(last-kept>5e3){kept=last;try{sessionStorage.setItem('zclcc-at',last)}catch{}}};
+ ['pointerdown','keydown','wheel','touchstart','mousemove','scroll'].forEach(e=>addEventListener(e,act,{passive:true,capture:true}));
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)idle()});setInterval(idle,5e3);if(!S.token)last=Date.now();else idle()}
+if(LIVE&&S.token)load();
 }
 </script></body></html>
