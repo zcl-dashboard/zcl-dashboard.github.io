@@ -354,7 +354,7 @@
       <div class="chips" id="oTermChips"></div>
       <div class="boss-only">
         <label>Clerk</label>
-        <select id="oClerk" onchange="paintOperatorPicker()"></select>
+        <select id="oClerk" onchange="paintMachinePicker(); paintOperatorPicker()"></select>
       </div>
       <label>Machines <small class="muted">(tick one or more)</small></label>
       <div id="oEquip" class="ticks"></div>
@@ -562,7 +562,7 @@
     </div>
     <div class="card" data-tabs="team">
       <b>📝 Tally clerks</b> <small class="muted" id="ckCount"></small><br>
-      <small class="muted">Tap Ground or Machine for each clerk. It saves straight away.</small>
+      <small class="muted">Ground clerks handle forklifts, machine clerks handle reach stackers. Tap to set it. It saves straight away.</small>
       <div id="ckList" style="margin-top:6px"></div>
     </div>
     <div class="card" data-tabs="team">
@@ -620,7 +620,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29l"></script>
+<script src="training.js?v=2026-12-29m"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -725,8 +725,13 @@ let newKind = "Forklift";
 function pickKind(label) { newKind = kindOf(label); chips($("kindChips"), Object.values(OP_KINDS), OP_KINDS[newKind], pickKind); }
 // Operators that may drive a machine of this type (untyped operators still show, marked, so nobody is locked out)
 const fitsMachine = (u, type) => !OP_KINDS[type] || !u.kind || u.kind === type;
-// ---- Tally clerk types: ground or machine. A label used to group clerks; it doesn't limit what they can do ----
-const CLERK_TYPES = { Ground: "Ground tally clerk", Machine: "Machine tally clerk" };
+// ---- Tally clerk types: ground, machine or both ----
+const CLERK_TYPES = { Ground: "Ground tally clerk", Machine: "Machine tally clerk", Both: "Ground and machine tally clerk" };
+// Ground clerks handle forklifts, machine clerks handle reach stackers; "Both" or no type yet handles either.
+// Checked when an order is made (here and in the Sheet). Orders a clerk already has are never blocked.
+const CLERK_DRIVES = { Ground: "Forklift", Machine: "Reach stacker" };
+const drives = name => CLERK_DRIVES[(serverUsers.find(u => u.name === name && u.role === "clerk") || {}).kind];
+const fitsClerk = (clerk, type) => !drives(clerk) || !OP_KINDS[type] || type === drives(clerk);
 let newCk = "";
 function pickCk(label) { newCk = Object.keys(CLERK_TYPES).find(k => CLERK_TYPES[k] === label) || ""; chips($("ckChips"), Object.values(CLERK_TYPES), CLERK_TYPES[newCk], pickCk); }
 // Clerk choices for a dropdown, under a heading per type (plain list until someone has a type)
@@ -737,9 +742,9 @@ function clerkOptions(list, text) {
     return l.length ? `<optgroup label="${k ? CLERK_TYPES[k] + "s" : "Type not set"}">${opts(l)}</optgroup>` : ""; }).join("");
 }
 function paintClerkTypes() {
-  const list = serverUsers.filter(u => u.role === "clerk" && u.active), n = k => list.filter(u => u.kind === k).length, rest = list.length - n("Ground") - n("Machine");
-  $("ckCount").textContent = `· ${n("Ground")} ground · ${n("Machine")} machine${rest ? ` · ${rest} not set` : ""}`;
-  $("ckList").innerHTML = list.length ? list.map(u => `<div class="job" style="align-items:center"><span>${esc(u.name)}</span><span style="display:flex;gap:6px">${Object.keys(CLERK_TYPES).map(k =>
+  const list = serverUsers.filter(u => u.role === "clerk" && u.active), n = k => list.filter(u => u.kind === k).length, rest = list.length - n("Ground") - n("Machine") - n("Both");
+  $("ckCount").textContent = `· ${n("Ground")} ground · ${n("Machine")} machine${n("Both") ? ` · ${n("Both")} both` : ""}${rest ? ` · ${rest} not set` : ""}`;
+  $("ckList").innerHTML = list.length ? list.map(u => `<div class="job" style="align-items:center;flex-wrap:wrap;gap:8px"><span>${esc(u.name)}</span><span style="display:flex;gap:6px">${Object.keys(CLERK_TYPES).map(k =>
     `<button class="chip ${u.kind === k ? "on" : ""}" aria-pressed="${u.kind === k}" data-name="${esc(u.name)}" data-kind="${k}" onclick="setClerkType(this)">${k}</button>`).join("")}</span></div>`).join("")
     : `<p class="muted">No clerks yet.</p>`;
 }
@@ -750,7 +755,7 @@ async function setClerkType(b) {
   try {
     const r = await api("setClerkType", { clerk: u.name, kind });
     if (!r.ok) throw new Error(r.error);
-    toast(`${u.name} is now a ${CLERK_TYPES[kind].toLowerCase()}.`); paintCrewClerks(); pickRole(newRole); paintUserList();
+    toast(`${u.name} is now a ${CLERK_TYPES[kind].toLowerCase()}.`); paintCrewClerks(); pickRole(newRole); paintUserList(); paintMachinePicker(); paintOperatorPicker();
   } catch (e) { u.kind = old; paintClerkTypes(); toast(e instanceof TypeError ? "No connection — not saved." : e.message || "Not saved."); }
 }
 function pickRole(v) {
@@ -815,7 +820,7 @@ function paintUserList() {
       </div>
     </div>`; };
   $("userList").innerHTML = ["admin", "manager", "supervisor", "clerk", "operator", "viewer"].map(role => {
-    const order = u => ["Ground", "Machine"].indexOf(u.kind) + 1 || 9;
+    const order = u => ["Ground", "Machine", "Both"].indexOf(u.kind) + 1 || 9;
     const list = serverUsers.filter(u => u.role === role); if (role === "clerk") list.sort((a, b) => order(a) - order(b));
     return `<div class="role-h">${role === "manager" ? "operations manager" : role}s · ${list.filter(u => u.active).length} active</div>` +
       (list.length ? list.map(row).join("") : `<p class="muted" style="margin:4px 0">None yet.</p>`);
@@ -1537,7 +1542,7 @@ async function renderOrders() {
         ? `<option value="">— pick the clerk —</option>` + clerkOptions(clerks, x => `${x.name} · ${crewOf(x.name).length} operator${crewOf(x.name).length === 1 ? "" : "s"}`)
         : `<option value="">No clerks yet — add one in 👥 Team</option>`;
       if (keep) $("oClerk").value = keep;
-      paintOperatorPicker();
+      paintMachinePicker(); paintOperatorPicker();
     }
     if (!o.ok) { if (cached) return note("⚠ " + o.error); return $("ordList").innerHTML = `<p class="muted">${esc(o.error)}</p>`; }
     const same = cached && JSON.stringify(cached) === JSON.stringify(o.orders);
@@ -1712,7 +1717,7 @@ function paintOperatorPicker() {
   const fit = l => types.length ? l.filter(u => types.some(t => fitsMachine(u, t))) : l;
   const tag = u => (OP_KINDS[u.kind] ? ` <small class="muted">${OP_KINDS[u.kind]}</small>` : " <small class=\"muted\">(type not set)</small>") + (u.clerk ? "" : " <small class=\"muted\">(no crew yet)</small>");
   const clerk = $("oClerk").value;
-  const crew = fit(clerk ? crewPlusFree(clerk) : serverUsers.filter(u => u.active && u.role === "operator"));
+  const crew = fit(clerk ? crewPlusFree(clerk) : serverUsers.filter(u => u.active && u.role === "operator")).filter(u => fitsClerk(clerk, u.kind));
   $("oOperator").innerHTML = !clerk ? `<p class="muted" style="margin:6px 0">Pick the clerk first.</p>`
     : crew.length ? crew.map(u => tickBox("oO", u.name, esc(u.name) + tag(u), keep.has(u.name))).join("") +
       `<small class="muted">None ticked = ${esc(clerk)} chooses from his crew.</small>`
@@ -1731,7 +1736,7 @@ function paintCrew() {
   const clerk = $("crewClerk").value;
   $("crewSave").classList.toggle("hidden", !clerk);
   if (!clerk) return $("crewList").innerHTML = "";
-  const ops = serverUsers.filter(u => u.active && u.role === "operator");
+  const ops = serverUsers.filter(u => u.active && u.role === "operator" && (u.clerk === clerk || fitsClerk(clerk, u.kind)));
   const group = (title, list) => list.length ? `<div class="role-h">${title}</div>` + list.map(u => `
     <label style="display:flex;gap:10px;align-items:center;margin:6px 0;font-size:15px;color:var(--text)">
       <input type="checkbox" class="crewBox" value="${esc(u.name)}" ${u.clerk === clerk ? "checked" : ""} style="width:20px;height:20px">
@@ -1866,10 +1871,11 @@ async function addMachine() {
 function paintMachinePicker() {
   const list = store.get("machines", []), keep = new Set(ticked("oM"));
   const on = 'onchange="paintOperatorPicker()"';
-  $("oEquip").innerHTML = list.length
-    ? list.map(m => { const down = m.status === "Breakdown" || m.status === "Service";
+  const clerk = $("oClerk").value, only = drives(clerk);
+  $("oEquip").innerHTML = (only ? `<small class="muted" style="display:block;margin-bottom:4px">Only ${only.toLowerCase()}s: ${esc(clerk)} is a ${CLERK_TYPES[serverUsers.find(u => u.name === clerk).kind].toLowerCase()}.</small>` : "") + (list.length
+    ? list.filter(m => fitsClerk(clerk, m.type)).map(m => { const down = m.status === "Breakdown" || m.status === "Service";
         return tickBox("oM", m.name, `${esc(m.name)} <small class="muted">${esc(m.type)} — ${m.status}</small>`, keep.has(m.name) && !down, on + (down ? " disabled" : "")); }).join("")
-    : EQUIPMENT.map(e => tickBox("oM", e, esc(e), keep.has(e), on)).join("");
+    : EQUIPMENT.filter(e => fitsClerk(clerk, e)).map(e => tickBox("oM", e, esc(e), keep.has(e), on)).join(""));
 }
 
 // ---- Machine availability report (from the Sheet's MachineLog) ----
@@ -3184,7 +3190,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29l";
+const APP_VERSION = "2026-12-29m";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

@@ -33,9 +33,9 @@
         u("Admin Trainer", "admin"), u("Supervisor Trainer", "supervisor"), u("Manager Trainer", "manager"),
         u("Clerk Amina", "clerk", { kind: "Machine" }), u("Clerk Juma", "clerk", { kind: "Ground" }), u("Office TV", "viewer"),
         u("RS Ops 1", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" }),
-        u("FL Ops 1", "operator", { pin: "", clerk: "Clerk Amina", kind: "Forklift" }),
+        u("FL Ops 1", "operator", { pin: "", clerk: "Clerk Juma", kind: "Forklift" }),
         u("FL Ops 2", "operator", { pin: "", clerk: "Clerk Juma", kind: "Forklift" }),
-        u("RS Ops 2", "operator", { pin: "", clerk: "Clerk Juma", kind: "Reach stacker" })
+        u("RS Ops 2", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" })
       ],
       customers: ["Practice Copper Ltd", "Sample Mining Co", "Training Freight Ltd"],
       machines: [m("Forklift T1", "Forklift"), m("Forklift T2", "Forklift"), m("RS T1", "Reach stacker"), m("RS T2", "Reach stacker")],
@@ -59,7 +59,7 @@
   function practiceOrders() {
     const t = now(), F = "Forklift", R = "Reach stacker", A = ["Clerk Amina", "RS Ops 1", "RS T1", "FL Ops 1", "Forklift T1"], J = ["Clerk Juma", "RS Ops 2", "RS T2", "FL Ops 2", "Forklift T2"];
     const o = (n, customer, terminal, team, kind, mins, list, extra) => Object.assign({ id: "PRACTICE-" + String(n).padStart(2, "0"), practice: true, customer, terminal,
-      clerk: team[0], operator: kind === R ? team[1] : team[3], equipment: kind, machine: kind === R ? team[2] : team[4], truck: "",
+      clerk: kind === R ? "Clerk Amina" : "Clerk Juma", operator: kind === R ? team[1] : team[3], equipment: kind, machine: kind === R ? team[2] : team[4], truck: "",
       containers: list.map(([no, size, task, commodity]) => ({ no, size, task, commodity, done: false })),
       status: "Assigned", assigned: t - mins * MIN, assignedBy: "Supervisor Trainer", started: null, comment: "", commentBy: "",
       approval: "Pending", approvalBy: "", approvalAt: 0, approvalNote: "", check: "", checkBy: "", checkAt: 0, checkNote: "" }, extra);
@@ -110,7 +110,7 @@
         containers.push({ no: "SMPU" + (k + 1) + "00000" + i, size: k % 2 ? "40ft" : "20ft", task, commodity: "", start: s, end: e, minutes: +(len * .9 / MIN).toFixed(1), stopped: i ? 0 : +(off / MIN).toFixed(2), gapBefore: i ? +(len * .1 / MIN).toFixed(1) : 0 });
       }
       const end = containers[n - 1].end;
-      db.jobs.push({ id: "WO-SAMPLE" + (k + 1), sample: true, operator, equipment, machine, customer, task, terminal: k % 2 ? "ICD" : "CFS", truck: "", orderId: "", by: k % 2 ? "Clerk Juma" : "Clerk Amina", start, end,
+      db.jobs.push({ id: "WO-SAMPLE" + (k + 1), sample: true, operator, equipment, machine, customer, task, terminal: k % 2 ? "ICD" : "CFS", truck: "", orderId: "", by: equipment === "Forklift" ? "Clerk Juma" : "Clerk Amina", start, end,
         minutes: +((end - start - off) / MIN).toFixed(1), stopped: +(off / MIN).toFixed(2), delay: "", idleBefore: 0, containers, synced: true,
         stops: why ? [{ start: start + len / 4, end: start + len / 4 + off, reason: why, no: containers[0].no }] : [], casuals: cas.map(i => db.casuals[i]).filter(Boolean) });
     });
@@ -125,6 +125,9 @@
   // Practice data saved before an update keeps working; any training account added since is topped up
   seed().users.forEach(u => { if (!db.users.some(x => x.name === u.name)) db.users.push(u); });
   if (!db.clerkTypes) { db.clerkTypes = true; [["Clerk Amina", "Machine"], ["Clerk Juma", "Ground"]].forEach(([n, k]) => { const u = db.users.find(x => x.name === n); if (u && !u.kind) u.kind = k; }); }
+  // Crews follow the clerk types: forklift operators under the ground clerk, reach stackers under the machine clerk
+  if (!db.crewByType) { db.crewByType = true; [["FL Ops 1", "Clerk Juma"], ["RS Ops 2", "Clerk Amina"]].forEach(([n, c]) => { const u = db.users.find(x => x.name === n); if (u) u.clerk = c; });
+    db.orders = db.orders.filter(o => !o.practice || o.status !== "Assigned"); }
   db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4] }, db.targets);
   delete db.targets["Reach stacker"];                 // to be decided, as on the real Sheet
   const COUNT_ALL = ["Forklift"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
@@ -293,6 +296,8 @@
       case "assign": {
         const x = p.order || {}; if (me.role === "viewer" || me.role === "operator") return err("You can't create orders.");
         if (["CFS", "ICD"].indexOf(x.terminal) < 0) return err("Pick CFS or ICD for this order.");
+        const ck = find(x.clerk), only = ck && { Ground: "Forklift", Machine: "Reach stacker" }[ck.kind], other = only && ops(x.equipment).find(e => ["Forklift", "Reach stacker"].includes(e) && e !== only);
+        if (other) return err(ck.name + " is a " + ck.kind.toLowerCase() + " tally clerk and handles " + only.toLowerCase() + "s only. Pick another clerk for the " + other.toLowerCase() + ", or make two orders.");
         const id = "TRN-" + String(++db.seq).padStart(3, "0");
         db.orders.push({ id, customer: x.customer, clerk: x.clerk || "", operator: x.operator || "", equipment: x.equipment || "", machine: x.machine || "",
           truck: x.truck || "", terminal: x.terminal || "",
