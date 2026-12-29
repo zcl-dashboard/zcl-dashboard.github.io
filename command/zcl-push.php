@@ -92,7 +92,9 @@ function install(): void {
 if (in_array('--setup', $argv, true)) {
     if (posix_geteuid() !== 0) stop('Run this with sudo.');
     echo 'Paste the connection key, then press Enter (it stays hidden): ';
-    system('stty -echo'); $key = trim((string) fgets(STDIN)); system('stty echo'); echo "\n";
+    system('stty -echo'); $key = trim((string) fgets(STDIN)); echo "\n";
+    // Typing stays hidden until the very end, and a second paste is thrown away, so the key can't show up on screen
+    register_shutdown_function(function () { system('stty -icanon min 0 time 2'); while (($x = fread(STDIN, 4096)) !== false && $x !== '') {} system('stty icanon echo'); });
     if (!preg_match('/^zcl-[0-9a-f]{64}$/', $key)) stop('That is not a full key. Nothing was changed. Copy it again and retry.');
     $r = send(['action' => 'push', 'key' => $key, 'test' => true]);
     if (empty($r['ok'])) stop('The Command Centre refused the key: ' . ($r['error'] ?? '?') . ' Nothing was changed.');
