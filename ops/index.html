@@ -134,6 +134,16 @@
 </style>
 <link rel="stylesheet" href="../theme.css">
 <script src="../theme.js"></script>
+<!-- The look. LOOK is what everyone gets: "classic" or "radken". To roll back, change this one word.
+     Anyone can try the other one on their own device with ?look=radken, and return with ?look=classic -->
+<script>
+(function () {
+  var LOOK = "classic", q = new URLSearchParams(location.search).get("look"), mine = null;
+  try { if (q === "radken" || q === "classic") localStorage.setItem("zclOpsLook", q); mine = localStorage.getItem("zclOpsLook"); } catch (e) { mine = q; }
+  document.documentElement.setAttribute("data-look", mine === "radken" || mine === "classic" ? mine : LOOK);
+})();
+</script>
+<link rel="stylesheet" href="radken.css?v=1">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
 <script src="../install.js"></script>

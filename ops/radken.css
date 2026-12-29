@@ -1,0 +1,69 @@
+/* Ops Work Orders in the Radken look, with the ZCL name: navy and gold, Bricolage Grotesque headings, IBM Plex Sans text.
+   Only colours, type and spacing. Nothing here changes how the app works, and nothing applies unless <html data-look="radken">.
+   Which look everyone gets is one word near the top of index.html (LOOK). */
+@import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap");
+
+html[data-look="radken"] {
+  color-scheme: dark;
+  --navy: #0b2545; --gold: #e8aa42; --on-gold: #0b2545; --head: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --bg: #0c1626; --card: #122139; --line: #22344f; --text: #e7eef5; --muted: #9aaabd; --brand: #e8aa42; --soft: #182944; --act: #e8aa42; --on-act: #0b2545;
+}
+html[data-look="radken"][data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f6fa; --card: #ffffff; --line: #d5dee8; --text: #13233a; --muted: #55657a; --field: #ffffff; --soft: #f3f6fa;
+  --brand: #e8aa42; --act: #0b2545; --on-act: #ffffff;
+}
+html[data-look="radken"] body { font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; font-size: 16px; }
+html[data-look="radken"] :is(button, input, select, textarea) { font-family: inherit; }
+html[data-look="radken"] :is(button, a, input, select, textarea, summary):focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+
+/* Header: navy band, ZCL OPS in white, Work Orders in gold */
+html[data-look="radken"] body > header { background: var(--navy); border-bottom: 0; color: #fff; padding: 14px max(16px, 2.5vw); }
+html[data-look="radken"] body > header b { font: 800 20px/1.1 var(--head); color: #fff; letter-spacing: 0; }
+html[data-look="radken"] body > header b + small { font: 800 20px/1.1 var(--head); color: var(--gold); margin-left: 4px; }
+html[data-look="radken"] body > header #who { color: #d5deea; font-size: 14px; }
+
+/* Headings */
+html[data-look="radken"] :is(h1, h2, h3) { font-family: var(--head); line-height: 1.15; }
+html[data-look="radken"] #login h2, html[data-look="radken"] #changePin h2 { font-size: 34px; font-weight: 800; }
+html[data-look="radken"] .card > b:first-child, html[data-look="radken"] .card > div:first-child > b:first-child,
+html[data-look="radken"] .card > div:first-child > div:first-child > b:first-child { font-family: var(--head); font-size: 20px; font-weight: 600; }
+html[data-look="radken"] .role-h, html[data-look="radken"] summary { color: var(--text); letter-spacing: 0; text-transform: none; font-size: 15px; font-weight: 600; }
+html[data-look="radken"] summary::marker { color: var(--gold); }
+
+/* Surfaces */
+html[data-look="radken"] .card { border-radius: 12px; padding: 20px; box-shadow: none; }
+html[data-look="radken"] :is(input, select, textarea) { border-radius: 8px; background: var(--field, var(--bg)); }
+html[data-look="radken"] input[type="checkbox"], html[data-look="radken"] input[type="radio"] { accent-color: var(--act); }
+html[data-look="radken"] label { font-size: 14px; }
+html[data-look="radken"] .job { padding: 13px 0; }
+html[data-look="radken"] #teamStats > * { border-radius: 10px !important; }
+html[data-look="radken"] #teamStats b { font-family: var(--head); font-weight: 800; font-size: 26px; }
+html[data-look="radken"] .timer { font-family: var(--head); }
+
+/* Buttons. Green and red keep their meaning on the work buttons (begin, stop); everything else is navy, or gold in the dark */
+html[data-look="radken"] .chip { border-radius: 8px; background: var(--card); min-height: 42px; font-weight: 500; }
+html[data-look="radken"] :is(.chip.on, .ap-parts #apNo.on) { background: var(--act); border-color: var(--act); color: var(--on-act); }
+html[data-look="radken"] button.big { border-radius: 8px; font-weight: 600; }
+html[data-look="radken"] :is(#login, #changePin, #autoOut) .go, html[data-look="radken"] button.go[onclick*="xport"], html[data-look="radken"] button.go[onclick*="ownload"] { background: var(--act); color: var(--on-act); font-size: 17px; padding: 15px 20px; }
+html[data-look="radken"] body > header .chip { background: none; border-color: #5b6f90; color: #fff; }
+html[data-look="radken"] .pill, html[data-look="radken"] .st { border-radius: 6px; font-weight: 500; }
+
+/* The menu: one navy panel with a gold mark on the page you are on */
+html[data-look="radken"] .tabs { background: var(--navy); border-radius: 12px; padding: 8px; gap: 2px; margin-bottom: 14px; }
+html[data-look="radken"][data-theme="dark"] .tabs, html[data-look="radken"]:not([data-theme="light"]) .tabs { background: #0a1c33; border: 1px solid var(--line); }
+html[data-look="radken"] .tabs button { background: none; border: 0; color: #c9d4e2; border-radius: 8px; font-weight: 500; min-height: 44px; font-size: 13px; }
+html[data-look="radken"] .tabs button:hover { background: #ffffff14; color: #fff; }
+html[data-look="radken"] .tabs button.on { background: var(--gold); color: var(--on-gold); font-weight: 600; }
+@media (min-width: 860px) {
+  html[data-look="radken"] body:not(.tv) #super > .tabs:not(.boss-hide) { padding: 10px; gap: 4px; }
+  html[data-look="radken"] body:not(.tv):has(#super:not(.hidden) > .tabs:not(.boss-hide)) main { max-width: 960px; padding-top: 22px; }
+  html[data-look="radken"] body.wide:not(.tv):has(#super:not(.hidden) > .tabs:not(.boss-hide)) main { max-width: 1440px; }
+  html[data-look="radken"] body:not(.tv) #super:not(.hidden):has(> .tabs:not(.boss-hide)) { grid-template-columns: 208px minmax(0, 1fr); }
+}
+@media (max-width: 859px) { html[data-look="radken"] .card { padding: 16px; } html[data-look="radken"] .tabs button { padding: 8px 4px; } }
+
+/* Small floating buttons and messages */
+html[data-look="radken"] #zclThemeBtn { background: var(--gold); color: var(--on-gold); box-shadow: 0 2px 8px #0003; }
+html[data-look="radken"] #toast { background: var(--navy); color: #fff; border: 1px solid var(--gold); }
+html[data-look="radken"] #zclInstallBtn { background: var(--navy); border: 1px solid var(--gold); font-family: "IBM Plex Sans", system-ui, sans-serif; }
