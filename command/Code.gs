@@ -13,10 +13,11 @@ const ROLES = ["staff", "it", "admin"];
 const T_COLS = ["ID", "Kind", "Raised by", "Department", "About", "Summary", "Details", "Impact", "Urgency", "Asset tag",
   "Created", "Status", "Owner", "First reply", "Held ms", "Held since", "Done", "Fix", "Updated"];
 const L_COLS = ["When", "Ticket", "Who", "Text", "Private"];
-const U_COLS = ["Name", "Department", "Role", "Salt", "PIN hash", "Active", "Must change PIN"];
+const U_COLS = ["Name", "Department", "Role", "Salt", "PIN hash", "Active", "Must change PIN", "Username"];
 const N_COLS = ["ID", "Name", "IP", "Type", "Model", "Serial", "System", "Status", "Reason", "Uptime", "Last polled"];
 const A_COLS = ["Key", "Device", "Name", "What", "Level", "Since", "Seen", "Ticket", "Cleared"];
 const C_COLS = ["ID", "Name", "Kind", "Make and model", "Serial", "IP", "MAC", "System", "Memory MB", "Disk used %", "User", "Last seen", "Domain"];
+const DEPS = ["Operations", "Finance", "HR", "Admin", "Technical", "Procurement", "Commercial", "IT", "Management"];
 const ROBOT = "Network alert"; // the name on tickets that the network opens by itself
 const TOKEN_SECS = 21600, MAX_FAILS = 5, LOCK_SECS = 900;
 
@@ -40,13 +41,17 @@ function doPost(e) {
     lock.waitLock(20000);
     if (b.action === "login") return out_(login_(b));
     if (b.action === "push") return out_(push_(b));
+    if (b.action === "adLogin") return out_(adLogin_(b));
+    if (b.action === "code") return out_(code_(b));
+    if (b.action === "hello") { const p = PropertiesService.getScriptProperties(); return out_({ ok: true, ad: p.getProperty("adShow") === "1" ? p.getProperty("adUrl") : "" }); }
     const me = session_(b.token);
     if (!me) return out_({ ok: false, expired: true, error: "Please sign in again." });
     if (b.action === "logout") { CacheService.getScriptCache().remove("tok:" + b.token); return out_({ ok: true }); }
     if (b.action === "changePin") return out_(changePin_(me, b));
-    if (me["Must change PIN"] === true) return out_({ ok: false, mustChange: true, error: "Choose your own PIN first." });
+    if (me["Must change PIN"] === true && !me._win) return out_({ ok: false, mustChange: true, error: "Choose your own PIN first." });
     const A = { data: () => data_(me), newTicket: () => newTicket_(me, b.t || {}), ticket: () => ticket_(me, b),
-      saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me) };
+      saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me),
+      setDep: () => setDep_(me, b.dep), setLogin: () => setLogin_(me, b), adKey: () => adKey_(me), adShow: () => adShow_(me, b.on) };
     return out_(Object.prototype.hasOwnProperty.call(A, b.action) ? A[b.action]() : { ok: false, error: "Unknown action." });
   } catch (err) { console.error(err); return out_({ ok: false, error: "Something went wrong. Try again in a moment." });
   } finally { try { lock.releaseLock(); } catch (x) {} }
@@ -80,20 +85,21 @@ function login_(b) {
   const c = CacheService.getScriptCache(), key = "fail:" + clean_(b.name).toLowerCase().replace(/\s+/g, "_"), fails = Number(c.get(key) || 0);
   if (fails >= MAX_FAILS) return { ok: false, error: "Too many wrong tries. Wait 15 minutes, or ask IT to reset your PIN." };
   const u = user_(clean_(b.name));
-  if (!u || u.Active !== true || u["PIN hash"] !== hash_(u.Salt, clean_(b.pin, 20))) { c.put(key, String(fails + 1), LOCK_SECS); return { ok: false, error: "Wrong name or PIN." }; }
+  if (!u || u.Active !== true || !u["PIN hash"] || u["PIN hash"] !== hash_(u.Salt, clean_(b.pin, 20))) { c.put(key, String(fails + 1), LOCK_SECS); return { ok: false, error: "Wrong name or PIN." }; }
   c.remove(key);
   return { ok: true, token: token_(u), mustChange: u["Must change PIN"] === true };
 }
 // The token carries part of the PIN hash, so changing or resetting a PIN signs out every other device
-function token_(u) { const t = Utilities.getUuid() + Utilities.getUuid(); CacheService.getScriptCache().put("tok:" + t, JSON.stringify([u.Name, String(u["PIN hash"]).slice(0, 16)]), TOKEN_SECS); return t; }
+function token_(u, win) { const t = Utilities.getUuid() + Utilities.getUuid(); CacheService.getScriptCache().put("tok:" + t, JSON.stringify([u.Name, String(u["PIN hash"]).slice(0, 16), win ? 1 : 0]), TOKEN_SECS); return t; }
 function session_(t) {
   if (!t || typeof t !== "string") return null;
   const c = CacheService.getScriptCache(), v = c.get("tok:" + t); if (!v) return null;
-  const [name, part] = JSON.parse(v), u = user_(name);
+  const [name, part, win] = JSON.parse(v), u = user_(name);
   if (!u || u.Active !== true || String(u["PIN hash"]).slice(0, 16) !== part) return null;
-  c.put("tok:" + t, v, TOKEN_SECS); return u;
+  c.put("tok:" + t, v, TOKEN_SECS); u._win = !!win; return u;
 }
 function changePin_(me, b) {
+  if (!me["PIN hash"]) return { ok: false, error: "You sign in with your Windows password." };
   if (me["PIN hash"] !== hash_(me.Salt, clean_(b.oldPin, 20))) return { ok: false, error: "Your current PIN is wrong." };
   const p = clean_(b.newPin, 20);
   if (weak_(p)) return { ok: false, error: "Use 6 digits that aren't all the same or in order." };
@@ -126,7 +132,66 @@ function toggleUser_(me, name) {
   if (same_(u.Name, me.Name)) return { ok: false, error: "You can't switch off your own account." };
   u.Active = u.Active !== true; write_("Users", U_COLS, u); return { ok: true, people: people_() };
 }
-function people_() { return rows_("Users").map(u => ({ name: u.Name, dep: u.Department, role: u.Role, active: u.Active === true })); }
+function people_() { return rows_("Users").map(u => ({ name: u.Name, dep: u.Department, role: u.Role, active: u.Active === true, login: String(u.Username || ""), pin: !!u["PIN hash"] })); }
+
+/* ---------- Windows sign-in (checked by the office server against the domain controller) ----------
+   The office server proves itself with its own key and says who signed in. It gets a code that works once, for two minutes.
+   A Windows account opens an IT or admin account only after an admin has linked the two by hand. */
+function login__(v) { return clean_(v, 64).toLowerCase(); }
+function users_() { const sh = sh_("Users"), v = rows_("Users"); if (sh.getDataRange().getValues()[0].indexOf("Username") < 0) sh.getRange(1, U_COLS.length, 1, 1).setValues([["Username"]]); return v; }
+function adLogin_(b) {
+  const p = PropertiesService.getScriptProperties(), h = p.getProperty("adHash");
+  if (!h || typeof b.key !== "string" || h !== hash_(p.getProperty("adSalt"), b.key)) return { ok: false, error: "Wrong sign-in key." };
+  if (b.test === true) { if (!/^https:\/\/(10|172|192)\.\d+\.\d+\.\d+\/$/.test(b.url)) return { ok: false, error: "Bad address." }; p.setProperty("adUrl", b.url); return { ok: true }; }
+  const login = login__(b.user), dep = clean_(b.dep, 40), all = users_(); let name = clean_(b.name, 60).replace(/\s+/g, " ");
+  if (!/^[a-z0-9][a-z0-9._ -]*$/.test(login)) return { ok: false, error: "Bad request." };
+  if (name.length < 3 || same_(name, ROBOT)) name = login;
+  let u = all.find(x => same_(x.Username || "", login));
+  if (!u) {
+    const twin = all.find(x => same_(x.Name, name));
+    if (twin && twin.Role !== "staff") return { ok: false, error: "This account has extra rights, so it has to be linked once. Sign in with your PIN, open People and add your Windows username." };
+    if (twin && !twin.Username) { twin.Username = login; u = twin; write_("Users", U_COLS, u); }
+    else {
+      if (twin) name = (name + " (" + login + ")").slice(0, 80);
+      if (all.some(x => same_(x.Name, name))) return { ok: false, error: "Your name is already used. Ask IT." };
+      u = { Name: name, Department: dep, Role: "staff", Salt: "", "PIN hash": "", Active: true, "Must change PIN": false, Username: login };
+      sh_("Users").appendRow(line_(U_COLS, u));
+    }
+  }
+  if (u.Active !== true) return { ok: false, error: "Your helpdesk account is switched off. Ask IT." };
+  if (!u.Department && dep) { u.Department = dep; if (u._row) write_("Users", U_COLS, u); }
+  const code = Utilities.getUuid() + Utilities.getUuid();
+  CacheService.getScriptCache().put("one:" + code, u.Name, 120);
+  return { ok: true, code };
+}
+function code_(b) {
+  const c = CacheService.getScriptCache(), k = "one:" + clean_(b.code, 80), name = c.get(k); c.remove(k);
+  const u = name && user_(name);
+  return u && u.Active === true ? { ok: true, token: token_(u, true) } : { ok: false, error: "That sign-in has expired. Please sign in again." };
+}
+function setDep_(me, dep) {
+  if (me.Department) return { ok: false, error: "Your department is already set. Ask IT to change it." };
+  if (!DEPS.includes(dep)) return { ok: false, error: "Choose your department." };
+  me.Department = dep; write_("Users", U_COLS, me); return { ok: true };
+}
+function setLogin_(me, b) {
+  if (me.Role !== "admin") return deny_();
+  const login = login__(b.login), all = users_(), u = all.find(x => same_(x.Name, clean_(b.name))); if (!u) return { ok: false, error: "Person not found." };
+  if (login && !/^[a-z0-9][a-z0-9._ -]*$/.test(login)) return { ok: false, error: "Type only the username, without the domain." };
+  if (!login && !u["PIN hash"]) return { ok: false, error: "This person has no PIN, so they need the username to sign in." };
+  const other = login && all.find(x => x._row !== u._row && same_(x.Username || "", login)); if (other) return { ok: false, error: "That username belongs to " + other.Name + "." };
+  u.Username = login; write_("Users", U_COLS, u); return { ok: true, people: people_() };
+}
+function adKey_(me) {
+  if (me.Role !== "admin") return deny_();
+  const key = "zcs-" + (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ""), salt = Utilities.getUuid();
+  PropertiesService.getScriptProperties().setProperties({ adSalt: salt, adHash: hash_(salt, key) });
+  return { ok: true, key };
+}
+function adShow_(me, on) {
+  if (me.Role !== "admin") return deny_();
+  PropertiesService.getScriptProperties().setProperty("adShow", on === true ? "1" : "0"); return { ok: true };
+}
 
 /* ---------- Data ---------- */
 function shape_(t, log, it) {
@@ -144,9 +209,11 @@ function assets_(me) {
 }
 function data_(me) {
   const it = isIT_(me), log = rows_("Log"), T = rows_("Tickets").filter(t => it || same_(t["Raised by"], me.Name)), A = assets_(me);
-  const d = { ok: true, me: { name: me.Name, dep: me.Department, role: it ? "it" : "staff", admin: me.Role === "admin" }, T: T.map(t => shape_(t, log, it)).reverse(), A: A || [], assetsDown: !A };
+  const d = { ok: true, me: { name: me.Name, dep: me.Department, role: it ? "it" : "staff", admin: me.Role === "admin", pin: !!me["PIN hash"] }, T: T.map(t => shape_(t, log, it)).reverse(), A: A || [], assetsDown: !A };
   if (it) d.IT = rows_("Users").filter(u => u.Active === true && isIT_(u)).map(u => u.Name);
+  { const p = PropertiesService.getScriptProperties(); d.adUrl = p.getProperty("adShow") === "1" ? p.getProperty("adUrl") : ""; }
   if (it) d.net = net_();
+  if (me.Role === "admin") { const p = PropertiesService.getScriptProperties(); d.ad = { key: !!p.getProperty("adHash"), url: p.getProperty("adUrl") || "", show: p.getProperty("adShow") === "1" }; }
   if (me.Role === "admin") d.people = people_();
   return d;
 }
