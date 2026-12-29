@@ -67,3 +67,15 @@ html[data-look="radken"] .tabs button.on { background: var(--gold); color: var(-
 html[data-look="radken"] #zclThemeBtn { background: var(--gold); color: var(--on-gold); box-shadow: 0 2px 8px #0003; }
 html[data-look="radken"] #toast { background: var(--navy); color: #fff; border: 1px solid var(--gold); }
 html[data-look="radken"] #zclInstallBtn { background: var(--navy); border: 1px solid var(--gold); font-family: "IBM Plex Sans", system-ui, sans-serif; }
+
+/* On a computer the menu is a full-height bar on the left edge of the screen, and the page fills the rest */
+@media (min-width: 860px) {
+  html[data-look="radken"] body:not(.tv):has(#super:not(.hidden) > .tabs:not(.boss-hide)) > header { position: sticky; top: 0; z-index: 20; height: 60px; }
+  html[data-look="radken"] body:not(.tv):has(#super:not(.hidden) > .tabs:not(.boss-hide)) main, html[data-look="radken"] body.wide:not(.tv):has(#super:not(.hidden) > .tabs:not(.boss-hide)) main { max-width: none; margin: 0; padding: 0; }
+  html[data-look="radken"] body:not(.tv) #super:not(.hidden):has(> .tabs:not(.boss-hide)) { grid-template-columns: 232px minmax(0, 1fr); grid-template-rows: repeat(98, auto) 1fr; padding: 24px 24px 24px 0; min-height: calc(100vh - 60px); }
+  html[data-look="radken"] body:not(.tv):not(.wide) #super:has(> .tabs:not(.boss-hide)) > :not(.tabs) { width: 100%; max-width: 860px; }
+  html[data-look="radken"] body:not(.tv) #super:not(.hidden) > .tabs:not(.boss-hide) { width: 232px; max-width: none; height: calc(100vh - 60px); margin: -24px 0; top: 60px; padding: 14px 0 70px;
+    display: flex; flex-direction: column; gap: 2px; overflow-y: auto; border: 0; border-radius: 0; border-top: 1px solid #ffffff1a; }
+  html[data-look="radken"] body:not(.tv) #super > .tabs:not(.boss-hide) button { flex: none; width: 100%; padding: 12px 20px; border-radius: 0; font-size: 15px; }
+  html[data-look="radken"] body:not(.tv) #super > .tabs:not(.boss-hide) button.on { background: #ffffff1f; color: #fff; box-shadow: inset 4px 0 0 var(--gold); }
+}

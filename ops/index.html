@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>ZCL Ops Work Orders</title>
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#0f1720">
+<meta name="theme-color" content="#0d1f3c">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="ZCL Ops">
@@ -138,18 +138,18 @@
      Anyone can try the other one on their own device with ?look=radken, and return with ?look=classic -->
 <script>
 (function () {
-  var LOOK = "classic", q = new URLSearchParams(location.search).get("look"), mine = null;
+  var LOOK = "radken", q = new URLSearchParams(location.search).get("look"), mine = null;
   try { if (q === "radken" || q === "classic") localStorage.setItem("zclOpsLook", q); mine = localStorage.getItem("zclOpsLook"); } catch (e) { mine = q; }
   document.documentElement.setAttribute("data-look", mine === "radken" || mine === "classic" ? mine : LOOK);
 })();
 </script>
-<link rel="stylesheet" href="radken.css?v=1">
+<link rel="stylesheet" href="radken.css?v=2">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
 <script src="../install.js"></script>
 </head>
 <body>
-<div id="trainBar" class="hidden" style="background:#f5a524;color:#111;padding:8px 14px;font-size:14px;text-align:center">
+<div id="trainBar" class="hidden" style="background:#e3b04b;color:#13233a;padding:8px 14px;font-size:14px;text-align:center">
   🎓 <b>TRAINING</b> — practice data on this device only, nothing goes to the real system.
   <a href="#" onclick="if(confirm('Start the training over? All practice orders and timers on this device are cleared.'))ZCL_TRAIN.reset();return false" style="color:#111;font-weight:700">↺ Reset training</a> ·
   <a href="./" style="color:#111;font-weight:700">Leave training</a></div>
@@ -704,7 +704,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29q"></script>
+<script src="training.js?v=2026-12-29r"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -2101,7 +2101,8 @@ function renderDraft() {
 // Scroll to a card, stopping below the tab bar when that bar stays at the top of the screen
 function goTo(id) {
   const el = $(id).getBoundingClientRect(), bar = $("supTabs").getBoundingClientRect();
-  scrollTo({ top: el.top + scrollY - 12 - (getComputedStyle($("supTabs")).position === "sticky" && bar.width > el.width * .6 ? bar.height : 0), behavior: "smooth" });
+  const head = document.querySelector("body > header");
+  scrollTo({ top: el.top + scrollY - 12 - (getComputedStyle(head).position === "sticky" ? head.offsetHeight : 0) - (getComputedStyle($("supTabs")).position === "sticky" && bar.width > el.width * .6 ? bar.height : 0), behavior: "smooth" });
 }
 async function assignOrder() {
   const ms = tickedMachines(), ops = ticked("oO");
@@ -3370,6 +3371,19 @@ async function pollNotes() {
 setInterval(() => { if (!document.hidden || Date.now() - lastNotePoll > 55000) pollNotes(); }, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNotes(); });
 
+// Enter signs in from the name or PIN box, and moves on or saves when choosing a new PIN
+let entering = false;
+async function onEnter(e, fn) {
+  if (e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault(); if (entering) return;          // a second press while the PIN is being checked does nothing
+  entering = true; try { await fn(); } finally { entering = false; }
+}
+["opName", "opPin"].forEach(i => $(i).addEventListener("keydown", e => {
+  if (i === "opName" && !$("opPin").value) { if (e.key === "Enter" && $("opName").value) { e.preventDefault(); $("opPin").focus(); } return; }
+  onEnter(e, login);
+}));
+["curPin", "newPin1", "newPin2"].forEach((i, n, l) => $(i).addEventListener("keydown", e => onEnter(e, () => l[n + 1] ? $(l[n + 1]).focus() : changePin())));
+
 // ---- Start ----
 if (TRAIN) { $("trainBar").classList.remove("hidden"); $("trainHint").classList.remove("hidden"); $("trainLink").classList.add("hidden"); document.title = "TRAINING · " + document.title; }
 chips($("taskChips"), TASKS, task, v => { task = v; otherBox("taskOther", v); });
@@ -3378,7 +3392,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29q";
+const APP_VERSION = "2026-12-29r";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
