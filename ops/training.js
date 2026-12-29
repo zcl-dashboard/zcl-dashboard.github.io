@@ -313,10 +313,10 @@
       }
       case "myTarget": {
         const days = db.targets[me.kind]; if (!days) return { ok: true, days: null };
-        const cs = db.jobs.filter(j => j.operator === me.name).flatMap(j => j.containers || []).filter(c => c.start >= p.week);
+        const cs = db.jobs.filter(j => j.operator === me.name).flatMap(j => j.containers || []).filter(c => c.start >= Math.min(p.week, p.month || p.week));
         const good = cs.filter(c => c.end - c.start - (c.stopped || 0) * MIN >= MIN), today = l => l.filter(c => c.start >= p.day).length;
         const all = COUNT_ALL.includes(me.kind), n = all ? cs : good;
-        return { ok: true, days, today: today(n), week: n.length, quick: today(cs) - today(good), all };
+        return { ok: true, days, today: today(n), week: n.filter(c => c.start >= p.week).length, month: p.month ? n.filter(c => c.start >= p.month).length : undefined, quick: today(cs) - today(good), all };
       }
       case "saveTarget": {
         if (me.role !== "manager" && me.role !== "admin") return err("Only the Operations Manager or an admin sets targets.");

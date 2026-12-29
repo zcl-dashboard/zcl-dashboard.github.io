@@ -611,7 +611,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29j"></script>
+<script src="training.js?v=2026-12-29k"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1337,7 +1337,7 @@ function renderNewJob() {
     : `<p class="muted">No jobs yet today.</p>`;
   loadMyOrders(); loadMyTarget();
 }
-// The operator's own target: today and this week, as numbers and percent.
+// The operator's own target: today, this week and this month, as numbers and percent.
 // The Sheet does the counting, because most work is timed on the clerk's phone.
 async function loadMyTarget() {
   const s = store.get("session"), now = new Date(), day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -1346,7 +1346,7 @@ async function loadMyTarget() {
   const tag = s.name + "|" + dayKey(day), old = store.get("myTarget");
   paintMyTarget(old && old.tag === tag ? old : null);
   try {
-    const r = await api("myTarget", { day: day.getTime(), week: week.getTime() });
+    const r = await api("myTarget", { day: day.getTime(), week: week.getTime(), month: new Date(now.getFullYear(), now.getMonth(), 1).getTime() });
     if (!r.ok || store.get("session")?.name !== s.name) return;
     store.set("myTarget", { ...r, tag }); paintMyTarget(r);
   } catch {}   // no signal: the last known figures stay
@@ -1356,12 +1356,15 @@ function paintMyTarget(r) {
   $("myTg").classList.toggle("hidden", !(r && r.days));
   if (!r || !r.days) return;
   const goal = r.days[new Date().getDay()], all = r.days.reduce((t, n) => t + n, 0);
+  let whole = 0;                                 // the month's target: each working day of this calendar month added up
+  for (const d = new Date(new Date().getFullYear(), new Date().getMonth(), 1), m = d.getMonth(); d.getMonth() === m; d.setDate(d.getDate() + 1)) whole += r.days[d.getDay()];
   const row = (label, n, g, note) => `<div class="tg ${g && n >= g ? "hit" : ""}"><span>${label}<br><small class="muted">${note}</small></span>
     <span style="text-align:right"><b style="font-size:20px">${n}</b>${g ? ` <span class="muted">/ ${g}</span><br><b>${pctOf(n, g)}%</b>` : ""}</span>
     ${g ? `<div class="bar"><i style="width:${Math.min(100, pctOf(n, g))}%"></i></div>` : ""}</div>`;
   const left = (n, g) => n >= g ? "✓ Target reached" : `${g - n} to go`;
   $("myTg").innerHTML = `<b>🎯 Your target</b> <small class="muted">· containers</small>` +
     row("Today", r.today, goal, goal ? left(r.today, goal) : "No target today") + row("This week", r.week, all, all ? left(r.week, all) : "No target this week") +
+    (r.month === undefined ? "" : row("This month", r.month, whole, whole ? left(r.month, whole) : "No target this month")) +
     `<small class="muted">Counted when the work order is finished.${r.quick ? r.all ? "" : ` ${r.quick} today not counted: done in under 1 minute.` : ""}</small>`;
 }
 function renderRunning(a) {
@@ -3139,7 +3142,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29j";
+const APP_VERSION = "2026-12-29k";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
