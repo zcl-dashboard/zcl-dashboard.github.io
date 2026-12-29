@@ -48,7 +48,7 @@ function collect(): array {
     }
     $out = ['devices' => $devices, 'alerts' => $alerts];
     // Trouble with GLPI must never hold back network news
-    try { $out['computers'] = computers($db); } catch (PDOException $x) { fwrite(STDERR, 'GLPI computers left out: ' . $x->getMessage() . "\n"); }
+    try { $out['computers'] = computers($db); if (!empty($GLOBALS['hereChecked'])) $out['here'] = true; } catch (PDOException $x) { fwrite(STDERR, 'GLPI computers left out: ' . $x->getMessage() . "\n"); }
     if (isset($out['computers'])) try { $out['apps'] = apps($db); } catch (PDOException $x) { fwrite(STDERR, 'Installed apps left out: ' . $x->getMessage() . "\n"); }
     if (is_dir(getenv('ZCL_DAYS') ?: DAYS)) try { $out['usage'] = usage($db, $devices); } catch (Throwable $x) { fwrite(STDERR, 'Usage left out: ' . $x->getMessage() . "\n"); }
     return $out;
@@ -63,10 +63,11 @@ function computers(PDO $db): array {
         (SELECT ROUND(100 * (1 - i.freesize / i.totalsize)) FROM {$g}items_disks i WHERE i.itemtype = 'Computer' AND i.items_id = c.id AND i.is_deleted = 0 AND i.totalsize > 0 AND (i.mountpoint LIKE 'C:%' OR i.name LIKE 'C:%' OR i.mountpoint = '/') ORDER BY i.id LIMIT 1) AS disk
         FROM {$g}computers c LEFT JOIN {$g}manufacturers m ON m.id = c.manufacturers_id LEFT JOIN {$g}computermodels o ON o.id = c.computermodels_id LEFT JOIN {$g}computertypes t ON t.id = c.computertypes_id
         WHERE c.is_deleted = 0 AND c.is_template = 0 ORDER BY c.id LIMIT 500")->fetchAll();
-    $net = [];
+    $net = []; $all = [];
     foreach ($db->query("SELECT p.items_id AS id, a.name AS ip, p.mac FROM {$g}networkports p JOIN {$g}networknames n ON n.itemtype = 'NetworkPort' AND n.items_id = p.id AND n.is_deleted = 0
         JOIN {$g}ipaddresses a ON a.itemtype = 'NetworkName' AND a.items_id = n.id AND a.is_deleted = 0 WHERE p.itemtype = 'Computer' AND p.is_deleted = 0 AND a.version = 4 ORDER BY p.id") as $r) {
         if (preg_match('/^(127\.|169\.254\.|0\.)/', $r['ip'])) continue;
+        $all[$r['id']][] = $r;
         // The office network wins over VPN and virtual adapters
         if (!isset($net[$r['id']]) || (str_starts_with($r['ip'], '192.168.88.') && !str_starts_with($net[$r['id']]['ip'], '192.168.88.'))) $net[$r['id']] = $r;
     }
@@ -75,7 +76,23 @@ function computers(PDO $db): array {
         $c['kind'] = preg_match('/server/i', (string) $c['os']) ? 'Server' : (preg_match('/laptop|notebook|portable|convertible|detachable|tablet/i', $k) ? 'Laptop' : 'Desktop');
         $c['ip'] = $net[$c['id']]['ip'] ?? ''; $c['mac'] = $net[$c['id']]['mac'] ?? '';
     }
+    unset($c);
+    try { here($list, $all); } catch (Throwable $x) { fwrite(STDERR, 'Network check left out: ' . $x->getMessage() . "\n"); }
     return $list;
+}
+
+/* Which computers are on the office network right now. Each address GLPI knows is knocked on once; a computer that is here answers
+   the network's own "who has this address" question even when its firewall drops everything else. A computer counts as here when
+   one of its network cards answered in the last few seconds. Nothing is sent to the computers but that knock, and nothing is stored. */
+function here(array &$list, array $all): void {
+    $ips = []; foreach ($all as $rs) foreach ($rs as $r) if (inside($r['ip'])) $ips[$r['ip']] = 1;
+    foreach (array_keys($ips) as $ip) if ($f = @fsockopen("udp://$ip", 9, $n, $m, 0.05)) { @fwrite($f, 'x'); fclose($f); }
+    if ($ips) sleep((int) (getenv('ZCL_WAIT') ?: 8)); // a remembered address is checked again only after about 5 seconds
+    $ok = [];
+    $t = getenv('ZCL_NEIGH') ? (string) @file_get_contents(getenv('ZCL_NEIGH')) : (string) shell_exec('ip -4 neigh show 2>/dev/null');
+    foreach (explode("\n", $t) as $l) if (preg_match('/ lladdr (([0-9a-f]{2}:){5}[0-9a-f]{2}) .*\b(REACHABLE|PERMANENT)\b/i', $l, $m)) $ok[strtolower($m[1])] = 1;
+    foreach ($list as &$c) { $c['here'] = false; foreach ($all[$c['id']] ?? [] as $r) if ($r['mac'] && isset($ok[strtolower($r['mac'])])) $c['here'] = true; }
+    $GLOBALS['hereChecked'] = true;
 }
 
 /* ---------- Internet usage ----------
@@ -242,4 +259,4 @@ $remover = is_dir(jobDir()); if ($remover) $data += ['remover' => true, 'results
 $r = send(['action' => 'push', 'key' => $key] + $data);
 if (empty($r['ok'])) stop('Refused: ' . ($r['error'] ?? '?'));
 if ($remover && isset($r['remove'], $data['computers'])) try { writeJobs($r['remove'], $data['computers']); } catch (Throwable $x) { fwrite(STDERR, 'App removals left out: ' . $x->getMessage() . "\n"); }
-echo 'Sent ' . count($data['devices']) . ' devices and ' . count($data['alerts']) . ' alerts' . (isset($data['computers']) ? ', and ' . count($data['computers']) . ' computers' : '') . (isset($data['apps']) ? ', ' . count($data['apps']) . ' apps' : '') . (isset($data['usage']) ? '. Internet use of ' . count($data['usage']['list']) . ' machines' : '') . ".\n";
+echo 'Sent ' . count($data['devices']) . ' devices and ' . count($data['alerts']) . ' alerts' . (isset($data['computers']) ? ', and ' . count($data['computers']) . ' computers (' . count(array_filter(array_column($data['computers'], 'here'))) . ' on the network now)' : '') . (isset($data['apps']) ? ', ' . count($data['apps']) . ' apps' : '') . (isset($data['usage']) ? '. Internet use of ' . count($data['usage']['list']) . ' machines' : '') . ".\n";

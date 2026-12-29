@@ -16,7 +16,10 @@ const L_COLS = ["When", "Ticket", "Who", "Text", "Private"];
 const U_COLS = ["Name", "Department", "Role", "Salt", "PIN hash", "Active", "Must change PIN", "Username"];
 const N_COLS = ["ID", "Name", "IP", "Type", "Model", "Serial", "System", "Status", "Reason", "Uptime", "Last polled"];
 const A_COLS = ["Key", "Device", "Name", "What", "Level", "Since", "Seen", "Ticket", "Cleared"];
-const C_COLS = ["ID", "Name", "Kind", "Make and model", "Serial", "IP", "MAC", "System", "Memory MB", "Disk used %", "User", "Last seen", "Domain"];
+const C_COLS = ["ID", "Name", "Kind", "Make and model", "Serial", "IP", "MAC", "System", "Memory MB", "Disk used %", "User", "Last seen", "Domain",
+  "On network", "Gone from GLPI", "Set domain", "Set department", "Set user"]; // the last three are typed by IT and never replaced by the office server
+// A domain computer stays on file after GLPI stops listing it. Active means the office server found it on the network in the last 15 minutes
+const PC_KEEP = 1000, ACTIVE_MS = 15 * 60000;
 const G_COLS = ["Key", "IP", "Name", "User", "Computer ID", "Down today", "Up today", "Down week", "Up week", "Down month", "Up month"]; // internet use in MB
 const P_COLS = ["Name", "Publisher", "Computers"]; // installed apps, with the IDs of the computers that have each one
 const R_COLS = ["App", "Rule", "By", "When"]; // Rule: must or no
@@ -58,7 +61,7 @@ function doPost(e) {
     const A = { data: () => data_(me), newTicket: () => newTicket_(me, b.t || {}), ticket: () => ticket_(me, b),
       saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me),
       setDep: () => setDep_(me, b.dep), setLogin: () => setLogin_(me, b), adKey: () => adKey_(me), adShow: () => adShow_(me, b.on),
-      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b) };
+      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b) };
     return out_(Object.prototype.hasOwnProperty.call(A, b.action) ? A[b.action]() : { ok: false, error: "Unknown action." });
   } catch (err) { console.error(err); return out_({ ok: false, error: "Something went wrong. Try again in a moment." });
   } finally { try { lock.releaseLock(); } catch (x) {} }
@@ -320,9 +323,9 @@ function push_(b) {
     list.push(a);
   });
   fill_("Network", N_COLS, devs); fill_("Alerts", A_COLS, list);
-  if (Array.isArray(b.computers)) fill_("Computers", C_COLS, b.computers.slice(0, 500).map(c => ({ ID: Number(c.id) || 0, Name: clean_(c.name, 60), Kind: ["Laptop", "Server"].includes(c.kind) ? c.kind : "Desktop",
+  if (Array.isArray(b.computers)) { if (b.here === true) p.setProperty("hereAt", String(now)); fill_("Computers", C_COLS, keepPcs_(b.computers.slice(0, 500).map(c => ({ ID: Number(c.id) || 0, Name: clean_(c.name, 60), Kind: ["Laptop", "Server"].includes(c.kind) ? c.kind : "Desktop",
     "Make and model": [clean_(c.maker, 40), clean_(c.model, 60)].filter(Boolean).join(" "), Serial: clean_(c.serial, 60), IP: clean_(c.ip, 45), MAC: clean_(c.mac, 20), System: clean_(c.os, 80),
-    "Memory MB": Number(c.ram) || 0, "Disk used %": Number(c.disk) || 0, User: clean_(c.user, 60), "Last seen": Number(c.seen) || 0, Domain: clean_(c.domain, 60) })).filter(c => c.ID && c.Name));
+    "Memory MB": Number(c.ram) || 0, "Disk used %": Number(c.disk) || 0, User: clean_(c.user, 60), "Last seen": Number(c.seen) || 0, Domain: clean_(c.domain, 60), _here: c.here === true })).filter(c => c.ID && c.Name), now)); }
   if (b.usage && Array.isArray(b.usage.list)) {
     const mb = v => Math.round((Number(v) || 0) / 1e4) / 100;
     fill_("Usage", G_COLS, b.usage.list.slice(0, 400).map(r => { const v = Array.isArray(r.v) ? r.v : []; return { Key: clean_(r.key, 40), IP: clean_(r.ip, 45), Name: clean_(r.name, 60), User: clean_(r.user, 60), "Computer ID": Number(r.pc) || 0,
@@ -339,13 +342,47 @@ function push_(b) {
   p.setProperty("pushAt", String(now)); p.setProperty("remover", b.remover === true ? "1" : "");
   return { ok: true, remove: b.remover === true ? removals_(b.results || {}) : [] };
 }
+/* ---------- Computers on file ----------
+   What GLPI says is refreshed every push; what IT typed (Set domain, Set department, Set user) is never touched by it.
+   A computer GLPI no longer lists is kept, with the day it went, if it is in the ZCL domain or IT typed something for it. */
+function serialOk_(v) { const s = String(v || "").trim().toLowerCase(); return s.length >= 4 && !/^(0+|none|n\/a|unknown|default string|system serial number|to be filled.*|not specified|123456789\d*)$/.test(s) ? s : ""; }
+function zcl_(c) { const d = String(c["Set domain"] || c.Domain || ""); return !d || /^tzmofed(\.|$)/i.test(d); }
+function keepPcs_(list, now) {
+  const old = sh_("Computers") ? rows_("Computers").filter(c => c.ID) : [], byId = {}, bySn = {}, used = {};
+  old.forEach(o => { byId[o.ID] = o; const s = serialOk_(o.Serial); if (s && !bySn[s]) bySn[s] = o; });
+  const keep = ["On network", "Set domain", "Set department", "Set user"];
+  const out = list.map(c => {
+    // Same GLPI record, or the same machine under a new GLPI record (reinstalled or deleted and found again)
+    let o = byId[c.ID]; const s = serialOk_(c.Serial);
+    if ((!o || used[o.ID]) && s && bySn[s] && !used[bySn[s].ID] && !list.some(x => x.ID === bySn[s].ID)) o = bySn[s];
+    if (o) { used[o.ID] = 1; keep.forEach(k => c[k] = o[k]); }
+    if (c._here) c["On network"] = now;
+    c["Gone from GLPI"] = ""; delete c._here; return c;
+  });
+  old.filter(o => !used[o.ID] && !list.some(c => c.ID === o.ID) && (zcl_(o) || o["Set department"] || o["Set user"]))
+    .forEach(o => { if (!o["Gone from GLPI"]) o["Gone from GLPI"] = now; out.push(o); });
+  return out.slice(0, PC_KEEP);
+}
+function pcSet_(me, b) {
+  if (!isIT_(me)) return deny_();
+  const c = sh_("Computers") && rows_("Computers").find(x => Number(x.ID) === Number(b.id)); if (!c) return { ok: false, error: "That computer is no longer on file. Refresh and try again." };
+  const dom = clean_(b.dom, 60), dep = clean_(b.dep, 40).replace(/\s+/g, " "), user = clean_(b.user, 60).replace(/\s+/g, " ");
+  if (dom && !/^[a-z0-9][a-z0-9.-]*$/i.test(dom)) return { ok: false, error: "Write the domain like tzmofed.co.tz, or leave it empty." };
+  c["Set domain"] = dom; c["Set department"] = dep; c["Set user"] = user; write_("Computers", C_COLS, c);
+  return { ok: true, c: pcOut_(c) };
+}
+function pcOut_(c) {
+  return { id: Number(c.ID), name: String(c.Name), type: c.Kind, make: String(c["Make and model"]), serial: String(c.Serial), ip: String(c.IP), mac: String(c.MAC),
+    os: String(c.System), ram: Number(c["Memory MB"]) || 0, disk: Number(c["Disk used %"]) || 0, user: String(c.User), seen: Number(c["Last seen"]) || 0, dom: String(c.Domain || ""),
+    here: Number(c["On network"]) || 0, gone: Number(c["Gone from GLPI"]) || 0, sdom: String(c["Set domain"] || ""), sdep: String(c["Set department"] || ""), suser: String(c["Set user"] || "") };
+}
 function net_() {
   const p = PropertiesService.getScriptProperties(), at = Number(p.getProperty("pushAt")) || 0;
   if (!at) return { at: 0, key: !!p.getProperty("pushHash") };
   let U = null; try { U = JSON.parse(p.getProperty("usage") || "null"); } catch (x) {}
   if (U && sh_("Usage")) U.list = rows_("Usage").filter(r => r.Key).map(r => ({ k: String(r.Key), ip: String(r.IP), name: String(r.Name), user: String(r.User), pc: Number(r["Computer ID"]) || 0, v: G_COLS.slice(5).map(c => Number(r[c]) || 0) }));
-  return { at, key: true, U, C: sh_("Computers") ? rows_("Computers").filter(c => c.ID).map(c => ({ id: Number(c.ID), name: String(c.Name), type: c.Kind, make: String(c["Make and model"]), serial: String(c.Serial), ip: String(c.IP), mac: String(c.MAC),
-      os: String(c.System), ram: Number(c["Memory MB"]) || 0, disk: Number(c["Disk used %"]) || 0, user: String(c.User), seen: Number(c["Last seen"]) || 0, dom: String(c.Domain || "") })) : [], D: rows_("Network").filter(d => d.ID).map(d => ({ id: Number(d.ID), name: String(d.Name), ip: String(d.IP), kind: d.Type, make: String(d.Model), serial: String(d.Serial), os: String(d.System), up: d.Status === "up", uptime: Number(d.Uptime) || 0, polled: Number(d["Last polled"]) || 0 })),
+  return { at, key: true, here: Number(p.getProperty("hereAt")) || 0, active: ACTIVE_MS, U, C: sh_("Computers") ? rows_("Computers").filter(c => c.ID).map(c => ({ id: Number(c.ID), name: String(c.Name), type: c.Kind, make: String(c["Make and model"]), serial: String(c.Serial), ip: String(c.IP), mac: String(c.MAC),
+      os: String(c.System), ram: Number(c["Memory MB"]) || 0, disk: Number(c["Disk used %"]) || 0, user: String(c.User), seen: Number(c["Last seen"]) || 0, dom: String(c.Domain || ""), here: Number(c["On network"]) || 0, gone: Number(c["Gone from GLPI"]) || 0, sdom: String(c["Set domain"] || ""), sdep: String(c["Set department"] || ""), suser: String(c["Set user"] || "") })) : [], D: rows_("Network").filter(d => d.ID).map(d => ({ id: Number(d.ID), name: String(d.Name), ip: String(d.IP), kind: d.Type, make: String(d.Model), serial: String(d.Serial), os: String(d.System), up: d.Status === "up", uptime: Number(d.Uptime) || 0, polled: Number(d["Last polled"]) || 0 })),
     L: rows_("Alerts").filter(a => a.Key && !a.Cleared).map(a => ({ dev: Number(a.Device), what: String(a.What), level: a.Level, since: Number(a.Since), tk: a.Ticket })) };
 }
 
