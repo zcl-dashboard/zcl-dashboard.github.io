@@ -609,7 +609,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29f"></script>
+<script src="training.js?v=2026-12-29g"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1359,7 +1359,7 @@ function paintMyTarget(r) {
   const left = (n, g) => n >= g ? "✓ Target reached" : `${g - n} to go`;
   $("myTg").innerHTML = `<b>🎯 Your target</b> <small class="muted">· containers</small>` +
     row("Today", r.today, goal, goal ? left(r.today, goal) : "No target today") + row("This week", r.week, all, all ? left(r.week, all) : "No target this week") +
-    `<small class="muted">Counted when the work order is finished.${r.quick ? ` ${r.quick} today not counted: done in under 1 minute.` : ""}</small>`;
+    `<small class="muted">Counted when the work order is finished.${r.quick ? r.all ? "" : ` ${r.quick} today not counted: done in under 1 minute.` : ""}</small>`;
 }
 function renderRunning(a) {
   // Clerks may only work the containers the supervisor put on the order
@@ -2394,7 +2394,7 @@ async function downloadReport() {
     add("Containers", XLSX.utils.json_to_sheet(ctrRows), [14, 20, 20, 15, 7, 7, 16, 9, 13, 18, 18, 9, 13, 15]);
     Object.values(TG_KINDS).forEach(kind => { const tg = targetRows(kind, jobs, from, to);
     if (tg) add(kind + " targets", XLSX.utils.json_to_sheet(tg.list.map(x => ({ Operator: x.name, "Containers counted": x.done, "Target to date": tg.goal, "Target for the period": tg.full,
-      "% of target": tg.goal ? Math.round(x.done / tg.goal * 100) : "", "Days worked": x.days, "Not counted (under 1 min)": x.quick }))), [24, 19, 15, 21, 12, 12, 26]); });
+      "% of target": tg.goal ? Math.round(x.done / tg.goal * 100) : "", "Days worked": x.days, [tg.all ? "Of these, logged under 1 min" : "Not counted (under 1 min)"]: x.quick }))), [24, 19, 15, 21, 12, 12, 26]); });
     if (ex.stops.length) add("Stoppages", XLSX.utils.json_to_sheet(ex.stops.map(x => ({ Date: new Date(x.start).toLocaleDateString("en-GB"), Reason: x.reason,
       Stopped: new Date(x.start).toLocaleTimeString("en-GB"), Resumed: new Date(x.end).toLocaleTimeString("en-GB"), "Stopped for (h:mm:ss)": hm(x.minutes), Minutes: r1(x.minutes),
       Container: x.no || "", Customer: x.job.customer || "", Operator: x.job.team || x.job.operator, "WO ID": x.job.id, "Order ID": x.job.orderId || "" }))), [11, 22, 11, 11, 20, 9, 15, 20, 20, 15, 18]);
@@ -2808,20 +2808,23 @@ function setTab(t) {
 
 // ---- Targets: containers per day for each operator of one type ----
 // report.targets = { Forklift: [Sun … Sat] }, report.drivers = active operators with their type.
-// A container finished in under a minute was logged after the work, so it is shown but doesn't count.
+// A container finished in under a minute was logged after the work. It is always shown; whether it counts
+// is set per type on the server (report.countAll), for now yes for forklifts.
 const TG_KINDS = { "": "Forklift", R: "Reach stacker" }, TG_MIN = 60000;   // key = ending of that card's ids
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function targetRows(kind, jobs, from, to) {
   const days = report.targets && report.targets[kind];
   if (!days) return null;
+  const all = (report.countAll || []).includes(kind);
   let goal = 0, full = 0;                     // goal = up to and including today; full = the whole period
   for (const d = new Date(from); d.getTime() < to; d.setDate(d.getDate() + 1)) { full += days[d.getDay()]; if (d.getTime() <= Date.now()) goal += days[d.getDay()]; }
   const team = (report.drivers || []).filter(u => u.kind === kind).map(u => u.name);
   const list = team.map(name => {
-    const cs = jobs.filter(j => j.operator === name).flatMap(j => j.containers || []), good = cs.filter(c => net(c) >= TG_MIN);
-    return { name, done: good.length, quick: cs.length - good.length, days: new Set(good.map(c => dayKey(c.start))).size };
+    const cs = jobs.filter(j => j.operator === name).flatMap(j => j.containers || []), quick = cs.filter(c => net(c) < TG_MIN).length;
+    const good = all ? cs : cs.filter(c => net(c) >= TG_MIN);
+    return { name, done: good.length, quick, days: new Set(good.map(c => dayKey(c.start))).size };
   }).sort((a, b) => b.done - a.done || b.quick - a.quick || a.name.localeCompare(b.name));
-  return { days, goal, full, list };
+  return { days, goal, full, list, all };
 }
 function paintTargets(k, jobs, from, to) {
   const kind = TG_KINDS[k], t = targetRows(kind, jobs, from, to), me = store.get("session");
@@ -2833,7 +2836,7 @@ function paintTargets(k, jobs, from, to) {
     : `${t.goal} containers each${period !== "Day" && t.full !== t.goal ? ` by today (${t.full} for the whole ${period.toLowerCase()})` : ""} · ${hit} of ${t.list.length} on target`);
   $("tgList" + k).innerHTML = t.list.length ? t.list.map(x => {
     const ok = t.goal && x.done >= t.goal;
-    const sub = [period !== "Day" ? `worked ${x.days} day${x.days === 1 ? "" : "s"}` : "", x.quick ? `${x.quick} not counted, under 1 minute` : ""].filter(Boolean).join(" · ");
+    const sub = [period !== "Day" ? `worked ${x.days} day${x.days === 1 ? "" : "s"}` : "", x.quick ? t.all ? `includes ${x.quick} logged in under 1 minute` : `${x.quick} not counted, under 1 minute` : ""].filter(Boolean).join(" · ");
     return `<div class="tg ${ok ? "hit" : ""}"><span>${ok ? "✓ " : ""}${esc(x.name)}${sub ? `<br><small class="muted">${sub}</small>` : ""}</span>
       <span style="text-align:right;white-space:nowrap"><b>${x.done}</b>${t.goal ? ` <span class="muted">/ ${t.goal}</span> · <b>${pctOf(x.done, t.goal)}%</b>` : ""}</span>
       ${t.goal ? `<div class="bar"><i style="width:${Math.min(100, x.done / t.goal * 100)}%"></i></div>` : ""}</div>`;
@@ -3128,7 +3131,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29f";
+const APP_VERSION = "2026-12-29g";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

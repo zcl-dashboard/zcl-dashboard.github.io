@@ -81,7 +81,9 @@
   let db = load() || seed();
   // Practice data saved before an update keeps working; any training account added since is topped up
   seed().users.forEach(u => { if (!db.users.some(x => x.name === u.name)) db.users.push(u); });
-  db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 8, 8, 8, 8, 8, 4] }, db.targets);   // containers per day, Sunday first
+  db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4] }, db.targets);
+  delete db.targets["Reach stacker"];                 // to be decided, as on the real Sheet
+  const COUNT_ALL = ["Forklift"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
   db.casuals = db.casuals || ["Asha Mrisho (practice)", "Daudi Komba (practice)", "Juma Salehe (practice)", "Neema Paulo (practice)", "Rajabu Omari (practice)"];
   if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
   save();
@@ -266,7 +268,8 @@
         const days = db.targets[me.kind]; if (!days) return { ok: true, days: null };
         const cs = db.jobs.filter(j => j.operator === me.name).flatMap(j => j.containers || []).filter(c => c.start >= p.week);
         const good = cs.filter(c => c.end - c.start - (c.stopped || 0) * MIN >= MIN), today = l => l.filter(c => c.start >= p.day).length;
-        return { ok: true, days, today: today(good), week: good.length, quick: today(cs) - today(good) };
+        const all = COUNT_ALL.includes(me.kind), n = all ? cs : good;
+        return { ok: true, days, today: today(n), week: n.length, quick: today(cs) - today(good), all };
       }
       case "saveTarget": {
         if (me.role !== "manager" && me.role !== "admin") return err("Only the Operations Manager or an admin sets targets.");
@@ -347,7 +350,7 @@
         const inR = t => t >= +p.from && t < +p.to, comments = {};
         db.orders.forEach(o => { if (o.comment) comments[o.id] = o.comment; });
         return { ok: true, jobs: JSON.parse(JSON.stringify(db.jobs.filter(j => inR(j.start)))), shifts: db.shifts.filter(s => inR(s.loginAt)),
-          live: Object.values(db.live).filter(Boolean), comments, targets: db.targets,
+          live: Object.values(db.live).filter(Boolean), comments, targets: db.targets, countAll: COUNT_ALL,
           drivers: db.users.filter(u => u.active && u.role === "operator" && u.kind).map(u => ({ name: u.name, kind: u.kind })) };
       }
       case "auditLog": return isBoss(me.role) ? { ok: true, rows: db.audit.slice().reverse().map(a => [...a, "Ops"]) } : err("You don't have permission for that.");
