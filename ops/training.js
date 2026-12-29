@@ -7,6 +7,14 @@
   if (!/[?&]training\b/.test(location.search)) return;
 
   const KEY = "train:db", MIN = 60000, DAY = 86400000;
+  // Devices that practised before the trainees got plain labels: rename them everywhere in the saved practice data
+  const RENAMED = {"Rashidi (trainee)": "FL Ops 1", "Baraka (trainee)": "FL Ops 2", "Hamisi (trainee)": "RS Ops 1", "Selemani (trainee)": "RS Ops 2", "Asha Mrisho (practice)": "Casual 1", "Daudi Komba (practice)": "Casual 2", "Juma Salehe (practice)": "Casual 3", "Neema Paulo (practice)": "Casual 4", "Rajabu Omari (practice)": "Casual 5"};
+  try {
+    Object.keys(localStorage).filter(k => k.startsWith("train:")).forEach(k => {
+      const old = localStorage.getItem(k), v = Object.entries(RENAMED).reduce((t, [a, b]) => t.split(a).join(b), old);
+      if (v !== old) localStorage.setItem(k, v);
+    });
+  } catch {}
   const now = () => Date.now();
   const load = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
@@ -24,10 +32,10 @@
       users: [
         u("Admin Trainer", "admin"), u("Supervisor Trainer", "supervisor"), u("Manager Trainer", "manager"),
         u("Clerk Amina", "clerk"), u("Clerk Juma", "clerk"), u("Office TV", "viewer"),
-        u("Hamisi (trainee)", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" }),
-        u("Rashidi (trainee)", "operator", { pin: "", clerk: "Clerk Amina", kind: "Forklift" }),
-        u("Baraka (trainee)", "operator", { pin: "", clerk: "Clerk Juma", kind: "Forklift" }),
-        u("Selemani (trainee)", "operator", { pin: "", clerk: "Clerk Juma", kind: "Reach stacker" })
+        u("RS Ops 1", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" }),
+        u("FL Ops 1", "operator", { pin: "", clerk: "Clerk Amina", kind: "Forklift" }),
+        u("FL Ops 2", "operator", { pin: "", clerk: "Clerk Juma", kind: "Forklift" }),
+        u("RS Ops 2", "operator", { pin: "", clerk: "Clerk Juma", kind: "Reach stacker" })
       ],
       customers: ["Practice Copper Ltd", "Sample Mining Co", "Training Freight Ltd"],
       machines: [m("Forklift T1", "Forklift"), m("Forklift T2", "Forklift"), m("RS T1", "Reach stacker"), m("RS T2", "Reach stacker")],
@@ -49,7 +57,7 @@
   // It is not refreshed for the other accounts: a clerk signing in after him must still see what he approved.
   // Orders people create themselves in training are left alone, and so is an order with a timer running.
   function practiceOrders() {
-    const t = now(), F = "Forklift", R = "Reach stacker", A = ["Clerk Amina", "Hamisi (trainee)", "RS T1", "Rashidi (trainee)", "Forklift T1"], J = ["Clerk Juma", "Selemani (trainee)", "RS T2", "Baraka (trainee)", "Forklift T2"];
+    const t = now(), F = "Forklift", R = "Reach stacker", A = ["Clerk Amina", "RS Ops 1", "RS T1", "FL Ops 1", "Forklift T1"], J = ["Clerk Juma", "RS Ops 2", "RS T2", "FL Ops 2", "Forklift T2"];
     const o = (n, customer, terminal, team, kind, mins, list, extra) => Object.assign({ id: "PRACTICE-" + String(n).padStart(2, "0"), practice: true, customer, terminal,
       clerk: team[0], operator: kind === R ? team[1] : team[3], equipment: kind, machine: kind === R ? team[2] : team[4], truck: "",
       containers: list.map(([no, size, task, commodity]) => ({ no, size, task, commodity, done: false })),
@@ -90,10 +98,10 @@
     const day = d0.getTime();
     if (db.sampleDay === day) return;
     db.sampleDay = day; db.jobs = db.jobs.filter(j => !j.sample);
-    [["Rashidi (trainee)", "Forklift", "Forklift T1", "Practice Copper Ltd", "Stripping", 5, "Waiting for truck", [0, 1]],
-     ["Baraka (trainee)", "Forklift", "Forklift T2", "Sample Mining Co", "Stuffing", 3, "Weather", [2, 3]],
-     ["Hamisi (trainee)", "Reach stacker", "RS T1", "Practice Copper Ltd", "Offloading", 4, "", []],
-     ["Selemani (trainee)", "Reach stacker", "RS T2", "Training Freight Ltd", "Loading", 2, "Break / meal", []]
+    [["FL Ops 1", "Forklift", "Forklift T1", "Practice Copper Ltd", "Stripping", 5, "Waiting for truck", [0, 1]],
+     ["FL Ops 2", "Forklift", "Forklift T2", "Sample Mining Co", "Stuffing", 3, "Weather", [2, 3]],
+     ["RS Ops 1", "Reach stacker", "RS T1", "Practice Copper Ltd", "Offloading", 4, "", []],
+     ["RS Ops 2", "Reach stacker", "RS T2", "Training Freight Ltd", "Loading", 2, "Break / meal", []]
     ].forEach(([operator, equipment, machine, customer, task, n, why, cas], k) => {
       const len = Math.min(25 * MIN, (now() - day) / 9), off = why ? len / 2 : 0;     // fits even just after midnight
       const start = now() - len * (n + 1) - off, containers = [];
@@ -119,7 +127,7 @@
   db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4] }, db.targets);
   delete db.targets["Reach stacker"];                 // to be decided, as on the real Sheet
   const COUNT_ALL = ["Forklift"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
-  db.casuals = db.casuals || ["Asha Mrisho (practice)", "Daudi Komba (practice)", "Juma Salehe (practice)", "Neema Paulo (practice)", "Rajabu Omari (practice)"];
+  db.casuals = db.casuals || ["Casual 1", "Casual 2", "Casual 3", "Casual 4", "Casual 5"];
   if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
   sampleToday();
   save();
@@ -404,7 +412,7 @@
     api: async (action, payload) => { const r = api(action, payload || {}); save(); return JSON.parse(JSON.stringify(r)); },
     // Sign-in list, grouped so a trainee can see which names are the operators
     groups: () => [["Operators", "operator"], ["Data clerks", "clerk"], ["Supervisor", "supervisor"], ["Operations Manager", "manager"], ["Admin", "admin"], ["Office TV", "viewer"]]
-      .map(([label, role]) => [label, db.users.filter(u => u.active && u.role === role).map(u => [u.name, u.name + (u.kind ? " · " + u.kind.toLowerCase() : "")])]).filter(g => g[1].length),
+      .map(([label, role]) => [label, db.users.filter(u => u.active && u.role === role).sort((a, b) => role === "operator" ? a.name.localeCompare(b.name) : 0).map(u => [u.name, u.name + (u.kind ? " · " + u.kind.toLowerCase() : "")])]).filter(g => g[1].length),
     names: () => db.users.filter(u => u.active).map(u => u.name),
     updates(key, since) {   // what the phone's 30-second check gets
       const name = db.devices[key], u = name && find(name);
