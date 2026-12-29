@@ -81,6 +81,7 @@
   let db = load() || seed();
   // Practice data saved before an update keeps working; any training account added since is topped up
   seed().users.forEach(u => { if (!db.users.some(x => x.name === u.name)) db.users.push(u); });
+  db.targets = db.targets || { Forklift: [0, 8, 8, 8, 8, 8, 4] };   // containers per day, Sunday first
   db.casuals = db.casuals || ["Asha Mrisho (practice)", "Daudi Komba (practice)", "Juma Salehe (practice)", "Neema Paulo (practice)", "Rajabu Omari (practice)"];
   if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
   save();
@@ -120,7 +121,7 @@
       if (!me || !me.active) return err("Unknown or inactive account.");
       // Operators sign in too. One who never chose a PIN starts with 1234 and must change it.
       if (String(p.pin) !== String(me.pin || (me.role === "operator" ? "1234" : ""))) return err("Wrong PIN.");
-      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "cancelStart", "stopNote", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
+      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "cancelStart", "stopNote", "myTarget", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
     }
     const by = me ? me.name : "";
     switch (action) {
@@ -261,6 +262,17 @@
         notify(involved(o), o.id, p.resumed ? by + " resumed work on " + what + " after " + Math.round(p.minutes || 0) + " min stopped." : by + " stopped work on " + what + ": " + p.reason, by);
         save(); return { ok: true };
       }
+      case "myTarget": {
+        const days = db.targets[me.kind]; if (!days) return { ok: true, days: null };
+        const cs = db.jobs.filter(j => j.operator === me.name).flatMap(j => j.containers || []).filter(c => c.start >= p.week);
+        const good = cs.filter(c => c.end - c.start - (c.stopped || 0) * MIN >= MIN), today = l => l.filter(c => c.start >= p.day).length;
+        return { ok: true, days, today: today(good), week: good.length, quick: today(cs) - today(good) };
+      }
+      case "saveTarget": {
+        if (me.role !== "manager" && me.role !== "admin") return err("Only the Operations Manager or an admin sets targets.");
+        audit(by, "Set target", "forklift operator", "containers per day, Sun to Sat", (db.targets[p.kind] || []).join(" / "), p.days.join(" / "));
+        db.targets[p.kind] = p.days; save(); return { ok: true, targets: db.targets };
+      }
       case "casuals": return { ok: true, casuals: db.casuals.slice() };
       case "addCasuals": {
         if (!isBoss(me.role)) return err("Supervisors only");
@@ -335,7 +347,8 @@
         const inR = t => t >= +p.from && t < +p.to, comments = {};
         db.orders.forEach(o => { if (o.comment) comments[o.id] = o.comment; });
         return { ok: true, jobs: JSON.parse(JSON.stringify(db.jobs.filter(j => inR(j.start)))), shifts: db.shifts.filter(s => inR(s.loginAt)),
-          live: Object.values(db.live).filter(Boolean), comments };
+          live: Object.values(db.live).filter(Boolean), comments, targets: db.targets,
+          drivers: db.users.filter(u => u.active && u.role === "operator" && u.kind).map(u => ({ name: u.name, kind: u.kind })) };
       }
       case "auditLog": return isBoss(me.role) ? { ok: true, rows: db.audit.slice().reverse().map(a => [...a, "Ops"]) } : err("You don't have permission for that.");
 
