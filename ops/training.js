@@ -128,8 +128,8 @@
   // Crews follow the clerk types: forklift operators under the ground clerk, reach stackers under the machine clerk
   if (!db.crewByType) { db.crewByType = true; [["FL Ops 1", "Clerk Juma"], ["RS Ops 2", "Clerk Amina"]].forEach(([n, c]) => { const u = db.users.find(x => x.name === n); if (u) u.clerk = c; });
     db.orders = db.orders.filter(o => !o.practice || o.status !== "Assigned"); }
-  db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 40, 40, 40, 40, 40, 20], "Ground": [0, 20, 20, 20, 20, 20, 10], "Machine": [0, 40, 40, 40, 40, 40, 20] }, db.targets);
-  const COUNT_ALL = ["Forklift", "Reach stacker", "Ground", "Machine"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
+  db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 40, 40, 40, 40, 40, 20], "Ground": [0, 20, 20, 20, 20, 20, 10], "Machine": [0, 40, 40, 40, 40, 40, 20], "Both": [0, 40, 40, 40, 40, 40, 20] }, db.targets);
+  const COUNT_ALL = ["Forklift", "Reach stacker", "Ground", "Machine", "Both"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
   db.casuals = db.casuals || ["Casual 1", "Casual 2", "Casual 3", "Casual 4", "Casual 5"];
   if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
   sampleToday();

@@ -482,6 +482,15 @@
         <button class="big go" id="tgSaveM" onclick="saveTarget('M')">Save target</button>
       </details>
     </div>
+    <div class="card needs-report" data-tabs="dash ops" id="tgCardB">
+      <b>🎯 Ground and machine tally clerk targets</b><div class="muted" id="tgSubB" style="font-size:13px;margin:2px 0 6px"></div>
+      <div id="tgListB"></div>
+      <details id="tgEditB" class="no-tv" style="margin-top:12px"><summary class="muted" style="cursor:pointer">Change the target for clerks who do both</summary>
+        <div id="tgDaysB" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:8px"></div>
+        <div class="err" id="tgErrB"></div>
+        <button class="big go" id="tgSaveB" onclick="saveTarget('B')">Save target</button>
+      </details>
+    </div>
     <div class="dgrid needs-report" data-tabs="dash">
       <div class="card full"><b><span style="color:var(--go)">●</span> Working now</b><div id="dLive"></div></div>
       <div class="card full"><b>Active time per operator</b><div class="sub" id="actSub"></div><div id="active"></div></div>
@@ -641,7 +650,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29n"></script>
+<script src="training.js?v=2026-12-29o"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -2892,8 +2901,8 @@ function setTab(t) {
 // report.targets = { Forklift: [Sun … Sat] }, report.drivers = active operators with their type.
 // A container finished in under a minute was logged after the work. It is always shown; whether it counts
 // is set per type on the server (report.countAll), for now yes for forklifts.
-const TG_KINDS = { "": "Forklift", R: "Reach stacker", G: "Ground", M: "Machine" }, TG_MIN = 60000;   // key = ending of that card's ids
-const TG_WHO = { "Forklift": "Forklift operators", "Reach stacker": "Reach stacker operators", "Ground": "Ground tally clerks", "Machine": "Machine tally clerks" };
+const TG_KINDS = { "": "Forklift", R: "Reach stacker", G: "Ground", M: "Machine", B: "Both" }, TG_MIN = 60000;   // key = ending of that card's ids
+const TG_WHO = { "Forklift": "Forklift operators", "Reach stacker": "Reach stacker operators", "Ground": "Ground tally clerks", "Machine": "Machine tally clerks", "Both": "Tally clerks doing ground and machine" };
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function targetRows(kind, jobs, from, to) {
   const days = report.targets && report.targets[kind];
@@ -3216,7 +3225,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29n";
+const APP_VERSION = "2026-12-29o";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
