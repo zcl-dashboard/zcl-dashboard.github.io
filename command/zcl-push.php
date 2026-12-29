@@ -82,10 +82,14 @@ function computers(PDO $db): array {
 }
 
 /* Which computers are on the office network right now. Each address GLPI knows is knocked on once; a computer that is here answers
-   the network's own "who has this address" question even when its firewall drops everything else. A computer counts as here when
+   the network's own "who has this address" question even when its firewall drops everything else, on whatever address it has now. A computer counts as here when
    one of its network cards answered in the last few seconds. Nothing is sent to the computers but that knock, and nothing is stored. */
 function here(array &$list, array $all): void {
-    $ips = []; foreach ($all as $rs) foreach ($rs as $r) if (inside($r['ip'])) $ips[$r['ip']] = 1;
+    // Every address of each office network GLPI has seen (x.y.z.1 to 254), not only the address GLPI last saw: DHCP can give a computer a new one
+    $nets = [];
+    foreach ($all as $rs) foreach ($rs as $r) if (inside($r['ip']) && preg_match('/^(\d+\.\d+\.\d+)\.\d+$/', $r['ip'], $m)) $nets[$m[1]] = ($nets[$m[1]] ?? 0) + 1;
+    arsort($nets); $ips = [];
+    foreach (array_slice(array_keys($nets), 0, 4) as $n) for ($i = 1; $i < 255; $i++) $ips["$n.$i"] = 1;
     foreach (array_keys($ips) as $ip) if ($f = @fsockopen("udp://$ip", 9, $n, $m, 0.05)) { @fwrite($f, 'x'); fclose($f); }
     if ($ips) sleep((int) (getenv('ZCL_WAIT') ?: 8)); // a remembered address is checked again only after about 5 seconds
     $ok = [];
