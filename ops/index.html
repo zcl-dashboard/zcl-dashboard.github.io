@@ -81,6 +81,16 @@
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
   body.wide #teamStats { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)) !important; }
   #teamStats b em { font-style: normal; font-size: .6em; color: var(--muted); margin-left: 3px; }
+  /* Tabs: a menu down the left side on a computer or tablet, rows that wrap on a phone, so none is ever cut off */
+  @media (max-width: 859px) { .tabs { position: static; grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); overflow: visible; } }
+  @media (min-width: 860px) {
+    body:not(.tv):has(#super:not(.hidden) > .tabs:not(.boss-hide)) main { max-width: 720px; }
+    body.wide:not(.tv):has(#super:not(.hidden) > .tabs:not(.boss-hide)) main { max-width: 1440px; }
+    body:not(.tv) #super:not(.hidden):has(> .tabs:not(.boss-hide)) { display: grid; grid-template-columns: 190px minmax(0, 1fr); column-gap: 24px; align-items: start; }
+    body:not(.tv) #super:has(> .tabs:not(.boss-hide)) > * { grid-column: 2; min-width: 0; }
+    body:not(.tv) #super > .tabs:not(.boss-hide) { grid-column: 1; grid-row: 1 / span 99; position: sticky; top: 12px; grid-auto-flow: row; grid-auto-columns: auto; gap: 6px; padding: 0; overflow: visible; }
+    body:not(.tv) #super > .tabs button { text-align: left; padding: 12px 14px; font-size: 15px; }
+  }
   /* TV mode: only the dashboard, bigger numbers, clock in the header */
   body.tv .no-tv, body.tv #supTabs, body.tv details.tbl { display: none !important; }
   body.tv main { max-width: none; }
