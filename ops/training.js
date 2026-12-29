@@ -129,7 +129,7 @@
   if (!db.crewByType) { db.crewByType = true; [["FL Ops 1", "Clerk Juma"], ["RS Ops 2", "Clerk Amina"]].forEach(([n, c]) => { const u = db.users.find(x => x.name === n); if (u) u.clerk = c; });
     db.orders = db.orders.filter(o => !o.practice || o.status !== "Assigned"); }
   db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 40, 40, 40, 40, 40, 20], "Ground": [0, 20, 20, 20, 20, 20, 10], "Machine": [0, 40, 40, 40, 40, 40, 20], "Both": [0, 40, 40, 40, 40, 40, 20] }, db.targets);
-  const COUNT_ALL = ["Forklift", "Reach stacker", "Ground", "Machine", "Both"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
+  const COUNT_ALL = ["Forklift", "Reach stacker", "Ground", "Machine", "Both", "Supervisor"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
   db.casuals = db.casuals || ["Casual 1", "Casual 2", "Casual 3", "Casual 4", "Casual 5"];
   if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
   sampleToday();
@@ -164,6 +164,10 @@
     o.status = running ? "In progress" : o.containers.every(c => c.done) ? "Done" : o.containers.some(c => c.done) ? "Part done" : o.started ? "In progress" : "Assigned";
   }
 
+  delete db.targets.Supervisor;
+  const allTargets = () => ({ ...db.targets, Supervisor: db.targets.Ground.map((n, i) => n + db.targets.Machine[i]) });   // supervisor = ground + machine
+  const targetOf = u => u.role === "supervisor" ? "Supervisor" : ["operator", "clerk"].includes(u.role) ? u.kind : "";
+  const supOf = j => (db.users.find(u => u.name === j.by) || {}).role !== "clerk" ? "" : j.sample ? "Supervisor Trainer" : (db.orders.find(o => o.id === j.orderId) || {}).assignedBy || "";   // who gave the order
   function api(action, p) {
     const me = find(p.name);
     if (action !== "names") {
@@ -322,12 +326,13 @@
         save(); return { ok: true };
       }
       case "myTarget": {
-        const days = db.targets[me.kind]; if (!days) return { ok: true, days: null };
-        const seen = new Set(), once = c => { const k = c.no + "|" + c.start; return me.role !== "clerk" || !seen.has(k) && !!seen.add(k); };   // a clerk gets a shared container once
-        const cs = db.jobs.filter(j => (me.role === "clerk" ? j.by : j.operator) === me.name).flatMap(j => j.containers || []).filter(once).filter(c => c.start >= Math.min(p.week, p.month || p.week));
+        const who = targetOf(me), days = allTargets()[who]; if (!days) return { ok: true, days: null };
+        const seen = new Set(), once = c => { const k = c.no + "|" + c.start; return me.role === "operator" || !seen.has(k) && !!seen.add(k); };   // clerks and supervisors get a shared container once
+        const cs = db.jobs.filter(j => (me.role === "clerk" ? j.by : me.role === "supervisor" ? supOf(j) : j.operator) === me.name).flatMap(j => (j.containers || []).map(c => ({ ...c, rs: /Reach stacker/.test(j.equipment) }))).filter(once).filter(c => c.start >= Math.min(p.week, p.month || p.week));
         const good = cs.filter(c => c.end - c.start - (c.stopped || 0) * MIN >= MIN), today = l => l.filter(c => c.start >= p.day).length;
-        const all = COUNT_ALL.includes(me.kind), n = all ? cs : good;
-        return { ok: true, days, today: today(n), week: n.filter(c => c.start >= p.week).length, month: p.month ? n.filter(c => c.start >= p.month).length : undefined, quick: today(cs) - today(good), all };
+        const all = COUNT_ALL.includes(who), n = all ? cs : good;
+        return { ok: true, days, today: today(n), week: n.filter(c => c.start >= p.week).length, month: p.month ? n.filter(c => c.start >= p.month).length : undefined, quick: today(cs) - today(good), all,
+          parts: me.role === "supervisor" ? Object.fromEntries([["today", p.day], ["week", p.week], ["month", p.month || p.week]].map(([k, t]) => { const l = n.filter(c => c.start >= t), m = l.filter(c => c.rs).length; return [k, [l.length - m, m]]; })) : undefined };
       }
       case "saveTarget": {
         if (me.role !== "manager" && me.role !== "admin") return err("Only the Operations Manager or an admin sets targets.");
@@ -407,9 +412,9 @@
       case "report": {
         const inR = t => t >= +p.from && t < +p.to, comments = {};
         db.orders.forEach(o => { if (o.comment) comments[o.id] = o.comment; });
-        return { ok: true, jobs: JSON.parse(JSON.stringify(db.jobs.filter(j => inR(j.start)))), shifts: db.shifts.filter(s => inR(s.loginAt)),
-          live: Object.values(db.live).filter(Boolean), comments, targets: db.targets, countAll: COUNT_ALL,
-          drivers: db.users.filter(u => u.active && ["operator", "clerk"].includes(u.role) && u.kind).map(u => ({ name: u.name, kind: u.kind })) };
+        return { ok: true, jobs: JSON.parse(JSON.stringify(db.jobs.filter(j => inR(j.start)))).map(j => ({ ...j, sup: supOf(j) })), shifts: db.shifts.filter(s => inR(s.loginAt)),
+          live: Object.values(db.live).filter(Boolean), comments, targets: allTargets(), countAll: COUNT_ALL,
+          drivers: db.users.filter(u => u.active && targetOf(u)).map(u => ({ name: u.name, kind: targetOf(u) })) };
       }
       case "auditLog": return isBoss(me.role) ? { ok: true, rows: db.audit.slice().reverse().map(a => [...a, "Ops"]) } : err("You don't have permission for that.");
 
