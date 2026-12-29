@@ -1,5 +1,5 @@
 <?php
-/* ZCL: sends the LibreNMS devices and alerts, and the GLPI computers, to the ZCL Command Centre every 5 minutes.
+/* ZCL: sends the LibreNMS devices and alerts, the GLPI computers, and how much internet each machine used, to the ZCL Command Centre every 5 minutes.
    Runs on the Ubuntu server as the "librenms" user. It only READS the two databases, and only
    sends the fields listed below: no SNMP names, passwords or other settings leave the server.
    Install or change the key:  sudo php zcl-push.php --setup     Newer version, same key:  sudo php zcl-push.php --update     Try it by hand:  sudo php /opt/zcl/zcl-push.php */
@@ -7,6 +7,7 @@ const API = 'https://script.google.com/macros/s/AKfycbxeV9fLTBAJ9xSB8KZWYq-DB3zP
 const KEY_FILE = '/etc/zcl-push.key';
 const ENV_FILE = '/opt/librenms/.env';
 const GLPI_DB = 'glpi';
+const FLOWS = '/var/lib/zcl-usage', DAYS = '/var/lib/zcl-usage-days';
 // The only GLPI tables this script may look into (read-only)
 const GLPI_TABLES = ['computers', 'computertypes', 'computermodels', 'manufacturers', 'operatingsystems', 'items_operatingsystems', 'items_devicememories', 'items_disks', 'networkports', 'networknames', 'ipaddresses', 'domains', 'domains_items'];
 
@@ -48,6 +49,7 @@ function collect(): array {
     $out = ['devices' => $devices, 'alerts' => $alerts];
     // Trouble with GLPI must never hold back network news
     try { $out['computers'] = computers($db); } catch (PDOException $x) { fwrite(STDERR, 'GLPI computers left out: ' . $x->getMessage() . "\n"); }
+    if (is_dir(getenv('ZCL_DAYS') ?: DAYS)) try { $out['usage'] = usage($db, $devices); } catch (Throwable $x) { fwrite(STDERR, 'Usage left out: ' . $x->getMessage() . "\n"); }
     return $out;
 }
 
@@ -75,6 +77,94 @@ function computers(PDO $db): array {
     return $list;
 }
 
+/* ---------- Internet usage ----------
+   The firewall reports every finished connection in two halves: what the computer sent (with the computer's address) and what
+   came back (with only the office's public address). Both halves carry the same start time and the same far end, which is how
+   each download is given to the right computer. Only totals per machine and day are kept and sent: no sites, no far-end addresses. */
+function inside(string $ip): bool { return (bool) preg_match('/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/', $ip); }
+
+function macs(array $ips): array {
+    static $known = []; $new = array_diff($ips, array_keys($known));
+    foreach (lookUp($new) + array_fill_keys($new, '') as $ip => $m) $known[$ip] = $m;
+    return array_filter(array_intersect_key($known, array_flip($ips)));
+}
+function lookUp(array $ips): array {
+    foreach ($ips as $ip) if ($f = @fsockopen("udp://$ip", 9, $n, $m, 0.05)) { @fwrite($f, 'x'); fclose($f); } // makes this server look the address up
+    if ($ips) usleep(900000);
+    $out = [];
+    foreach (@file(getenv('ZCL_ARP') ?: '/proc/net/arp', FILE_IGNORE_NEW_LINES) ?: [] as $l) { $c = preg_split('/\s+/', trim($l)); if (isset($c[3]) && preg_match('/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i', $c[3]) && $c[3] !== '00:00:00:00:00:00') $out[$c[0]] = strtolower($c[3]); }
+    return array_intersect_key($out, array_flip($ips));
+}
+
+function countUsage(): void {
+    $flows = getenv('ZCL_FLOWS') ?: FLOWS; $days = getenv('ZCL_DAYS') ?: DAYS;
+    $lock = fopen("$days/lock", 'c'); if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return;
+    $st = json_decode((string) @file_get_contents("$days/state.json"), true) ?: ['done' => '', 'wait' => []];
+    foreach (glob("$flows/nfcapd.2*") ?: [] as $file) {
+        $name = basename($file); if (strcmp($name, $st['done']) <= 0) continue;
+        $out = []; $in = [];
+        foreach ($st['wait'] as $r) $r['d'] ? $in[] = $r : $out[$r['k']][] = $r;
+        $h = popen('nfdump -r ' . escapeshellarg($file) . " -q -N -o 'fmt:%ts|%te|%pr|%sa|%sp|%da|%dp|%byt' 'inet' 2>/dev/null", 'r'); $n = 0;
+        while (($l = fgets($h)) !== false) {
+            $c = array_map('trim', explode('|', $l)); if (count($c) !== 8) continue;
+            [$ts, $te, $pr, $sa, $sp, $da, $dp, $by] = $c; $by = (int) $by; $n++;
+            if (inside($sa) && inside($da)) continue; // office to office
+            if (inside($sa)) $out["$pr|$da|$dp|$ts"][] = ['d' => 0, 'k' => "$pr|$da|$dp|$ts", 'ip' => $sa, 'b' => $by, 'e' => strtotime($te), 'n' => $n, 'new' => 1];
+            elseif (inside($da)) $in[] = ['d' => 1, 'k' => '', 'ip' => $da, 'b' => $by, 'e' => 0, 'n' => $n];
+            else $in[] = ['d' => 1, 'k' => "$pr|$sa|$sp|$ts", 'ip' => '', 'b' => $by, 'e' => strtotime($te), 'n' => $n];
+        }
+        pclose($h);
+        $sum = []; $lost = 0; $wait = [];
+        foreach ($out as $rs) foreach ($rs as $r) if (!empty($r['new'])) $sum[$r['ip']][1] = ($sum[$r['ip']][1] ?? 0) + $r['b'];
+        foreach ($in as $r) {
+            $ip = $r['ip'];
+            if ($ip === '') {
+                // Same far end, same second. If several fit, the one that also ended closest and was reported closest wins
+                $best = null; $q = $out[$r['k']] ?? [];
+                foreach ($q as $i => $o) { $score = [!empty($o['used']) ? 1 : 0, abs($o['e'] - $r['e']), abs($o['n'] - $r['n'])]; if ($best === null || $score < $best[0]) $best = [$score, $i]; }
+                if ($best !== null) { $ip = $q[$best[1]]['ip']; $out[$r['k']][$best[1]]['used'] = 1; }
+                elseif (empty($r['old'])) { $r['old'] = 1; $wait[] = $r; continue; } // the other half may be in the next file
+                else { $lost += $r['b']; continue; }
+            }
+            $sum[$ip][0] = ($sum[$ip][0] ?? 0) + $r['b'];
+        }
+        foreach ($out as $rs) foreach ($rs as $r) if (empty($r['used']) && !empty($r['new'])) { unset($r['new']); $r['n'] = 0; $wait[] = $r; }
+        $df = "$days/" . substr($name, 7, 8) . '.json';
+        $day = json_decode((string) @file_get_contents($df), true) ?: ['m' => [], 'lost' => 0];
+        $mac = macs(array_keys($sum));
+        foreach ($sum as $ip => $b) { $k = $mac[$ip] ?? "ip $ip"; $o = $day['m'][$k] ?? [0, 0, '']; $day['m'][$k] = [$o[0] + ($b[0] ?? 0), $o[1] + ($b[1] ?? 0), $ip]; }
+        $day['lost'] += $lost;
+        file_put_contents("$df.new", json_encode($day)); rename("$df.new", $df);
+        $st = ['done' => $name, 'wait' => $wait];
+        file_put_contents("$days/state.new", json_encode($st)); rename("$days/state.new", "$days/state.json");
+    }
+    foreach (glob("$days/2*.json") ?: [] as $f) if (basename($f, '.json') < date('Ymd', time() - 100 * 86400)) unlink($f);
+}
+
+function usage(PDO $db, array $devices): array {
+    countUsage();
+    $days = getenv('ZCL_DAYS') ?: DAYS; $today = date('Ymd'); $week = date('Ymd', strtotime('monday this week')); $month = date('Ym01');
+    $u = []; $per = []; $lost = 0;
+    foreach (glob("$days/2*.json") ?: [] as $f) {
+        $d = basename($f, '.json'); $j = json_decode((string) file_get_contents($f), true) ?: ['m' => [], 'lost' => 0]; $t = 0;
+        foreach ($j['m'] as $k => [$dn, $up, $ip]) {
+            $t += $dn + $up; if ($d < min($week, $month)) continue;
+            $u[$k] ??= ['key' => $k, 'ip' => '', 'v' => [0, 0, 0, 0, 0, 0]]; $u[$k]['ip'] = $ip;
+            foreach ([[$today, 0], [$week, 2], [$month, 4]] as [$from, $i]) if ($d >= $from) { $u[$k]['v'][$i] += $dn; $u[$k]['v'][$i + 1] += $up; }
+        }
+        $per[$d] = $t + $j['lost']; if ($d >= $month) $lost += $j['lost'];
+    }
+    // Names: the computer that owns the network card (GLPI), then LibreNMS devices by address
+    $g = GLPI_DB . '.glpi_'; $by = [];
+    try { foreach ($db->query("SELECT LOWER(p.mac) AS mac, c.id, c.name, c.contact FROM {$g}networkports p JOIN {$g}computers c ON c.id = p.items_id WHERE p.itemtype = 'Computer' AND p.is_deleted = 0 AND c.is_deleted = 0 AND c.is_template = 0 AND p.mac <> '' AND p.mac IS NOT NULL ORDER BY c.last_inventory_update") as $r) $by[$r['mac']] = $r; } catch (PDOException $x) {}
+    $dev = []; foreach ($devices as $d) if ($d['ip']) $dev[$d['ip']] = $d['name'];
+    foreach ($u as $k => &$r) { $c = $by[$k] ?? null; $r['pc'] = $c['id'] ?? 0; $r['name'] = $c['name'] ?? $dev[$r['ip']] ?? ''; $r['user'] = $c['contact'] ?? ''; }
+    unset($r);
+    usort($u, fn ($a, $b) => [$b['v'][4] + $b['v'][5] + $b['v'][2] + $b['v'][3]] <=> [$a['v'][4] + $a['v'][5] + $a['v'][2] + $a['v'][3]]);
+    ksort($per);
+    return ['list' => array_slice($u, 0, 400), 'days' => array_slice($per, -31, null, true), 'lost' => $lost];
+}
+
 // Lets the LibreNMS database user read (never change) the GLPI tables listed above
 function allowGlpi(): void {
     [$u, $h] = explode('@', db()->query('SELECT CURRENT_USER()')->fetchColumn());
@@ -87,6 +177,7 @@ function install(): void {
     @mkdir('/opt/zcl', 0755, true);
     if (realpath(__FILE__) !== '/opt/zcl/zcl-push.php') copy(__FILE__, '/opt/zcl/zcl-push.php');
     chmod('/opt/zcl/zcl-push.php', 0644);
+    if (is_dir(FLOWS)) { @mkdir(DAYS, 0750); chown(DAYS, 'librenms'); chgrp(DAYS, 'librenms'); }
 }
 
 if (in_array('--setup', $argv, true)) {
@@ -109,8 +200,11 @@ if (in_array('--update', $argv, true)) {
     if (!is_file(KEY_FILE)) stop('No connection key yet. Run it with --setup.');
     install(); allowGlpi();
 }
+// Always work as the librenms user, also when started by hand with sudo, so the files stay readable for the 5-minute run
+if (posix_geteuid() === 0 && !getenv('ZCL_API')) { passthru('runuser -u librenms -- php /opt/zcl/zcl-push.php', $rc); exit($rc); }
+date_default_timezone_set(trim((string) @file_get_contents('/etc/timezone')) ?: 'Africa/Dar_es_Salaam');
 $key = trim((string) @file_get_contents(getenv('ZCL_KEY') ?: KEY_FILE)) ?: stop('No connection key yet. Run it with --setup.');
 $data = collect();
 $r = send(['action' => 'push', 'key' => $key] + $data);
 if (empty($r['ok'])) stop('Refused: ' . ($r['error'] ?? '?'));
-echo 'Sent ' . count($data['devices']) . ' devices and ' . count($data['alerts']) . ' alerts' . (isset($data['computers']) ? ', and ' . count($data['computers']) . ' computers' : '') . ".\n";
+echo 'Sent ' . count($data['devices']) . ' devices and ' . count($data['alerts']) . ' alerts' . (isset($data['computers']) ? ', and ' . count($data['computers']) . ' computers' : '') . (isset($data['usage']) ? '. Internet use of ' . count($data['usage']['list']) . ' machines' : '') . ".\n";

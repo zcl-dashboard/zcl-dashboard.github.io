@@ -1,4 +1,4 @@
-/* ZCL Command Centre: Apps Script backend (Google Sheet tabs: Tickets, Log, Users, Network, Alerts, Computers).
+/* ZCL Command Centre: Apps Script backend (Google Sheet tabs: Tickets, Log, Users, Network, Alerts, Computers, Usage).
    Sign-in is name + 6-digit PIN. It returns a token, so the PIN is sent once and never stored on the device.
    Every rule is checked here, not in the page: staff only ever receive their own tickets, without private IT notes.
    Assets are READ from the live ZCL IT Assets sheet and never changed from here.
@@ -17,6 +17,7 @@ const U_COLS = ["Name", "Department", "Role", "Salt", "PIN hash", "Active", "Mus
 const N_COLS = ["ID", "Name", "IP", "Type", "Model", "Serial", "System", "Status", "Reason", "Uptime", "Last polled"];
 const A_COLS = ["Key", "Device", "Name", "What", "Level", "Since", "Seen", "Ticket", "Cleared"];
 const C_COLS = ["ID", "Name", "Kind", "Make and model", "Serial", "IP", "MAC", "System", "Memory MB", "Disk used %", "User", "Last seen", "Domain"];
+const G_COLS = ["Key", "IP", "Name", "User", "Computer ID", "Down today", "Up today", "Down week", "Up week", "Down month", "Up month"]; // internet use in MB
 const DEPS = ["Operations", "Finance", "HR", "Admin", "Technical", "Procurement", "Commercial", "IT", "Management"];
 const ROBOT = "Network alert"; // the name on tickets that the network opens by itself
 const TOKEN_SECS = 21600, MAX_FAILS = 5, LOCK_SECS = 900;
@@ -316,13 +317,22 @@ function push_(b) {
   if (Array.isArray(b.computers)) fill_("Computers", C_COLS, b.computers.slice(0, 500).map(c => ({ ID: Number(c.id) || 0, Name: clean_(c.name, 60), Kind: ["Laptop", "Server"].includes(c.kind) ? c.kind : "Desktop",
     "Make and model": [clean_(c.maker, 40), clean_(c.model, 60)].filter(Boolean).join(" "), Serial: clean_(c.serial, 60), IP: clean_(c.ip, 45), MAC: clean_(c.mac, 20), System: clean_(c.os, 80),
     "Memory MB": Number(c.ram) || 0, "Disk used %": Number(c.disk) || 0, User: clean_(c.user, 60), "Last seen": Number(c.seen) || 0, Domain: clean_(c.domain, 60) })).filter(c => c.ID && c.Name));
+  if (b.usage && Array.isArray(b.usage.list)) {
+    const mb = v => Math.round((Number(v) || 0) / 1e4) / 100;
+    fill_("Usage", G_COLS, b.usage.list.slice(0, 400).map(r => { const v = Array.isArray(r.v) ? r.v : []; return { Key: clean_(r.key, 40), IP: clean_(r.ip, 45), Name: clean_(r.name, 60), User: clean_(r.user, 60), "Computer ID": Number(r.pc) || 0,
+      "Down today": mb(v[0]), "Up today": mb(v[1]), "Down week": mb(v[2]), "Up week": mb(v[3]), "Down month": mb(v[4]), "Up month": mb(v[5]) }; }).filter(r => r.Key));
+    const days = {}; Object.keys(b.usage.days || {}).filter(d => /^\d{8}$/.test(d)).slice(-31).forEach(d => days[d] = mb(b.usage.days[d]));
+    p.setProperty("usage", JSON.stringify({ days, lost: mb(b.usage.lost) }));
+  }
   p.setProperty("pushAt", String(now));
   return { ok: true };
 }
 function net_() {
   const p = PropertiesService.getScriptProperties(), at = Number(p.getProperty("pushAt")) || 0;
   if (!at) return { at: 0, key: !!p.getProperty("pushHash") };
-  return { at, key: true, C: sh_("Computers") ? rows_("Computers").filter(c => c.ID).map(c => ({ id: Number(c.ID), name: String(c.Name), type: c.Kind, make: String(c["Make and model"]), serial: String(c.Serial), ip: String(c.IP), mac: String(c.MAC),
+  let U = null; try { U = JSON.parse(p.getProperty("usage") || "null"); } catch (x) {}
+  if (U && sh_("Usage")) U.list = rows_("Usage").filter(r => r.Key).map(r => ({ k: String(r.Key), ip: String(r.IP), name: String(r.Name), user: String(r.User), pc: Number(r["Computer ID"]) || 0, v: G_COLS.slice(5).map(c => Number(r[c]) || 0) }));
+  return { at, key: true, U, C: sh_("Computers") ? rows_("Computers").filter(c => c.ID).map(c => ({ id: Number(c.ID), name: String(c.Name), type: c.Kind, make: String(c["Make and model"]), serial: String(c.Serial), ip: String(c.IP), mac: String(c.MAC),
       os: String(c.System), ram: Number(c["Memory MB"]) || 0, disk: Number(c["Disk used %"]) || 0, user: String(c.User), seen: Number(c["Last seen"]) || 0, dom: String(c.Domain || "") })) : [], D: rows_("Network").filter(d => d.ID).map(d => ({ id: Number(d.ID), name: String(d.Name), ip: String(d.IP), kind: d.Type, make: String(d.Model), serial: String(d.Serial), os: String(d.System), up: d.Status === "up", uptime: Number(d.Uptime) || 0, polled: Number(d["Last polled"]) || 0 })),
     L: rows_("Alerts").filter(a => a.Key && !a.Cleared).map(a => ({ dev: Number(a.Device), what: String(a.What), level: a.Level, since: Number(a.Since), tk: a.Ticket })) };
 }
