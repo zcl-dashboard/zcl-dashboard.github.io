@@ -311,6 +311,7 @@
       <button data-tab="dash" onclick="setTab('dash')">📈 Dashboard</button>
       <button data-tab="ops" onclick="setTab('ops')">🏆 Ranking</button>
       <button data-tab="machines" onclick="setTab('machines')">🚜 Machines</button>
+      <button data-tab="transport" onclick="setTab('transport')">🚚 Transport</button>
       <button data-tab="team" onclick="setTab('team')">👥 Team</button>
       <button data-tab="records" onclick="setTab('records')" class="admin-only hidden">🛠 Records</button>
       <button data-tab="audit" onclick="setTab('audit')" class="admin-only hidden">🧾 Audit</button>
@@ -318,6 +319,44 @@
 
     <!-- A tally clerk's or supervisor's own target -->
     <div data-tabs="orders"><div class="card hidden" id="myTgC"></div></div>
+
+    <!-- TRANSPORT: the Transport Manager gives assignments to truck drivers; Operations Manager and supervisors look -->
+    <div class="card" data-tabs="transport">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b>🚚 Truck assignments</b>
+        <span style="display:flex;gap:8px"><button class="chip tr-edit" onclick="goTo('trForm')">+ New</button>
+        <button class="chip" onclick="renderTransport()">↻ Refresh</button></span></div>
+      <small class="muted">Open ones, plus those closed in the last 7 days</small>
+      <div id="trList"></div>
+    </div>
+    <div class="card tr-edit" data-tabs="transport" id="trForm">
+      <b>+ New assignment</b>
+      <label>Work order</label>
+      <select id="trOrder" onchange="trPickOrder()"></select>
+      <div id="trTicks"></div>
+      <div id="trManual">
+        <label>Customer</label><input id="trCust" placeholder="e.g. Practice Copper Ltd">
+        <label>Containers, one per line</label>
+        <textarea id="trNos" rows="2" style="width:100%;box-sizing:border-box;padding:12px;font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px" placeholder="e.g. MSCU1234567"></textarea>
+      </div>
+      <label>Truck driver</label>
+      <select id="trDriver" onchange="trPickDriver()"></select>
+      <label>Truck number</label><input id="trTruck" placeholder="e.g. T123 ABC">
+      <label>From (optional)</label><input id="trFrom" placeholder="e.g. ZCL yard">
+      <label>Going to</label><input id="trTo" placeholder="e.g. Dar es Salaam port">
+      <label>Note (optional)</label><input id="trNote" maxlength="200">
+      <div class="err" id="trErr"></div>
+      <button class="big go" id="trSave" onclick="assignTrip()">Give assignment</button>
+    </div>
+    <div class="card tr-edit" data-tabs="transport">
+      <b>👤 Truck drivers</b> <small class="muted" id="drCount"></small><br>
+      <small class="muted">Drivers don't sign in. Save the same name again to change the truck or phone.</small>
+      <label>Full name</label><input id="drName" placeholder="e.g. Juma Ali">
+      <label>Usual truck (optional)</label><input id="drTruck" placeholder="e.g. T123 ABC">
+      <label>Phone (optional)</label><input id="drPhone" inputmode="tel" placeholder="e.g. 0712 345 678">
+      <div class="err" id="drErr"></div>
+      <button class="big go" id="drSave" onclick="saveDriver()">+ Save driver</button>
+      <div id="drList" style="margin-top:12px"></div>
+    </div>
 
     <!-- ORDERS -->
     <div class="card hidden" id="runCard" data-tabs="orders" style="border-color:var(--go)">
@@ -655,7 +694,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29p"></script>
+<script src="training.js?v=2026-12-29q"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -727,14 +766,15 @@ async function fillLoginNames() {
   } catch { if (!store.get("names", []).length) $("loginErr").textContent = "No connection — can't load names yet."; }
 }
 
+const TRANSPORT = "transport manager";
 const isBoss = r => r === "supervisor" || r === "admin";
 const isAdmin = () => store.get("session")?.role === "admin";
-const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "manager", "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
+const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "manager", TRANSPORT, "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
 const canManage = u => isAdmin() || u.role === "clerk" || u.role === "operator";
 const canRun = () => ["clerk", "admin"].includes(store.get("session")?.role);   // who runs the timers
 const isWorker = r => r === "operator";            // operators sign in to press Start / Done on their own orders
 const CLERK_TABS = ["orders"];  // the clerk has one screen: his orders, Start / Finish
-const MANAGER_TABS = ["orders", "approvals", "live", "dash", "ops", "machines"];   // Operations Manager: approves orders, reads the reports
+const MANAGER_TABS = ["orders", "approvals", "live", "dash", "ops", "machines", "transport"];   // Operations Manager: approves orders, reads the reports
 const isManager = () => ["manager", "admin"].includes(store.get("session")?.role);   // who approves orders
 const approved = x => (x.approval || "Approved") === "Approved";   // orders from before the approval step count as approved
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
@@ -854,7 +894,7 @@ function paintUserList() {
         <button class="chip" onclick="toggleUser(${i})">${u.active ? "Deactivate" : "Activate"}</button>` : `<small class="muted">admin only</small>`}
       </div>
     </div>`; };
-  $("userList").innerHTML = ["admin", "manager", "supervisor", "clerk", "operator", "viewer"].map(role => {
+  $("userList").innerHTML = ["admin", "manager", TRANSPORT, "supervisor", "clerk", "operator", "viewer"].map(role => {
     const order = u => ["Ground", "Machine", "Both"].indexOf(u.kind) + 1 || 9;
     const list = serverUsers.filter(u => u.role === role); if (role === "clerk") list.sort((a, b) => order(a) - order(b));
     return `<div class="role-h">${role === "manager" ? "operations manager" : role}s · ${list.filter(u => u.active).length} active</div>` +
@@ -2887,6 +2927,96 @@ async function clearAllWork() {
   finally { btn.disabled = false; btn.textContent = btn.dataset.label || "🧹 Clear all work orders"; }
 }
 
+// ---- Transport: assignments for truck drivers ----
+let trData = { drivers: [], trips: [], orders: [] };
+const canTransport = () => [TRANSPORT, "admin"].includes(store.get("session")?.role);
+const tripOpen = t => t.status === "Assigned" || t.status === "On the way";
+async function renderTransport() {
+  if (!$("trList").innerHTML) $("trList").innerHTML = `<p class="muted">Loading…</p>`;
+  try {
+    const r = await api("transport");
+    if (!r.ok) return $("trList").innerHTML = `<p class="muted">${esc(r.error)}</p>`;
+    trData = r; paintTrips(); if (canTransport()) paintTrForm();
+  } catch { $("trList").innerHTML = `<p class="muted">No connection. Assignments can't load.</p>`; }
+}
+function paintTrips() {
+  const when = t => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " " + clock(t), edit = canTransport();
+  const row = t => { const d = trData.drivers.find(x => x.name === t.driver); return `<div class="job" style="display:block" id="${esc(t.id)}">
+    <div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(t.driver)}</b><span class="pill">${esc(t.truck)}</span></div>
+    <small class="muted">${esc(t.customer)}${t.order ? " · " + esc(t.order) : ""}<br>📦 ${t.containers.map(esc).join(", ")}<br>📍 ${t.from ? esc(t.from) + " → " : "To "}${esc(t.to)}
+    <br>Given ${when(t.assigned)} by ${esc(t.by)}${t.left ? ` · left ${when(t.left)}` : ""}${t.delivered ? ` · delivered ${when(t.delivered)} (${fmt(t.delivered - t.left)} on the road)` : ""}${t.note ? `<br>📝 ${esc(t.note)}` : ""}${t.reason ? `<br>Cancelled by ${esc(t.closedBy)}: ${esc(t.reason)}` : ""}</small>
+    ${d && d.phone && tripOpen(t) ? `<br><a href="tel:${esc(d.phone.replace(/ /g, ""))}" style="color:inherit">📞 ${esc(d.phone)}</a>` : ""}
+    ${edit && tripOpen(t) ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="chip on" data-id="${esc(t.id)}" data-to="${t.status === "Assigned" ? "On the way" : "Delivered"}" onclick="setTrip(this)">${t.status === "Assigned" ? "🚚 Left" : "✓ Delivered"}</button>
+      <button class="chip" onclick="this.closest('.job').querySelector('.tr-why').classList.remove('hidden')">Cancel</button></div>
+      <div class="tr-why hidden"><input placeholder="Why is it cancelled?" maxlength="200" style="margin-top:8px"><button class="chip" style="margin-top:8px" data-id="${esc(t.id)}" data-to="Cancelled" onclick="setTrip(this)">Cancel this assignment</button></div>` : ""}</div>`; };
+  const secs = [["Waiting to leave", "Assigned"], ["On the way", "On the way"], ["Delivered", "Delivered"], ["Cancelled", "Cancelled"]]
+    .map(([name, st]) => [name, trData.trips.filter(t => t.status === st).sort((a, b) => b.assigned - a.assigned)]).filter(x => x[1].length);
+  $("trList").innerHTML = secs.map(([n, l]) => `<div class="role-h">${n} · ${l.length}</div>` + l.map(row).join("")).join("") || `<p class="muted">No assignments yet.</p>`;
+}
+function paintTrForm() {
+  const keepO = $("trOrder").value, keepD = $("trDriver").value, busy = n => trData.trips.filter(t => t.driver === n && tripOpen(t)).length;
+  $("trOrder").innerHTML = `<option value="">No work order, type the details</option>` + trData.orders.slice().sort((a, b) => b.assigned - a.assigned)
+    .map(o => `<option value="${esc(o.id)}">${esc(o.customer)} · ${o.containers.length} container${o.containers.length === 1 ? "" : "s"} · ${esc(o.status)} · ${esc(o.id)}</option>`).join("");
+  $("trDriver").innerHTML = trData.drivers.length ? `<option value="">Pick a driver</option>` + trData.drivers.map(d => `<option value="${esc(d.name)}">${esc(d.name)}${d.truck ? " · " + esc(d.truck) : ""}${busy(d.name) ? ` · ${busy(d.name)} open` : ""}</option>`).join("")
+    : `<option value="">No drivers yet. Add one below</option>`;
+  $("trDriver").value = trData.drivers.some(d => d.name === keepD) ? keepD : "";
+  $("trOrder").value = trData.orders.some(o => o.id === keepO) ? keepO : "";
+  if ($("trOrder").value !== keepO || !$("trTicks").dataset.o || $("trTicks").dataset.o !== $("trOrder").value) trPickOrder();   // a background refresh keeps the ticks
+  $("drCount").textContent = `· ${trData.drivers.length}`;
+  $("drList").innerHTML = trData.drivers.map((d, i) => `<div class="job" style="align-items:center"><span>${esc(d.name)}<br><small class="muted">${[d.truck, d.phone].filter(Boolean).map(esc).join(" · ") || "no truck or phone yet"}</small></span>
+    <span style="display:flex;gap:6px"><button class="chip" onclick="editDriver(${i})">Edit</button><button class="chip" id="drR-${i}" data-name="${esc(d.name)}" onclick="removeDriver(this)">✕ Remove</button></span></div>`).join("");
+}
+function trPickOrder() {
+  const o = trData.orders.find(x => x.id === $("trOrder").value), out = n => trData.trips.find(t => tripOpen(t) && t.containers.includes(n.toUpperCase()));
+  $("trManual").classList.toggle("hidden", !!o); $("trTicks").dataset.o = o ? o.id : "";
+  $("trTicks").innerHTML = o ? `<label>Containers for this truck</label>` + o.containers.map(n => out(n) ? `<p class="muted" style="margin:6px 0">${esc(n)} · already with ${esc(out(n).driver)}</p>` : tickBox("trC", n, esc(n), false, "")).join("") : "";
+}
+function trPickDriver() { const d = trData.drivers.find(x => x.name === $("trDriver").value); $("trTruck").value = d ? d.truck : ""; }
+async function assignTrip() {
+  const order = $("trOrder").value;
+  const trip = { order, customer: $("trCust").value.trim(), containers: order ? ticked("trC") : $("trNos").value.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean),
+    driver: $("trDriver").value, truck: $("trTruck").value.trim(), from: $("trFrom").value.trim(), to: $("trTo").value.trim(), note: $("trNote").value.trim() };
+  const e = !order && !trip.customer ? "Enter the customer." : !trip.containers.length ? (order ? "Tick at least one container." : "Add at least one container.") : !trip.driver ? "Pick the driver." : !trip.truck ? "Enter the truck number." : !trip.to ? "Enter where it is going." : "";
+  if (e) return $("trErr").textContent = e;
+  $("trErr").textContent = "Saving…"; $("trSave").disabled = true;
+  try {
+    const r = await api("assignTrip", { trip });
+    if (!r.ok) return $("trErr").textContent = r.error;
+    $("trErr").textContent = ""; ["trCust", "trNos", "trTruck", "trFrom", "trTo", "trNote", "trOrder", "trDriver"].forEach(i => $(i).value = ""); trPickOrder();
+    toast(`Assignment given to ${trip.driver}.`); await renderTransport(); scrollTo({ top: 0, behavior: "smooth" });
+  } catch { $("trErr").textContent = "No connection. Check the list before trying again."; }
+  finally { $("trSave").disabled = false; }
+}
+async function setTrip(b) {
+  const status = b.dataset.to, reason = status === "Cancelled" ? b.previousElementSibling.value.trim() : "";
+  if (status === "Cancelled" && reason.length < 3) return toast("Write why it is cancelled.");
+  b.disabled = true;
+  try { const r = await api("setTrip", { id: b.dataset.id, status, reason }); toast(r.ok ? status === "On the way" ? "Marked as left." : status + "." : r.error); await renderTransport(); }
+  catch { toast("No connection. Try again."); }
+  finally { b.disabled = false; }
+}
+function editDriver(i) { const d = trData.drivers[i]; $("drName").value = d.name; $("drTruck").value = d.truck; $("drPhone").value = d.phone; $("drTruck").focus(); }
+async function saveDriver() {
+  const driver = { name: $("drName").value.trim(), truck: $("drTruck").value.trim(), phone: $("drPhone").value.trim() };
+  if (driver.name.length < 3) return $("drErr").textContent = "Enter the driver's full name.";
+  $("drErr").textContent = "Saving…"; $("drSave").disabled = true;
+  try {
+    const r = await api("saveDriver", { driver });
+    if (!r.ok) return $("drErr").textContent = r.error;
+    $("drErr").textContent = ""; ["drName", "drTruck", "drPhone"].forEach(i => $(i).value = ""); trData.drivers = r.drivers; paintTrForm();
+    toast(`${driver.name} ${r.updated ? "updated" : "added"}.`);
+  } catch { $("drErr").textContent = "No connection. Try again."; }
+  finally { $("drSave").disabled = false; }
+}
+async function removeDriver(b) {
+  if (!armOrConfirm(b, "Tap again to remove")) return;
+  try {
+    const r = await api("removeDriver", { driver: b.dataset.name });
+    if (!r.ok) return toast(r.error);
+    trData.drivers = r.drivers; paintTrForm(); toast(`${b.dataset.name} removed. Past assignments keep the name.`);
+  } catch { toast("No connection. Try again."); }
+}
+
 // ---- Supervisor tabs ----
 let supTab = store.get("supTab", "orders");
 const onOrders = () => supTab === "orders" || supTab === "approvals";   // both show the same orders, arranged differently
@@ -2899,6 +3029,7 @@ function setTab(t) {
   if (t === "records") recPeople = [];   // reload names when opening Records
   if (t === "team") renderUsers();
   else if (t === "audit") renderAudit();
+  else if (t === "transport") renderTransport();
   else if (onOrders()) renderOrders();
   else if (t === "machines") { renderMachines(); renderSuper(); }
   else refreshSuper();  // fresh data each time a tab opens; also decides the trend card
@@ -3125,15 +3256,16 @@ function route() {
   document.querySelectorAll(".pin-btn").forEach(b => b.classList.toggle("hidden", s.role === "viewer"));   // shared office TV account keeps its PIN
   paintNoteBtn();
   if (isDesk(s.role) && a) { show("running"); return renderRunning(a); }
-  if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk" || s.role === "manager") {
+  if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk" || s.role === "manager" || s.role === TRANSPORT) {
     show("super");
+    document.querySelectorAll(".tr-edit").forEach(b => b.classList.toggle("boss-hide", s.role !== TRANSPORT && s.role !== "admin"));
     document.querySelectorAll(".admin-only").forEach(b => b.classList.toggle("hidden", s.role !== "admin"));
     document.querySelectorAll(".boss-only").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role)));
     document.querySelectorAll(".admin-card").forEach(b => b.classList.toggle("boss-hide", s.role !== "admin"));
     // Clerk: only his orders, Live and machine status — no order form, reports or downloads
     document.querySelectorAll(".no-clerk").forEach(b => b.classList.toggle("boss-hide", s.role === "clerk"));
     $("ordTitle").textContent = s.role === "clerk" ? "Your orders" : "Orders";
-    $("supTabs").classList.toggle("boss-hide", s.role === "clerk");
+    $("supTabs").classList.toggle("boss-hide", s.role === "clerk" || s.role === TRANSPORT);   // one screen each, no tabs needed
     $("ordSub").textContent = s.role === "clerk" ? "Orders the supervisor gave you — pick the operator, then Start"
       : s.role === "manager" ? "Approve each new order before work starts, and check finished ones" : "Open orders, plus finished ones from the last 7 days";
     // Viewers (office TV, managers) only get the dashboard
@@ -3148,6 +3280,7 @@ function route() {
     if (s.role === "manager" && !MANAGER_TABS.includes(supTab)) supTab = "orders";
     if (s.role === "viewer" || wantTV) supTab = "dash";
     if (supTab === "records" && s.role !== "admin") supTab = "orders";
+    if (s.role === TRANSPORT) supTab = "transport";
     setTab(supTab);
     if (wantTV) { wantTV = false; toggleTV(true); }
     loadMyTarget();      // a clerk's or supervisor's own target; hidden for everyone else here
@@ -3235,7 +3368,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29p";
+const APP_VERSION = "2026-12-29q";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
@@ -3269,6 +3402,7 @@ setInterval(() => {
   sync();
   if ((!$("newJob").classList.contains("hidden") || DESK_TARGET(store.get("session")?.role)) && !document.hidden) loadMyTarget();
   if (!$("super").classList.contains("hidden") && ["dash", "live", "ops"].includes(supTab)) refreshSuper();
+  if (!$("super").classList.contains("hidden") && supTab === "transport" && !document.hidden && !$("trList").contains(document.activeElement)) renderTransport();
 }, 60000);
 </script>
 </body>

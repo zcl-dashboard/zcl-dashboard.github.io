@@ -30,7 +30,7 @@
     return {
       seq: 2,
       users: [
-        u("Admin Trainer", "admin"), u("Supervisor Trainer", "supervisor"), u("Manager Trainer", "manager"),
+        u("Admin Trainer", "admin"), u("Supervisor Trainer", "supervisor"), u("Manager Trainer", "manager"), u("Transport Trainer", "transport manager"),
         u("Clerk Amina", "clerk", { kind: "Machine" }), u("Clerk Juma", "clerk", { kind: "Ground" }), u("Office TV", "viewer"),
         u("RS Ops 1", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" }),
         u("FL Ops 1", "operator", { pin: "", clerk: "Clerk Juma", kind: "Forklift" }),
@@ -131,6 +131,10 @@
   db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 40, 40, 40, 40, 40, 20], "Ground": [0, 20, 20, 20, 20, 20, 10], "Machine": [0, 40, 40, 40, 40, 40, 20], "Both": [0, 40, 40, 40, 40, 40, 20] }, db.targets);
   const COUNT_ALL = ["Forklift", "Reach stacker", "Ground", "Machine", "Both", "Supervisor"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
   db.casuals = db.casuals || ["Casual 1", "Casual 2", "Casual 3", "Casual 4", "Casual 5"];
+  db.drivers = db.drivers || [{ name: "Truck Driver 1", truck: "T 111 AAA", phone: "" }, { name: "Truck Driver 2", truck: "T 222 BBB", phone: "" }, { name: "Truck Driver 3", truck: "T 333 CCC", phone: "" }];
+  db.trips = db.trips || [
+    { id: "TRP-T1", driver: "Truck Driver 1", truck: "T 111 AAA", order: "", customer: "Sample Mining Co", containers: ["TRKU7000011"], from: "ZCL yard", to: "Port", note: "", status: "Assigned", assigned: now() - 30 * MIN, by: "Transport Trainer", left: 0, delivered: 0, closedBy: "", reason: "" },
+    { id: "TRP-T2", driver: "Truck Driver 2", truck: "T 222 BBB", order: "", customer: "Practice Copper Ltd", containers: ["TRKU7000022"], from: "Port", to: "ZCL yard", note: "", status: "On the way", assigned: now() - 90 * MIN, by: "Transport Trainer", left: now() - 60 * MIN, delivered: 0, closedBy: "", reason: "" }];
   if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
   sampleToday();
   save();
@@ -168,6 +172,36 @@
   const allTargets = () => ({ ...db.targets, Supervisor: db.targets.Ground.map((n, i) => n + db.targets.Machine[i]) });   // supervisor = ground + machine
   const targetOf = u => u.role === "supervisor" ? "Supervisor" : ["operator", "clerk"].includes(u.role) ? u.kind : "";
   const supOf = j => (db.users.find(u => u.name === j.by) || {}).role !== "clerk" ? "" : j.sample ? "Supervisor Trainer" : (db.orders.find(o => o.id === j.orderId) || {}).assignedBy || "";   // who gave the order
+  // Truck assignments, with the same rules as the real Sheet
+  function transport(action, p, me, by) {
+    const open = t => t.status === "Assigned" || t.status === "On the way", week = now() - 7 * DAY;
+    if (!["transport manager", "admin"].concat(action === "transport" ? ["manager", "supervisor"] : []).includes(me.role)) return err("Only the Transport Manager does this.");
+    const list = () => db.drivers.slice().sort((a, b) => a.name.localeCompare(b.name));
+    if (action === "transport") return { ok: true, drivers: list(), trips: db.trips.filter(t => open(t) || Math.max(t.assigned, t.delivered || 0) > week),
+      orders: db.orders.filter(o => o.status !== "Cancelled").map(o => ({ id: o.id, customer: o.customer, status: o.status, assigned: o.assigned, containers: o.containers.map(c => c.no) })) };
+    if (action === "saveDriver") {
+      const x = p.driver, d = db.drivers.find(y => y.name.toLowerCase() === x.name.toLowerCase()), n = { truck: x.truck.toUpperCase(), phone: x.phone };
+      if (d) Object.assign(d, n); else db.drivers.push({ name: x.name, ...n });
+      audit(by, d ? "Edit driver" : "Add driver", x.name); save(); return { ok: true, updated: !!d, drivers: list() };
+    }
+    if (action === "removeDriver") {
+      if (db.trips.some(t => t.driver === p.driver && open(t))) return err(p.driver + " still has an open assignment. Close it first.");
+      db.drivers = db.drivers.filter(d => d.name !== p.driver); audit(by, "Remove driver", p.driver); save(); return { ok: true, drivers: list() };
+    }
+    if (action === "assignTrip") {
+      const x = p.trip, o = db.orders.find(y => y.id === x.order), nos = x.containers.map(n => n.toUpperCase());
+      const hit = db.trips.filter(open).find(t => t.containers.some(n => nos.includes(n)));
+      if (hit) return err(hit.containers.find(n => nos.includes(n)) + " is already with " + hit.driver + ".");
+      const id = "TRP-" + Math.random().toString(36).slice(2, 6).toUpperCase();
+      db.trips.push({ id, driver: x.driver, truck: x.truck.toUpperCase(), order: x.order, customer: o ? o.customer : x.customer, containers: nos, from: x.from, to: x.to, note: x.note,
+        status: "Assigned", assigned: now(), by, left: 0, delivered: 0, closedBy: "", reason: "" });
+      save(); return { ok: true, id };
+    }
+    const t = db.trips.find(x => x.id === p.id); if (!t || !open(t)) return err("This assignment is already closed. Refresh the list.");
+    audit(by, "Truck assignment", t.id, "status", t.status, p.status, p.reason);
+    t.status = p.status; if (p.status === "On the way") t.left = now(); else { t.closedBy = by; t.reason = p.reason || ""; if (p.status === "Delivered") t.delivered = now(); }
+    save(); return { ok: true };
+  }
   function api(action, p) {
     const me = find(p.name);
     if (action !== "names") {
@@ -339,6 +373,7 @@
         audit(by, "Set target", ({ Forklift: "forklift operator", "Reach stacker": "RS operator" })[p.kind] || p.kind.toLowerCase() + " tally clerk", "containers per day, Sun to Sat", (db.targets[p.kind] || []).join(" / "), p.days.join(" / "));
         db.targets[p.kind] = p.days; save(); return { ok: true, targets: db.targets };
       }
+      case "transport": case "saveDriver": case "removeDriver": case "assignTrip": case "setTrip": return transport(action, p, me, by);
       case "casuals": return { ok: true, casuals: db.casuals.slice() };
       case "addCasuals": {
         if (!isBoss(me.role)) return err("Supervisors only");
@@ -427,7 +462,7 @@
   window.ZCL_TRAIN = {
     api: async (action, payload) => { const r = api(action, payload || {}); save(); return JSON.parse(JSON.stringify(r)); },
     // Sign-in list, grouped so a trainee can see which names are the operators
-    groups: () => [["Operators", "operator"], ["Data clerks", "clerk"], ["Supervisor", "supervisor"], ["Operations Manager", "manager"], ["Admin", "admin"], ["Office TV", "viewer"]]
+    groups: () => [["Operators", "operator"], ["Data clerks", "clerk"], ["Supervisor", "supervisor"], ["Operations Manager", "manager"], ["Transport Manager", "transport manager"], ["Admin", "admin"], ["Office TV", "viewer"]]
       .map(([label, role]) => [label, db.users.filter(u => u.active && u.role === role).sort((a, b) => role === "operator" ? a.name.localeCompare(b.name) : 0).map(u => [u.name, u.name + (u.kind ? " · " + u.kind.toLowerCase() : "")])]).filter(g => g[1].length),
     names: () => db.users.filter(u => u.active).map(u => u.name),
     updates(key, since) {   // what the phone's 30-second check gets
