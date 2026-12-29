@@ -321,7 +321,27 @@
       <b>⏱ Running now</b>
       <div id="runList"></div>
     </div>
-    <div class="card boss-only" data-tabs="orders">
+    <div class="card" id="ordCard" data-tabs="orders approvals">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <b id="ordTitle">Orders</b>
+        <span style="display:flex;gap:8px"><button class="chip boss-only" id="newOrdBtn" data-tabs="orders" onclick="goTo('newOrder')">+ New order</button>
+        <button class="chip" onclick="renderOrders()">↻ Refresh</button></span>
+      </div>
+      <small class="muted" id="ordSub">Open orders, plus finished ones from the last 7 days</small>
+      <input id="ordReason" class="admin-only hidden" style="margin-top:8px" placeholder="Admin: reason for removing an order (e.g. test data)">
+      <div id="apParts" class="ap-parts hidden">
+        <button id="apNo" onclick="setApPart('no')"></button>
+        <button id="apYes" onclick="setApPart('yes')"></button>
+      </div>
+      <div id="apDay" class="ap-day hidden">
+        <button class="chip" onclick="moveApDay(-1)" aria-label="Day before">‹</button>
+        <input type="date" id="apDate" aria-label="Approved on" onchange="setApDay(this.value)">
+        <button class="chip" id="apNext" onclick="moveApDay(1)" aria-label="Day after">›</button>
+        <button class="chip" id="apToday" onclick="setApDay('')">Today</button>
+      </div>
+      <div id="ordList"></div>
+    </div>
+    <div class="card boss-only" id="newOrder" data-tabs="orders">
       <b>New order</b>
       <label>Customer</label>
       <select id="oCustomer"></select>
@@ -391,24 +411,6 @@
         <div class="err" id="clearErr"></div>
         <button class="big ghost" id="clearAllBtn" style="border-color:var(--stop);color:var(--stop)" onclick="clearAllWork()">🧹 Clear all work orders</button>
       </details>
-    </div>
-    <div class="card" data-tabs="orders approvals">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <b id="ordTitle">Orders</b> <button class="chip" onclick="renderOrders()">↻ Refresh</button>
-      </div>
-      <small class="muted" id="ordSub">Open orders, plus finished ones from the last 7 days</small>
-      <input id="ordReason" class="admin-only hidden" style="margin-top:8px" placeholder="Admin: reason for removing an order (e.g. test data)">
-      <div id="apParts" class="ap-parts hidden">
-        <button id="apNo" onclick="setApPart('no')"></button>
-        <button id="apYes" onclick="setApPart('yes')"></button>
-      </div>
-      <div id="apDay" class="ap-day hidden">
-        <button class="chip" onclick="moveApDay(-1)" aria-label="Day before">‹</button>
-        <input type="date" id="apDate" aria-label="Approved on" onchange="setApDay(this.value)">
-        <button class="chip" id="apNext" onclick="moveApDay(1)" aria-label="Day after">›</button>
-        <button class="chip" id="apToday" onclick="setApDay('')">Today</button>
-      </div>
-      <div id="ordList"></div>
     </div>
 
     <!-- Period picker: shared by Dashboard and Operators -->
@@ -609,7 +611,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29i"></script>
+<script src="training.js?v=2026-12-29j"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1956,6 +1958,11 @@ function renderDraft() {
       <button class="chip" onclick="removeDraft(${i})">✕</button></div>`).join("") : "";
 }
 
+// Scroll to a card, stopping below the tab bar when that bar stays at the top of the screen
+function goTo(id) {
+  const el = $(id).getBoundingClientRect(), bar = $("supTabs").getBoundingClientRect();
+  scrollTo({ top: el.top + scrollY - 12 - (getComputedStyle($("supTabs")).position === "sticky" && bar.width > el.width * .6 ? bar.height : 0), behavior: "smooth" });
+}
 async function assignOrder() {
   const ms = tickedMachines(), ops = ticked("oO");
   const me = store.get("session");
@@ -1973,7 +1980,7 @@ async function assignOrder() {
     $("oErr").textContent = ""; draft = []; $("oTruck").value = ""; $("oCommodity").value = "";
     document.querySelectorAll(".oM:checked,.oO:checked").forEach(b => b.checked = false); paintOperatorPicker();
     toast(`Order ${r.id} assigned to ${order.operator || order.clerk} — it starts once the Operations Manager approves it.`);
-    renderOrders();
+    renderOrders(); goTo("ordCard");   // the list is above the form: go up so the new order can be seen
   } catch { $("oErr").textContent = "No connection — try again."; }
 }
 
@@ -3132,7 +3139,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29i";
+const APP_VERSION = "2026-12-29j";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
