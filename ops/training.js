@@ -81,7 +81,7 @@
   let db = load() || seed();
   // Practice data saved before an update keeps working; any training account added since is topped up
   seed().users.forEach(u => { if (!db.users.some(x => x.name === u.name)) db.users.push(u); });
-  db.targets = db.targets || { Forklift: [0, 8, 8, 8, 8, 8, 4] };   // containers per day, Sunday first
+  db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 8, 8, 8, 8, 8, 4] }, db.targets);   // containers per day, Sunday first
   db.casuals = db.casuals || ["Asha Mrisho (practice)", "Daudi Komba (practice)", "Juma Salehe (practice)", "Neema Paulo (practice)", "Rajabu Omari (practice)"];
   if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
   save();
@@ -270,7 +270,7 @@
       }
       case "saveTarget": {
         if (me.role !== "manager" && me.role !== "admin") return err("Only the Operations Manager or an admin sets targets.");
-        audit(by, "Set target", "forklift operator", "containers per day, Sun to Sat", (db.targets[p.kind] || []).join(" / "), p.days.join(" / "));
+        audit(by, "Set target", p.kind + " operator", "containers per day, Sun to Sat", (db.targets[p.kind] || []).join(" / "), p.days.join(" / "));
         db.targets[p.kind] = p.days; save(); return { ok: true, targets: db.targets };
       }
       case "casuals": return { ok: true, casuals: db.casuals.slice() };
