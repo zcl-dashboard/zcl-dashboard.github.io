@@ -166,6 +166,29 @@ function usage(PDO $db, array $devices): array {
     return ['list' => array_slice($u, 0, 400), 'days' => array_slice($per, -31, null, true), 'lost' => $lost];
 }
 
+/* ---------- Approved app removals ----------
+   The Command Centre answers each push with the removals the admin approved. They are signed here and picked up by the computers. */
+const JOBS = '/var/lib/zcl-apps', SIGN_KEY = '/etc/zcl-apps.pem';
+function jobDir(): string { return getenv('ZCL_JOBS') ?: JOBS; }
+// What the computers reported since the log was started. The last word per approval counts
+function jobResults(): array {
+    $out = [];
+    foreach (@file(jobDir() . '/reports.log', FILE_IGNORE_NEW_LINES) ?: [] as $l)
+        if (preg_match('~^\S+ /r/([0-9a-f-]{36})/(ok|manual|failed|protected)$~', $l, $m)) $out[$m[1]] = $m[2];
+    return array_slice($out, -500, null, true);
+}
+function writeJobs(array $jobs, array $computers): void {
+    $names = []; foreach ($computers as $c) $names[$c['id']] = $c['name'];
+    $t = "zcl-apps\t" . time();
+    foreach (array_slice($jobs, 0, 1000) as $j) {
+        $pc = $names[$j['pc'] ?? 0] ?? ''; $app = (string) ($j['app'] ?? '');
+        if ($pc === '' || $app === '' || !preg_match('/^[0-9a-f-]{36}$/', $j['id'] ?? '') || preg_match('/[\t\r\n]/', $pc . $app)) continue;
+        $t .= "\n{$j['id']}\t$pc\t$app";
+    }
+    if (!openssl_sign($t, $sig, (string) file_get_contents(getenv('ZCL_SIGN') ?: SIGN_KEY), OPENSSL_ALGO_SHA256)) throw new RuntimeException('could not sign the list');
+    $f = jobDir() . '/list'; file_put_contents("$f.new", base64_encode($sig) . "\n" . $t); chmod("$f.new", 0640); rename("$f.new", $f);
+}
+
 // Lets the LibreNMS database user read (never change) the GLPI tables listed above
 // Every installed application once, with the computers that have it. Windows updates are left out
 function apps(PDO $db): array {
@@ -215,6 +238,8 @@ if (posix_geteuid() === 0 && !getenv('ZCL_API')) { passthru('runuser -u librenms
 date_default_timezone_set(trim((string) @file_get_contents('/etc/timezone')) ?: 'Africa/Dar_es_Salaam');
 $key = trim((string) @file_get_contents(getenv('ZCL_KEY') ?: KEY_FILE)) ?: stop('No connection key yet. Run it with --setup.');
 $data = collect();
+$remover = is_dir(jobDir()); if ($remover) $data += ['remover' => true, 'results' => (object) jobResults()];
 $r = send(['action' => 'push', 'key' => $key] + $data);
 if (empty($r['ok'])) stop('Refused: ' . ($r['error'] ?? '?'));
+if ($remover && isset($r['remove'], $data['computers'])) try { writeJobs($r['remove'], $data['computers']); } catch (Throwable $x) { fwrite(STDERR, 'App removals left out: ' . $x->getMessage() . "\n"); }
 echo 'Sent ' . count($data['devices']) . ' devices and ' . count($data['alerts']) . ' alerts' . (isset($data['computers']) ? ', and ' . count($data['computers']) . ' computers' : '') . (isset($data['apps']) ? ', ' . count($data['apps']) . ' apps' : '') . (isset($data['usage']) ? '. Internet use of ' . count($data['usage']['list']) . ' machines' : '') . ".\n";

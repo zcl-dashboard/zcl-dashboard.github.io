@@ -20,7 +20,9 @@ const C_COLS = ["ID", "Name", "Kind", "Make and model", "Serial", "IP", "MAC", "
 const G_COLS = ["Key", "IP", "Name", "User", "Computer ID", "Down today", "Up today", "Down week", "Up week", "Down month", "Up month"]; // internet use in MB
 const P_COLS = ["Name", "Publisher", "Computers"]; // installed apps, with the IDs of the computers that have each one
 const R_COLS = ["App", "Rule", "By", "When"]; // Rule: must or no
-const K_COLS = ["App", "Computer ID", "Computer", "Choice", "By", "When"]; // Choice: remove, keep, or gone (was approved for removal and has left the computer)
+const K_COLS = ["App", "Computer ID", "Computer", "Choice", "By", "When", "ID", "Result"]; // Choice: remove, keep, or gone (was approved for removal and has left the computer). Result: what the computer said: ok, manual, failed or protected
+// Never removed automatically, whatever is approved. The script on the computers has the same list
+const PROTECTED = /kaspersky|check ?point|endpoint security|\btally|\bsage\b|glpi|\.net (framework|runtime|host|sdk|core)|windows desktop runtime|visual c\+\+|driver|chipset|firmware|bios|windows (sdk|defender|update)|microsoft update|edge webview|bitlocker|symantec|sql server/i;
 const DEPS = ["Operations", "Finance", "HR", "Admin", "Technical", "Procurement", "Commercial", "IT", "Management"];
 const ROBOT = "Network alert"; // the name on tickets that the network opens by itself
 const TOKEN_SECS = 21600, MAX_FAILS = 5, LOCK_SECS = 900;
@@ -270,7 +272,7 @@ function ticket_(me, b) {
 /* ---------- Network (pushed from the office server every 5 minutes) ---------- */
 function tab_(n, cols) { let sh = sh_(n); if (!sh) { sh = ss_().insertSheet(n); sh.appendRow(cols); sh.setFrozenRows(1); } return sh; }
 function fill_(n, cols, list) {
-  const sh = tab_(n, cols), old = sh.getLastRow() - 1;
+  const sh = tab_(n, cols), old = sh.getLastRow() - 1; sh.getRange(1, 1, 1, cols.length).setValues([cols]); // newer columns get their heading too
   if (list.length) sh.getRange(2, 1, list.length, cols.length).setValues(list.map(o => line_(cols, o)));
   if (old > list.length) sh.getRange(list.length + 2, 1, old - list.length, cols.length).clearContent();
 }
@@ -334,8 +336,8 @@ function push_(b) {
     const sum = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(l), Utilities.Charset.UTF_8));
     if (sum !== p.getProperty("appsSum")) { fill_("Apps", P_COLS, l); appsGone_(l); p.setProperty("appsSum", sum); }
   }
-  p.setProperty("pushAt", String(now));
-  return { ok: true };
+  p.setProperty("pushAt", String(now)); p.setProperty("remover", b.remover === true ? "1" : "");
+  return { ok: true, remove: b.remover === true ? removals_(b.results || {}) : [] };
 }
 function net_() {
   const p = PropertiesService.getScriptProperties(), at = Number(p.getProperty("pushAt")) || 0;
@@ -348,6 +350,7 @@ function net_() {
 }
 
 /* ---------- Applications: what must be there, what may not, and what was decided about each find ---------- */
+function words_(s) { return " " + String(s).toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu, " ").trim() + " "; } // the page matches the same way
 function appIds_(v) { return String(v).split(",").map(Number).filter(Boolean); }
 function appRows_(n) { return sh_(n) ? rows_(n).filter(r => r.App !== "") : []; }
 // An approved removal is finished once the computer stops reporting the app. If it is installed again later, it needs a new decision.
@@ -357,11 +360,24 @@ function appsGone_(l) {
   let hit = false; K.forEach(k => { if (k.Choice === "remove" && seen[k["Computer ID"]] && !has[String(k.App).toLowerCase() + "|" + k["Computer ID"]]) { k.Choice = "gone"; k.When = Date.now(); hit = true; } });
   if (hit) fill_("App decisions", K_COLS, K);
 }
+// The approved removals for the office server to pass on, after noting what the computers reported
+function removals_(res) {
+  const K = appRows_("App decisions"), srv = {}; let hit = false;
+  if (sh_("Computers")) rows_("Computers").forEach(c => { if (c.Kind === "Server") srv[c.ID] = 1; });
+  K.forEach(k => {
+    if (k.Choice !== "remove") return;
+    if (!k.ID) { k.ID = Utilities.getUuid(); hit = true; }
+    const r = srv[k["Computer ID"]] || PROTECTED.test(k.App) ? "protected" : Object.prototype.hasOwnProperty.call(res, k.ID) && ["ok", "manual", "failed", "protected"].includes(res[k.ID]) ? res[k.ID] : k.Result || "";
+    if (r !== (k.Result || "")) { k.Result = r; hit = true; }
+  });
+  if (hit) fill_("App decisions", K_COLS, K);
+  return K.filter(k => k.Choice === "remove" && k.Result !== "protected").map(k => ({ id: k.ID, app: String(k.App), pc: Number(k["Computer ID"]) }));
+}
 function apps_(me) {
   if (!isIT_(me)) return deny_();
   return { ok: true, got: !!sh_("Apps"), apps: sh_("Apps") ? rows_("Apps").filter(a => a.Name !== "").map(a => ({ name: String(a.Name), maker: String(a.Publisher), ids: appIds_(a.Computers) })) : [],
     rules: appRows_("App rules").map(r => ({ app: String(r.App), rule: r.Rule })),
-    picks: appRows_("App decisions").map(k => ({ app: String(k.App), pc: Number(k["Computer ID"]), name: String(k.Computer), choice: k.Choice, by: k.By, at: Number(k.When) })) };
+    picks: appRows_("App decisions").map(k => ({ app: String(k.App), pc: Number(k["Computer ID"]), name: String(k.Computer), choice: k.Choice, by: k.By, at: Number(k.When), res: k.Result || "" })), auto: PropertiesService.getScriptProperties().getProperty("remover") === "1" };
 }
 function appRule_(me, b) {
   if (me.Role !== "admin") return deny_();
@@ -374,8 +390,9 @@ function appChoice_(me, b) {
   if (me.Role !== "admin") return deny_();
   const a = sh_("Apps") && rows_("Apps").find(x => same_(x.Name, b.app)), on = a ? appIds_(a.Computers) : [], pcs = (Array.isArray(b.pcs) ? b.pcs : []).map(Number).filter(i => on.includes(i));
   if (!pcs.length || !["remove", "keep", ""].includes(b.choice)) return { ok: false, error: "That app is no longer on that computer." };
+  if (b.choice === "remove" && !appRows_("App rules").some(r => r.Rule === "no" && words_(a.Name).includes(words_(r.App)))) return { ok: false, error: "Put it on the Not allowed list first." };
   const names = {}; rows_("Computers").forEach(c => names[c.ID] = String(c.Name));
   const K = appRows_("App decisions").filter(k => k.Choice === "gone" || !same_(k.App, a.Name) || !pcs.includes(Number(k["Computer ID"])));
-  if (b.choice) pcs.forEach(i => K.push({ App: String(a.Name), "Computer ID": i, Computer: names[i] || "", Choice: b.choice, By: me.Name, When: Date.now() }));
+  if (b.choice) pcs.forEach(i => K.push({ App: String(a.Name), "Computer ID": i, Computer: names[i] || "", Choice: b.choice, By: me.Name, When: Date.now(), ID: Utilities.getUuid(), Result: "" }));
   fill_("App decisions", K_COLS, K); return apps_(me);
 }

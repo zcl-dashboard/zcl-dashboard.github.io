@@ -1,0 +1,85 @@
+# ZCL: removes the applications that IT approved for THIS computer in the Command Centre (Apps > Remove).
+# Runs as SYSTEM every hour, started by install-glpi-agent.cmd. Works on Windows 7 and later (PowerShell 2).
+# Safety: the list must carry the office server's signature and be fresh, name this computer and an application that is installed here.
+# Servers are never touched, and the applications in $Never are never removed. What happened is in C:\Windows\Temp\zcl-apps.log
+param([string]$Dir = (Split-Path -Parent $MyInvocation.MyCommand.Path))
+$ErrorActionPreference = 'Stop'
+$Never = 'kaspersky|check ?point|endpoint security|\btally|\bsage\b|glpi|\.net (framework|runtime|host|sdk|core)|windows desktop runtime|visual c\+\+|driver|chipset|firmware|bios|windows (sdk|defender|update)|microsoft update|edge webview|bitlocker|symantec|sql server'
+$Key = 'HKLM:\SOFTWARE\ZCL\Apps'
+
+function Log($t) { Add-Content -Path "$env:SystemRoot\Temp\zcl-apps.log" -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $t) }
+function Is-Server { (Get-WmiObject Win32_OperatingSystem).ProductType -ne 1 }
+function Get-Bytes($u) { $w = New-Object Net.WebClient; $w.Proxy = $null; , $w.DownloadData($u) }
+function Tell($id, $code) { try { [void](Get-Bytes "$Server/r/$id/$code") } catch {} }
+function Unix-Now { [int64]([DateTime]::UtcNow - (New-Object DateTime 1970, 1, 1)).TotalSeconds }
+
+# The first line of the file is the signature of everything after it. Returns the jobs, or nothing when anything is off
+function Read-Jobs([byte[]]$raw, [string]$xml, [string[]]$pc, [int64]$now) {
+  $n = [Array]::IndexOf($raw, [byte]10); if ($n -lt 100) { throw 'The list is not complete.' }
+  $sig = [Convert]::FromBase64String([Text.Encoding]::ASCII.GetString($raw, 0, $n).Trim())
+  $body = New-Object byte[] ($raw.Length - $n - 1); [Array]::Copy($raw, $n + 1, $body, 0, $body.Length)
+  $csp = New-Object Security.Cryptography.CspParameters 24; $csp.Flags = 'UseMachineKeyStore'
+  $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider $csp; $rsa.PersistKeyInCsp = $false; $rsa.FromXmlString($xml)
+  if (-not $rsa.VerifyData($body, '2.16.840.1.101.3.4.2.1', $sig)) { throw 'The signature on the list is wrong. Nothing was done.' }
+  $l = [Text.Encoding]::UTF8.GetString($body) -split "`n"
+  if ($l[0] -notmatch '^zcl-apps\t(\d+)$') { throw 'The list has an unknown format.' }
+  if ([Math]::Abs($now - [int64]$matches[1]) -gt 10800) { throw 'The list is too old (or the clock is wrong). Nothing was done.' }
+  $l | Select-Object -Skip 1 | ForEach-Object { $f = $_ -split "`t"; if ($f.Count -eq 3 -and $f[0] -match '^[0-9a-f-]{36}$' -and $pc -contains $f[1]) { New-Object PSObject -Property @{ id = $f[0]; app = $f[2].Trim() } } }
+}
+
+# Applications installed for the whole computer, from the same place as "Programs and Features"
+function Get-Installed {
+  foreach ($r in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') {
+    if (Test-Path $r) { Get-ChildItem $r | ForEach-Object { $p = Get-ItemProperty $_.PSPath; if ($p.DisplayName) {
+      New-Object PSObject -Property @{ name = ([string]$p.DisplayName).Trim(); key = $_.PSChildName; msi = ($p.WindowsInstaller -eq 1); quiet = [string]$p.QuietUninstallString; cmd = [string]$p.UninstallString } } } }
+  }
+}
+# "C:\Program Files\X\un.exe" -a   or the same without quotes -> program and arguments
+function Split-Command($s) {
+  if ($s -match '^\s*"([^"]+)"\s*(.*)$') { return @($matches[1], $matches[2]) }
+  if ($s -match '^\s*(.+?\.exe)(?=\s|$)\s*(.*)$') { return @($matches[1], $matches[2]) }
+}
+# Only programs in folders that ordinary users can't write to may be started with full rights
+function Is-Safe($exe) { if ($exe -match '\.\.|/') { return $false }; foreach ($d in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, "$env:ProgramData\Package Cache") { if ($d -and $exe.StartsWith("$d\", 'OrdinalIgnoreCase')) { return $true } }; $false }
+function Is-Nsis($exe) { $s = [IO.File]::OpenRead($exe); try { $b = New-Object byte[] ([Math]::Min($s.Length, 1MB)); [void]$s.Read($b, 0, $b.Length); [Text.Encoding]::ASCII.GetString($b).Contains('Nullsoft') } finally { $s.Close() } }
+
+# How to remove it without anyone clicking. Nothing is returned when no such way is known: then a person does it
+function Get-Quiet($a) {
+  if ($a.msi -and $a.key -match '^\{[0-9A-F-]{36}\}$') { return @("$env:SystemRoot\System32\msiexec.exe", "/x $($a.key) /qn /norestart") }
+  if ($a.quiet) { $c = Split-Command $a.quiet; if ($c -and (Is-Safe $c[0]) -and (Test-Path -LiteralPath $c[0])) { return $c } }
+  $c = Split-Command $a.cmd
+  if (-not $c -or -not (Is-Safe $c[0]) -or -not (Test-Path -LiteralPath $c[0])) { return }
+  if ((Split-Path -Leaf $c[0]) -match '^unins\d{3}\.exe$') { return @($c[0], '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART') }
+  if (Is-Nsis $c[0]) { return @($c[0], ('/S ' + $c[1]).Trim()) }
+}
+function Start-Quiet($c) {
+  $p = if ($c[1]) { Start-Process -FilePath $c[0] -ArgumentList $c[1] -WindowStyle Hidden -PassThru } else { Start-Process -FilePath $c[0] -WindowStyle Hidden -PassThru }
+  if (-not $p.WaitForExit(600000)) { $p.Kill(); Log 'Took longer than 10 minutes and was stopped.' }
+}
+function Tries($id) { if (Test-Path $Key) { [int](Get-ItemProperty $Key).$id } else { 0 } }
+function Set-Tries($id, $n) { if (-not (Test-Path $Key)) { [void](New-Item $Key -Force) }; Set-ItemProperty $Key $id $n }
+
+function Do-Job($j) {
+  $a = @(Get-Installed | Where-Object { $_.name -eq $j.app })
+  if ($j.app -match $Never) { Log "$($j.app): protected, left alone."; Tell $j.id 'protected'; return $false }
+  if (-not $a) { if ((Tries $j.id) -gt 0) { Tell $j.id 'ok' } else { Log "$($j.app): not installed for the whole computer."; Tell $j.id 'manual' }; return $false }
+  $n = Tries $j.id; if ($n -ge 3) { Tell $j.id 'failed'; return $false }
+  foreach ($x in $a) {
+    $c = Get-Quiet $x; if (-not $c) { Log "$($j.app): no silent way to remove it."; Tell $j.id 'manual'; return $false }
+    Set-Tries $j.id ($n + 1); Log "$($j.app): removing with $($c[0]) $($c[1])"
+    try { Start-Quiet $c } catch { Log "$($j.app): $($_.Exception.Message)" }
+  }
+  # Some uninstallers carry on in the background after the first program ends
+  for ($i = 0; $i -lt 24; $i++) { if (-not (Get-Installed | Where-Object { $_.name -eq $j.app })) { Log "$($j.app): removed."; Tell $j.id 'ok'; return $true }; Start-Sleep -Seconds 5 }
+  Log "$($j.app): still there after try $($n + 1) of 3."; if ($n -ge 2) { Tell $j.id 'failed' }; $false
+}
+
+if ($Dir -eq 'test') { return }
+try {
+  if (Is-Server) { exit 0 }
+  $Server = (Get-Content (Join-Path $Dir 'zcl-apps-server.txt') | Select-Object -First 1).Trim()
+  $jobs = @(Read-Jobs (Get-Bytes "$Server/list") ([IO.File]::ReadAllText((Join-Path $Dir 'zcl-apps-key.xml'))) @($env:COMPUTERNAME, [Net.Dns]::GetHostName()) (Unix-Now))
+  $done = $false; foreach ($j in $jobs) { if ($j) { if (Do-Job $j) { $done = $true } } }
+  # Tell GLPI at once, so it leaves the list in the Command Centre
+  $g = "$env:ProgramFiles\GLPI-Agent\glpi-agent.bat"; if ($done -and (Test-Path $g)) { Start-Process $g '--force' -WindowStyle Hidden -Wait }
+} catch { Log $_.Exception.Message; exit 1 }
