@@ -119,7 +119,7 @@
       if (!me || !me.active) return err("Unknown or inactive account.");
       // Operators sign in too. One who never chose a PIN starts with 1234 and must change it.
       if (String(p.pin) !== String(me.pin || (me.role === "operator" ? "1234" : ""))) return err("Wrong PIN.");
-      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
+      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "cancelStart", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
     }
     const by = me ? me.name : "";
     switch (action) {
@@ -253,6 +253,12 @@
         if (!o.started) { o.started = now(); notify(involved(o), o.id, by + " began order " + o.id + " (" + o.customer + ").", by); }
         o.status = "In progress";
         (p.machines || []).forEach(n => setMachine(n, "In use", "", by)); save(); return { ok: true };
+      }
+      case "cancelStart": {   // started by mistake: free the machines no other running team is using
+        const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
+        (p.machines || []).forEach(n => { const m = db.machines.find(x => x.name === n);
+          if (m && m.status === "In use" && !Object.values(db.live).some(a => a && a.id !== p.wo && ops(a.machine).includes(n))) setMachine(n, "Available", "Start cancelled on " + o.id, by); });
+        save(); return { ok: true };
       }
       case "setOperator": {
         const o = db.orders.find(x => x.id === p.id);
