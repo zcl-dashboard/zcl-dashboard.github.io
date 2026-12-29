@@ -218,6 +218,29 @@
     <div class="center muted" id="runStart"></div>
   </div>
 
+  <!-- STOP / RESUME: the clerk pauses the work; stopped time has its own timer and never counts as work -->
+  <div class="card" id="stopCard">
+    <div id="stopOff">
+      <button class="big" id="stopBtn" style="margin-top:0;background:var(--wait);color:#fff" onclick="pickStop(true)">⏸ Stop work</button>
+      <div id="stopPick" class="hidden">
+        <b>Why is the work stopping?</b>
+        <div class="chips" id="stopChips" style="margin-top:10px"></div>
+        <div id="stopOtherBox" class="hidden">
+          <input id="stopOther" placeholder="Type the reason" maxlength="80" style="margin-top:10px">
+          <button class="big" style="background:var(--wait);color:#fff" onclick="stopOtherGo()">⏸ Stop work</button>
+        </div>
+        <button class="chip" style="margin-top:12px" onclick="pickStop(false)">Keep working</button>
+      </div>
+    </div>
+    <div id="stopOn" class="hidden center">
+      <b style="color:var(--stop);font-size:17px">⏸ Work stopped</b>
+      <div class="muted" id="stopInfo" style="margin-top:4px"></div>
+      <div class="timer" id="stopTimer" style="color:var(--stop)">00:00</div>
+      <button class="big go" onclick="resumeWork()">▶ Resume work</button>
+    </div>
+    <div id="stopList"></div>
+  </div>
+
   <!-- CONTAINER: ready to start the next one -->
   <div class="card" id="ctrReady">
     <b>Tap the next container to start it</b>
@@ -246,6 +269,15 @@
   <div class="card">
     <div style="display:flex;justify-content:space-between"><b>Containers</b><span class="muted" id="ctrStats"></span></div>
     <div id="ctrList"></div>
+  </div>
+
+  <div class="card" id="casCard">
+    <details id="casBox">
+      <summary style="cursor:pointer"><b>👥 Casual labour</b> <small class="muted" id="casCount"></small></summary>
+      <input id="casFind" placeholder="Search a name" style="margin-top:10px" oninput="paintCasuals()">
+      <div id="casList"></div>
+    </details>
+    <small class="muted" id="casNames"></small>
   </div>
 
   <div class="card">
@@ -415,6 +447,8 @@
         <div class="chart" id="opWrap"><canvas id="cOps"></canvas></div><div id="tOps"></div></div>
       <div class="card"><b>Containers per customer</b><div class="sub">Most active first</div>
         <div class="chart" id="custWrap"><canvas id="cCust"></canvas></div><div id="tCust"></div></div>
+      <div class="card"><b>⏸ Stoppages</b><div class="sub">Time work was stopped, by reason. Not counted as working time</div><div id="stopDash"></div></div>
+      <div class="card"><b>👥 Casual labour</b><div class="sub">Working time on the work orders they were ticked for</div><div id="casDash"></div></div>
       <div class="card full"><b>Delay reasons</b><div class="sub">Work orders with a delay reported</div>
         <div class="chart" id="delayWrap"><canvas id="cDelay"></canvas></div><div id="tDelay"></div></div>
     </div>
@@ -509,6 +543,15 @@
       <button class="big go" id="crewSave" onclick="saveCrew()">Save crew</button>
     </div>
     <div class="card" data-tabs="team">
+      <b>👥 Casual labour</b> <small class="muted" id="casTotal"></small><br>
+      <small class="muted">These people don't sign in. The clerk ticks who worked on each work order.</small>
+      <label>Names, one per line</label>
+      <textarea id="casNew" rows="3" style="width:100%;box-sizing:border-box;padding:12px;font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px" placeholder="e.g. Juma Ali"></textarea>
+      <div class="err" id="casErr"></div>
+      <button class="big go" id="casSave" onclick="addCasuals()">+ Add names</button>
+      <details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Show the list</summary><div id="casAll"></div></details>
+    </div>
+    <div class="card" data-tabs="team">
       <b>Add or change an account</b>
       <label>Full name</label>
       <input id="uName" placeholder="e.g. John Mwakalinga">
@@ -541,7 +584,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29b"></script>
+<script src="training.js?v=2026-12-29c"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -687,7 +730,7 @@ async function toggleUser(i) {
   } catch { toast("No connection — try again."); }
 }
 async function renderUsers() {
-  pickRole(newRole);
+  pickRole(newRole); loadCasuals();
   try {
     const r = await api("listUsers");
     if (!r.ok) return $("userList").innerHTML = `<p class="muted">${r.error}</p>`;
@@ -1041,21 +1084,118 @@ function startContainer() {
 }
 function beginContainer(no, cSize, cTask, cCommodity, cBags) {
   const a = getActive();
+  if (a.stop) { toast("Work is stopped. Tap ▶ Resume work first."); return false; }
   if (a.containers.some(c => c.no === no)) { $("ctrErr").textContent = "This container is already done in this work order."; return false; }
   if (takenByOthers(a).has(no)) { $("ctrErr").textContent = "Another team is on this container."; route(); return false; }
   $("ctrErr").textContent = "";
   // Gap since the previous container finished (or since the work order began)
   const prevEnd = a.containers.length ? a.containers[a.containers.length - 1].end : a.start;
-  a.current = { no, size: cSize, commodity: cCommodity || "", ...(cBags ? { bags: cBags } : {}), task: cTask, start: Date.now(), gapBefore: +((Date.now() - prevEnd) / 60000).toFixed(1) };
+  a.current = { no, size: cSize, commodity: cCommodity || "", ...(cBags ? { bags: cBags } : {}), task: cTask, start: Date.now(),
+    gapBefore: +((Date.now() - prevEnd - (a.stops || []).filter(x => !x.no && x.start >= prevEnd).reduce((t, x) => t + x.end - x.start, 0)) / 60000).toFixed(1) };
   setActive(a);
   route(); liveAll(a);
   return true;
 }
+// ---- Stop and resume (clerks and admins) ----
+// Stops are kept on the work order with start, end, reason and the container that was open, if any.
+const STOP_REASONS = ["Equipment breakdown", "Waiting for truck", "Documentation", "Weather", "Break / meal", "No casual labour", "Other"];
+function pickStop(on) {
+  $("stopBtn").classList.toggle("hidden", on); $("stopPick").classList.toggle("hidden", !on);
+  $("stopOtherBox").classList.add("hidden"); $("stopOther").value = "";
+  if (on) chips($("stopChips"), STOP_REASONS, "", v => {
+    if (v !== "Other") return stopWork(v);
+    $("stopOtherBox").classList.remove("hidden"); $("stopOther").focus();
+  });
+}
+function stopOtherGo() {
+  const v = $("stopOther").value.trim();
+  if (v.length < 3) { $("stopOther").focus(); return toast("Type the reason first."); }
+  stopWork(v);
+}
+function stopWork(reason) {
+  const a = getActive();
+  if (!a || a.stop) return;
+  a.stop = { start: Date.now(), reason, no: a.current ? a.current.no : "" };
+  setActive(a); route(); liveAll(a);
+  api("stopNote", { id: a.orderId, reason }).catch(() => {});
+  toast(`Work stopped: ${reason}. Tap Resume when it starts again.`);
+}
+function resumeWork() {
+  const a = getActive();
+  if (!a || !a.stop) return;
+  const x = { ...a.stop, end: Date.now() };
+  (a.stops ||= []).push(x); a.stop = null;
+  setActive(a); route(); liveAll(a);
+  api("stopNote", { id: a.orderId, resumed: true, minutes: (x.end - x.start) / 60000 }).catch(() => {});
+  toast(`Work resumed after ${fmt(x.end - x.start)}.`);
+}
+function paintStop(a) {
+  const role = store.get("session")?.role, on = !!a.stop;
+  $("stopCard").classList.toggle("hidden", !(role === "clerk" || role === "admin" || on || (a.stops || []).length));
+  $("stopOff").classList.toggle("hidden", on || !(role === "clerk" || role === "admin"));
+  $("stopOn").classList.toggle("hidden", !on);
+  pickStop(false);
+  if (on) $("stopInfo").textContent = `${a.stop.reason}${a.stop.no ? " · on " + a.stop.no : ""} · since ${clock(a.stop.start)}`;
+  const l = a.stops || [];
+  $("stopList").innerHTML = l.length ? `<div style="display:flex;justify-content:space-between;margin-top:14px"><b>Stoppages</b><span class="muted">${l.length} · ${fmt(l.reduce((t, x) => t + x.end - x.start, 0))} in total</span></div>` +
+    l.slice().reverse().map(x => `<div class="job"><div>${esc(x.reason)}<br><small class="muted">${x.no ? esc(x.no) + " · " : ""}${clock(x.start)}–${clock(x.end)}</small></div><b>${fmt(x.end - x.start)}</b></div>`).join("") : "";
+}
+
+// ---- Casual labour: names the supervisor keeps in Team; the clerk ticks who worked on this work order ----
+function paintCasuals() {
+  const a = getActive(); if (!a) return;
+  const on = a.casuals || [], all = [...new Set([...store.get("casuals", []), ...on])].sort(), q = $("casFind").value.trim().toLowerCase();
+  $("casCard").classList.toggle("hidden", !isDesk(store.get("session")?.role));
+  $("casCount").textContent = on.length ? `· ${on.length} ticked` : "· nobody ticked";
+  $("casNames").textContent = on.join(", ");
+  $("casFind").classList.toggle("hidden", all.length < 9);
+  $("casList").innerHTML = all.length ? all.filter(n => !q || n.toLowerCase().includes(q)).map(n => tickBox("casT", n, esc(n), on.includes(n), 'onchange="tickCasual(this)"')).join("") || `<p class="muted">No name matches.</p>`
+    : `<p class="muted">No names yet. The supervisor adds them in 👥 Team.</p>`;
+}
+function tickCasual(b) {
+  const a = getActive(); if (!a) return;
+  a.casuals = (a.casuals || []).filter(n => n !== b.value).concat(b.checked ? [b.value] : []);
+  setActive(a);
+  $("casCount").textContent = a.casuals.length ? `· ${a.casuals.length} ticked` : "· nobody ticked"; $("casNames").textContent = a.casuals.join(", ");
+}
+async function loadCasuals() {
+  paintCasualList();
+  try { const r = await api("casuals"); if (r.ok) { store.set("casuals", r.casuals); paintCasualList(); } } catch {}
+}
+function paintCasualList() {
+  const l = store.get("casuals", []);
+  $("casTotal").textContent = `· ${l.length}`;
+  $("casAll").innerHTML = l.length ? l.map((n, i) => `<div class="job" style="align-items:center"><span>${esc(n)}</span>
+    <button class="chip" id="casR-${i}" data-name="${esc(n)}" onclick="removeCasual(this)">✕ Remove</button></div>`).join("") : `<p class="muted">No names yet.</p>`;
+}
+async function addCasuals() {
+  const names = $("casNew").value.split(/[\n,;]+/).map(x => x.trim()).filter(x => x.length > 1);
+  if (!names.length) return $("casErr").textContent = "Type at least one name.";
+  $("casErr").textContent = "Saving…"; $("casSave").disabled = true;
+  try {
+    const r = await api("addCasuals", { names });
+    if (!r.ok) return $("casErr").textContent = r.error;
+    $("casErr").textContent = ""; $("casNew").value = ""; store.set("casuals", r.casuals); paintCasualList();
+    const old = names.length - r.added;
+    toast(`${r.added} name${r.added === 1 ? "" : "s"} added${old > 0 ? `, ${old} already on the list` : ""}.`);
+  } catch { $("casErr").textContent = "No connection — try again."; }
+  finally { $("casSave").disabled = false; }
+}
+async function removeCasual(b) {
+  if (!armOrConfirm(b, "Tap again to remove")) return;
+  try {
+    const r = await api("removeCasual", { casual: b.dataset.name });
+    if (!r.ok) return toast(r.error);
+    store.set("casuals", r.casuals); paintCasualList(); toast(`${b.dataset.name} removed. Past work orders keep the name.`);
+  } catch { toast("No connection — try again."); }
+}
+
 function doneContainer() {
   const a = getActive();
   if (!a.current) return;
-  const end = Date.now();
-  a.containers.push({ ...a.current, end, minutes: +((end - a.current.start) / 60000).toFixed(1) });
+  if (a.stop) return toast("Work is stopped. Tap ▶ Resume work first.");
+  const end = Date.now(), off = stopMs(a, a.current.no);
+  a.containers.push({ ...a.current, end, minutes: +((end - a.current.start - off) / 60000).toFixed(1), stopped: +(off / 60000).toFixed(2) });
   a.current = null;
   setActive(a);
   route(); liveAll(a);
@@ -1084,10 +1224,10 @@ function armOrConfirm(btn, label) {
 const canFinish = a => a.containers.length > 0 || $("delay").value === "Equipment breakdown";
 function paintFinish() {
   const a = getActive(); if (!a) return;
-  const ok = canFinish(a);
+  const ok = canFinish(a) && !a.stop;
   $("finishBtn").style.opacity = ok ? "" : ".45";
   $("finishHint").classList.toggle("hidden", ok);
-  $("finishHint").textContent = "You can finish after at least one container is done: tap ▶ on it when work starts, then ✓ Container done.";
+  $("finishHint").textContent = a.stop ? "Work is stopped. Tap ▶ Resume work before you finish." : "You can finish after at least one container is done: tap ▶ on it when work starts, then ✓ Container done.";
   $("cancelStartBtn").classList.toggle("hidden", a.containers.length > 0);
 }
 // Started the wrong order or operator: stop the timer and save nothing. Only while no container is done.
@@ -1109,6 +1249,7 @@ function cancelStart() {
 function finishWork() {
   const a = getActive();
   if (!a) return;
+  if (a.stop) return toast("Work is stopped. Tap ▶ Resume work first.");
   if (a.current) return toast("Mark the current container as done first.");
   if (!canFinish(a)) return toast("Mark at least one container as done before you finish.");
   const btn = $("finishBtn");
@@ -1135,14 +1276,14 @@ function finishWork() {
   delete a.plan;
   // One record per operator: each is credited with the team's containers. Reports count a container once
   // for the yard totals (same container + same start time = one container).
-  const ops = teamOps(a), base = { ...a, end, minutes: +((end - a.start) / 60000).toFixed(1), delay: $("delay").value, synced: false };
-  delete base.operators; delete base.idle;
+  const ops = teamOps(a), off = stopMs(a), base = { ...a, end, minutes: +((end - a.start - off) / 60000).toFixed(1), stopped: +(off / 60000).toFixed(2), delay: $("delay").value, synced: false };
+  delete base.operators; delete base.idle; delete base.stop;
   const jobs = store.get("jobs", []);
   ops.forEach((op, i) => jobs.push({ ...base, id: ops.length > 1 ? `${a.id}-${i + 1}` : a.id, operator: op,
     team: ops.length > 1 ? ops.join(" + ") : "", idleBefore: a.idle ? a.idle[op] : a.idleBefore }));
   store.set("jobs", jobs);
   removeActive(a.id); $("delay").value = "";
-  toast(`Saved: ${a.operator} · ${n} container${n === 1 ? "" : "s"} · ${fmt(end - a.start)}`);
+  toast(`Saved: ${a.operator} · ${n} container${n === 1 ? "" : "s"} · ${fmt(end - a.start - off)}${off ? ` · stopped ${fmt(off)}` : ""}`);
   route(); liveAll(a, true); sync();
 }
 
@@ -1162,7 +1303,7 @@ function renderNewJob() {
     const detail = n ? `${n} container${n > 1 ? "s" : ""} · avg ${avg.toFixed(1)} min` : (j.truck || "—");
     return `
     <div class="job"><div>${esc(j.customer || j.task)}<br><small class="muted">${detail} · ${clock(j.start)}</small></div>
-    <div style="text-align:right"><b>${fmt(j.end - j.start)}</b><br>
+    <div style="text-align:right"><b>${fmt(net(j))}</b><br>
     <span class="pill ${j.synced ? "" : "sync"}">${j.synced ? "saved" : "on phone"}</span></div></div>`;
   }).join("")
     : `<p class="muted">No jobs yet today.</p>`;
@@ -1183,8 +1324,9 @@ function renderRunning(a) {
   $("runStart").textContent = "Started " + clock(a.start);
 
   // Show either "start next container" or the running container
-  $("ctrReady").classList.toggle("hidden", !!a.current);
-  $("ctrActive").classList.toggle("hidden", !a.current);
+  $("ctrReady").classList.toggle("hidden", !!a.current || !!a.stop);
+  $("ctrActive").classList.toggle("hidden", !a.current || !!a.stop);
+  paintStop(a); paintCasuals();
   if (a.current) $("ctrInfo").textContent = `${a.current.no} · ${a.current.size}${a.current.bags ? " · " + a.current.bags + " bags" : ""}${a.current.commodity ? " · " + a.current.commodity : ""} · ${a.current.task || ""} · started ${clock(a.current.start)}`;
 
   // Finished containers in this work order
@@ -1193,13 +1335,14 @@ function renderRunning(a) {
   $("ctrStats").textContent = n ? `${n} done · avg ${avg.toFixed(1)} min` : "";
   $("ctrList").innerHTML = n ? a.containers.slice().reverse().map(c => `
     <div class="job"><div>${c.no}<br><small class="muted">${c.size}${cmd(c)} · ${esc(c.task || "")} · ${clock(c.start)}–${clock(c.end)}</small></div>
-    <div style="text-align:right"><b>${fmt(c.end - c.start)}</b></div></div>`).join("")
+    <div style="text-align:right"><b>${fmt(net(c))}</b>${c.stopped ? `<br><small class="muted">stopped ${fmt(c.stopped * 60000)}</small>` : ""}</div></div>`).join("")
     : `<p class="muted">No containers finished yet.</p>`;
 
   paintFinish();
   const upd = () => {
-    $("timer").textContent = fmt(Date.now() - a.start);
-    if (a.current) $("ctrTimer").textContent = fmt(Date.now() - a.current.start);
+    $("timer").textContent = fmt(workMs(a));
+    if (a.current) $("ctrTimer").textContent = fmt(Date.now() - a.current.start - stopMs(a, a.current.no));
+    if (a.stop) $("stopTimer").textContent = fmt(Date.now() - a.stop.start);
   };
   upd(); clearInterval(tick); tick = setInterval(upd, 1000);
 }
@@ -1230,6 +1373,15 @@ const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? m + " min" : m < 1440 ? (m / 60).toFixed(1) + " h" : Math.round(m / 1440) + " d"; };
 // A team's work is saved once per operator. For yard totals count each container / work order once.
 const uniqC = l => { const k = new Set(); return l.filter(c => { const x = c.no + "|" + c.start; return k.has(x) ? false : (k.add(x), true); }); };
+// One entry per timer: a team's work order is saved once per operator (WO-x-1, WO-x-2…)
+const uniqW = l => { const k = new Set(); return l.filter(j => { const x = String(j.id).replace(/^(WO-[^-]+)-\d+$/, "$1"); return k.has(x) ? false : (k.add(x), true); }); };
+// Working time of a saved work order or container: start to finish, less the time it was stopped
+const net = x => Math.max(0, x.end - x.start - (x.stopped || 0) * 60000);
+// Stopped time (ms) of a running work order; with a container number, only the stops during that container
+const stopMs = (a, no) => [...(a.stops || []), ...(a.stop ? [{ ...a.stop, end: Date.now() }] : [])]
+  .filter(x => no === undefined || x.no === no).reduce((t, x) => t + (x.end - x.start), 0);
+const workMs = a => Math.max(0, Date.now() - a.start - stopMs(a));
+const stopTag = a => a.stop ? ` <span style="color:var(--stop)">⏸ stopped ${clock(a.stop.start)} · ${esc(a.stop.reason)}</span>` : "";
 const uniqJ = l => { const k = new Set(); return l.filter(j => { const x = (j.orderId || j.id) + "|" + j.start; return k.has(x) ? false : (k.add(x), true); }); };
 const taskSummary = list => {
   const n = {}; list.forEach(c => n[c.task] = (n[c.task] || 0) + 1);
@@ -1262,7 +1414,7 @@ async function renderOrders() {
     if (d.ok) {
       if (d.customers) c = { ok: true, customers: d.customers };
       u = { ok: true, users: d.users }; o = { ok: true, orders: d.orders };
-      store.set("machines", d.machines || []); paintMachinePicker();
+      store.set("machines", d.machines || []); paintMachinePicker(); if (d.casuals) store.set("casuals", d.casuals);
     } else if (d.error === "Unknown action") {
       [c, u, o] = await Promise.all([clerk ? Promise.resolve(c) : api("customers"), api("listUsers"), api("orders")]);
       loadMachines().then(paintMachinePicker);
@@ -1682,8 +1834,8 @@ function paintRunning() {
   const list = Object.values(getActives());
   $("runCard").classList.toggle("hidden", !list.length);
   $("runList").innerHTML = list.map(a => `<div class="job" style="align-items:center">
-      <div><b>${esc(a.operator)}</b><br><small class="muted">${esc(a.customer || "")} · ${a.containers.length} done${a.current ? " · on " + esc(a.current.no) : ""}</small></div>
-      <div style="text-align:right"><b class="runT" data-t="${a.start}">${fmt(Date.now() - a.start)}</b><br>
+      <div><b>${esc(a.operator)}</b><br><small class="muted">${esc(a.customer || "")} · ${a.containers.length} done${a.current ? " · on " + esc(a.current.no) : ""}${stopTag(a)}</small></div>
+      <div style="text-align:right"><b class="${a.stop ? "" : "runT"}" data-t="${a.start + stopMs(a)}">${fmt(workMs(a))}</b><br>
         <button class="chip" onclick="openWork('${a.id}')">Open</button></div></div>`).join("");
 }
 setInterval(() => document.querySelectorAll(".runT").forEach(el => el.textContent = fmt(Date.now() - +el.dataset.t)), 1000);
@@ -2127,6 +2279,7 @@ async function downloadReport() {
     const waits = wos.filter(j => j.assignedAt && j.start >= j.assignedAt).map(j => (j.start - j.assignedAt) / 60000);
     const group = (l, k) => l.reduce((g, x) => ((g[k(x)] ||= []).push(x), g), {});
 
+    const ex = extras(jobs);
     const summary = [
       ["ZCL Ops Work Orders — report"], [],
       ["Period", $("rangeLabel").textContent], ["From", new Date(from)], ["To (end)", new Date(to - 1)],
@@ -2134,6 +2287,7 @@ async function downloadReport() {
       ["Work orders", wos.length], ["Containers handled", yard.length],
       ["Average minutes per container", teamAvg], ["Containers per hour", hours ? r1(yard.length / hours) : ""],
       ["Average work order (min)", avg(wos, j => j.minutes)], ["Delays reported", wos.filter(j => j.delay).length],
+      ["Stopped time (min)", r1(ex.stops.reduce((t, x) => t + x.minutes, 0))], ["Casuals used", new Set(ex.casuals.map(x => x.name)).size],
       ["Average wait to start (min)", waits.length ? r1(waits.reduce((t, m) => t + m, 0) / waits.length) : ""]
     ];
     const byOp = Object.entries(group(ctrs, c => c.operator)).map(([op, l]) => {
@@ -2155,10 +2309,10 @@ async function downloadReport() {
     });
     const woRows = jobs.map(j => ({ "WO ID": j.id, Date: d(j.start), Operator: j.operator, Customer: j.customer || "", "CFS/ICD": j.terminal || "",
       "Order ID": j.orderId || "", Equipment: j.equipment, "Truck/Wagon": j.truck || "", Start: d(j.start), End: d(j.end),
-      Minutes: j.minutes, Containers: (j.containers || []).length, Delay: j.delay || "",
+      Minutes: j.minutes, "Stopped (min)": r1(j.stopped || 0), Containers: (j.containers || []).length, Delay: j.delay || "", "Casual labour": (j.casuals || []).join(", "),
       "Wait to start (min)": j.assignedAt ? r1((j.start - j.assignedAt) / 60000) : "" }));
     const ctrRows = ctrs.map(c => ({ "WO ID": c.wo, Operator: c.operator, Customer: c.customer, Container: c.no,
-      Size: c.size, Bags: c.bags || "", Commodity: c.commodity || "", "CFS/ICD": c.terminal || "", Task: c.task, Start: d(c.start), End: d(c.end), Minutes: c.minutes, "Gap before (min)": c.gapBefore }));
+      Size: c.size, Bags: c.bags || "", Commodity: c.commodity || "", "CFS/ICD": c.terminal || "", Task: c.task, Start: d(c.start), End: d(c.end), Minutes: c.minutes, "Stopped (min)": r1(c.stopped || 0), "Gap before (min)": c.gapBefore }));
 
     // "Who did what": one readable line per container, grouped by operator then time
     const hm = m => { const t = Math.round(m * 60); return `${Math.floor(t / 3600)}:${String(Math.floor(t % 3600 / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
@@ -2184,8 +2338,14 @@ async function downloadReport() {
     add("By operator", XLSX.utils.json_to_sheet(byOp), [24, 12, 12, 18, 14, 28, 26, 8]);
     add("By customer", XLSX.utils.json_to_sheet(byCust), [26, 12, 18, 10, 10, 10, 12]);
     add("By task & size", XLSX.utils.json_to_sheet(byTask), [16, 8, 12, 10, 10, 10]);
-    add("Work orders", XLSX.utils.json_to_sheet(woRows), [14, 12, 20, 20, 18, 14, 12, 18, 18, 9, 11, 20, 18]);
-    add("Containers", XLSX.utils.json_to_sheet(ctrRows), [14, 20, 20, 15, 7, 13, 18, 18, 9, 15]);
+    add("Work orders", XLSX.utils.json_to_sheet(woRows), [14, 12, 20, 20, 9, 18, 14, 12, 18, 18, 9, 13, 11, 20, 30, 18]);
+    add("Containers", XLSX.utils.json_to_sheet(ctrRows), [14, 20, 20, 15, 7, 7, 16, 9, 13, 18, 18, 9, 13, 15]);
+    if (ex.stops.length) add("Stoppages", XLSX.utils.json_to_sheet(ex.stops.map(x => ({ Date: new Date(x.start).toLocaleDateString("en-GB"), Reason: x.reason,
+      Stopped: new Date(x.start).toLocaleTimeString("en-GB"), Resumed: new Date(x.end).toLocaleTimeString("en-GB"), "Stopped for (h:mm:ss)": hm(x.minutes), Minutes: r1(x.minutes),
+      Container: x.no || "", Customer: x.job.customer || "", Operator: x.job.team || x.job.operator, "WO ID": x.job.id, "Order ID": x.job.orderId || "" }))), [11, 22, 11, 11, 20, 9, 15, 20, 20, 15, 18]);
+    if (ex.casuals.length) add("Casual labour", XLSX.utils.json_to_sheet(ex.casuals.slice().sort((a, b) => a.name.localeCompare(b.name) || a.job.start - b.job.start).map(x => ({
+      Name: x.name, Date: new Date(x.job.start).toLocaleDateString("en-GB"), From: new Date(x.job.start).toLocaleTimeString("en-GB"), To: new Date(x.job.end).toLocaleTimeString("en-GB"),
+      "Worked (h:mm:ss)": hm(x.minutes), "Worked (min)": x.minutes, Customer: x.job.customer || "", "CFS/ICD": x.job.terminal || "", Containers: (x.job.containers || []).length, "WO ID": x.job.id, "Order ID": x.job.orderId || "" }))), [24, 11, 11, 11, 16, 12, 20, 9, 11, 15, 18]);
     if (mRep && !mRep.error && mRep.machines.length) {
       const h = v => Math.round((v || 0) / 360000) / 10;
       add("Machines", XLSX.utils.json_to_sheet(mRep.machines.map(m => { const x = mSplit(m.ms); return {
@@ -2262,8 +2422,8 @@ function table(id, head, rows) {   // every chart has a table view with the same
 async function renderCharts(jobs, ctrs, live, from, to, teamAvg) {
   $("dashLabel").textContent = $("rangeLabel").textContent + " · " + $("syncNote").textContent;
   $("dLive").innerHTML = live.length ? live.map(a => `<div class="job"><div><b>${esc(a.operator)}</b> <span class="muted">· ${esc(a.customer || a.task)}</span><br>
-      <small class="muted">${(a.containers || []).length} done${a.current ? ` · on ${esc(a.current.no)} (${esc(a.current.task || "")}) since ${clock(a.current.start)}` : " · between containers"}</small></div>
-      <div style="text-align:right"><b>${dur(Date.now() - a.start)}</b><br><small class="muted">on work order</small></div></div>`).join("")
+      <small class="muted">${(a.containers || []).length} done${a.current ? ` · on ${esc(a.current.no)} (${esc(a.current.task || "")}) since ${clock(a.current.start)}` : " · between containers"}${stopTag(a)}</small></div>
+      <div style="text-align:right"><b>${dur(workMs(a))}</b><br><small class="muted">on work order</small></div></div>`).join("")
     : `<p class="muted" style="margin:6px 0 0">Nobody is on a work order right now.</p>`;
   renderActive(jobs, report && !report.error ? report.shifts || [] : [], live, from, to);
   const opCtrs = ctrs; ctrs = uniqC(ctrs); jobs = uniqJ(jobs);
@@ -2329,12 +2489,12 @@ function renderActive(jobs, shifts, live, from, to) {
   const names = [...new Set([...jobs.map(j => j.operator), ...live.map(a => a.operator)])].sort();
   if (!names.length) { $("actSub").textContent = ""; return $("active").innerHTML = `<p class="muted">No work in this period.</p>`; }
   const spans = name => {
-    const list = jobs.filter(j => j.operator === name).map(j => ({ s: j.start, e: j.end, n: (j.containers || []).length, c: j.customer }));
+    const list = jobs.filter(j => j.operator === name).map(j => ({ s: j.start, e: j.end, n: (j.containers || []).length, c: j.customer, off: (j.stopped || 0) * 60000, stops: j.stops || [] }));
     const a = live.find(x => x.operator === name);
-    if (a && a.start >= from && a.start < to) list.push({ s: a.start, e: Math.min(now, to), n: (a.containers || []).length, c: a.customer, live: true });
+    if (a && a.start >= from && a.start < to) list.push({ s: a.start, e: Math.min(now, to), n: (a.containers || []).length, c: a.customer, live: true, off: stopMs(a), stops: [...(a.stops || []), ...(a.stop ? [{ ...a.stop, end: now }] : [])] });
     return list.sort((x, y) => x.s - y.s);
   };
-  const total = l => l.reduce((t, x) => t + (x.e - x.s), 0);
+  const total = l => l.reduce((t, x) => t + Math.max(0, x.e - x.s - x.off), 0);
 
   if (period === "Day") {
     $("actSub").textContent = "Who was working when, today";
@@ -2352,14 +2512,15 @@ function renderActive(jobs, shifts, live, from, to) {
     const hours = Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
     const step = innerWidth < 560 ? 3 : hi - lo > 12 ? 2 : 1;   // fewer hour labels on a phone
     $("active").innerHTML = `<div class="tl-key"><span><i style="background:var(--s1)"></i>On a work order</span>
-        <span><i style="background:var(--go)"></i>Working now</span><span><i style="background:rgba(143,163,181,.3)"></i>Signed in</span></div>
+        <span><i style="background:var(--go)"></i>Working now</span><span><i style="background:var(--stop)"></i>Stopped</span><span><i style="background:rgba(143,163,181,.3)"></i>Signed in</span></div>
       <div class="tl-axis">${hours.filter(h => (h - lo) % step === 0).map(h => `<span style="left:${pct(new Date(day0).setHours(h))}%">${String(h).padStart(2, "0")}:00</span>`).join("")}</div>` +
       rows.map(r => `<div class="tl-row">
         <div class="tl-name"><b>${esc(r.n)}</b><br><small>${dur(total(r.sp))} active</small></div>
         <div class="tl-track">${hours.map(h => `<div class="tl-hr" style="left:${pct(new Date(day0).setHours(h))}%"></div>`).join("")}
           ${r.bands.map(b => `<div class="tl-band" style="left:${pct(b.s)}%;width:${pct(b.e) - pct(b.s)}%"></div>`).join("")}
           ${r.sp.map(x => `<div class="tl-bar ${x.live ? "live" : ""}" title="${hm(x.s)}–${x.live ? "now" : hm(x.e)} · ${esc(x.c || "")} · ${x.n} containers"
-            style="left:${pct(x.s)}%;width:${pct(x.e) - pct(x.s)}%"></div>`).join("")}</div>
+            style="left:${pct(x.s)}%;width:${pct(x.e) - pct(x.s)}%"></div>`).join("")}
+          ${r.sp.flatMap(x => x.stops).map(x => `<div class="tl-bar" title="Stopped ${hm(x.start)}–${hm(x.end)} · ${esc(x.reason)}" style="background:var(--stop);left:${pct(x.start)}%;width:${pct(x.end) - pct(x.start)}%"></div>`).join("")}</div>
         <div class="tl-times">${r.sp.map(x => `${hm(x.s)}–${x.live ? "now" : hm(x.e)}`).join(" · ") || "—"}</div>
       </div>`).join("");
     return;
@@ -2439,7 +2600,7 @@ async function renderRecords(jobs) {
           <div><label style="margin-top:0">Container</label><input id="c-no-${j.id}-${i}" value="${esc(c.no)}"></div>
           <div><label style="margin-top:0">Size</label><select id="c-sz-${j.id}-${i}">${opt([...new Set([c.size, ...SIZES])], c.size)}</select></div>
           <div><label>Task</label><select id="c-tk-${j.id}-${i}">${opt([...new Set([c.task || j.task, ...TASKS])], c.task || j.task)}</select></div>
-          <div><label>Time taken</label><input disabled value="${fmt(c.end - c.start)}"></div>
+          <div><label>Time taken</label><input disabled value="${fmt(net(c))}${c.stopped ? ` (stopped ${fmt(c.stopped * 60000)})` : ""}"></div>
           <div><label>Started</label><input type="datetime-local" step="1" id="c-st-${j.id}-${i}" value="${toInput(c.start)}"></div>
           <div><label>Finished</label><input type="datetime-local" step="1" id="c-en-${j.id}-${i}" value="${toInput(c.end)}"></div>
         </div>
@@ -2590,6 +2751,14 @@ function setTab(t) {
   else refreshSuper();  // fresh data each time a tab opens; also decides the trend card
 }
 
+// Stoppages and casuals in a list of saved work orders, each counted once per timer
+function extras(jobs) {
+  const l = uniqW(jobs);
+  return {
+    stops: l.flatMap(j => (j.stops || []).map(x => ({ ...x, minutes: (x.end - x.start) / 60000, job: j }))),
+    casuals: l.flatMap(j => (j.casuals || []).map(name => ({ name, minutes: j.minutes, job: j })))
+  };
+}
 let report = null, reportKey = "", lastGood = null;   // lastGood = { key, at, report }: the last numbers that did load
 // The numbers didn't load. If this same period loaded earlier, keep those and say how old they are;
 // otherwise show a clear message in place of the numbers. Zeros would look as if nobody worked.
@@ -2638,6 +2807,7 @@ function renderSuper() {
   const yard = uniqC(ctrs), wos = uniqJ(jobs);
   const waited = wos.filter(j => j.assignedAt && j.start >= j.assignedAt).map(j => (j.start - j.assignedAt) / 60000);
   const teamAvg = avgOf(yard, c => c.minutes);
+  const { stops, casuals } = extras(jobs), offMin = stops.reduce((t, x) => t + x.minutes, 0);
   const woHours = wos.reduce((t, j) => t + j.minutes, 0) / 60;
 
   // Team totals
@@ -2648,9 +2818,16 @@ function renderSuper() {
     stat("Containers / hour", woHours ? (yard.length / woHours).toFixed(1) : "—") +
     stat("Avg work order", wos.length ? avgOf(wos, j => j.minutes).toFixed(0) + "<em>min</em>" : "—") +
     stat("Delays reported", wos.filter(j => j.delay).length) +
+    stat("Stopped time", offMin ? dur(offMin * 60000) : "—") +
+    stat("Casuals used", new Set(casuals.map(x => x.name)).size || "—") +
     stat("Avg wait to start", waited.length ? (waited.reduce((t, m) => t + m, 0) / waited.length).toFixed(0) + "<em>min</em>" : "—") +
     stat("Working now", (report.live || []).length);
   if (supTab === "dash") renderCharts(jobs, ctrs, report.live || [], from, to, teamAvg);
+
+  const line = (name, sub, val) => `<div class="job"><div>${esc(name)}<br><small class="muted">${sub}</small></div><b>${val}</b></div>`;
+  const sumBy = (l, k) => Object.entries(l.reduce((g, x) => ((g[x[k]] ||= []).push(x), g), {})).map(([n, x]) => ({ n, c: x.length, m: x.reduce((t, y) => t + y.minutes, 0) })).sort((x, y) => y.m - x.m);
+  $("stopDash").innerHTML = sumBy(stops, "reason").map(x => line(x.n, `${x.c} time${x.c === 1 ? "" : "s"}`, dur(x.m * 60000))).join("") || `<p class="muted">No stoppages in this period.</p>`;
+  $("casDash").innerHTML = sumBy(casuals, "name").map(x => line(x.n, `${x.c} work order${x.c === 1 ? "" : "s"}`, dur(x.m * 60000))).join("") || `<p class="muted">No casual labour in this period.</p>`;
 
   // Average per customer: whose containers take longest?
   const byCust = {};
@@ -2684,8 +2861,8 @@ function renderSuper() {
   $("liveList").innerHTML = live.length ? `<div class="card" style="border-color:var(--go)">
     <b style="color:var(--go)">● Working now (${live.length})</b>
     ${live.map(a => `<div class="job"><div><b>${a.operator}</b><br><small class="muted">${a.task} · ${a.containers.length} done
-      ${a.current ? `· on ${a.current.no} since ${clock(a.current.start)}` : "· between containers"}</small></div>
-      <div style="text-align:right"><b>${fmt(Date.now() - a.start)}</b><br><small class="muted">on WO</small></div></div>`).join("")}
+      ${a.current ? `· on ${a.current.no} since ${clock(a.current.start)}` : "· between containers"}${stopTag(a)}</small></div>
+      <div style="text-align:right"><b>${fmt(workMs(a))}</b><br><small class="muted">on WO</small></div></div>`).join("")}
     </div>` : "";
 
   // One block per operator, fastest average container time first
@@ -2717,10 +2894,12 @@ function renderSuper() {
         Avg gap between containers: <b>${r.gap.toFixed(1)} min</b> · Idle before work orders: <b>${r.idle.toFixed(0)} min</b>
       </div>
       ${r.wo.map(j => `<div style="margin-top:10px;padding:10px;background:var(--bg);border-radius:10px;font-size:14px">
-        <b>${esc(j.customer || j.task)}</b> · ${j.equipment} · ${clock(j.start)}–${clock(j.end)} (${fmt(j.end - j.start)})
+        <b>${esc(j.customer || j.task)}</b> · ${j.equipment} · ${clock(j.start)}–${clock(j.end)} (${fmt(net(j))} worked${j.stopped ? `, ${fmt(j.stopped * 60000)} stopped` : ""})
         ${j.delay ? `<br><span style="color:var(--stop)">Delay: ${j.delay}</span>` : ""}
+        ${(j.stops || []).map(x => `<br><span style="color:var(--stop)">⏸ ${esc(x.reason)} · ${clock(x.start)}–${clock(x.end)} (${fmt(x.end - x.start)})</span>`).join("")}
+        ${(j.casuals || []).length ? `<br>👥 ${esc(j.casuals.join(", "))}` : ""}
         ${(j.containers || []).map(c => `<div style="display:flex;justify-content:space-between;margin-top:6px">
-          <span>${c.no} <small class="muted">${c.size} · ${c.task || ""}</small></span><span>${fmt(c.end - c.start)}</span></div>`).join("")}
+          <span>${c.no} <small class="muted">${c.size} · ${c.task || ""}</small></span><span>${fmt(net(c))}</span></div>`).join("")}
       </div>`).join("")}
     </details>`).join("")
     : `<p class="muted">No activity in this period.</p>`;
@@ -2845,7 +3024,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29b";
+const APP_VERSION = "2026-12-29c";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

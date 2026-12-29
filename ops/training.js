@@ -81,6 +81,7 @@
   let db = load() || seed();
   // Practice data saved before an update keeps working; any training account added since is topped up
   seed().users.forEach(u => { if (!db.users.some(x => x.name === u.name)) db.users.push(u); });
+  db.casuals = db.casuals || ["Asha Mrisho (practice)", "Daudi Komba (practice)", "Juma Salehe (practice)", "Neema Paulo (practice)", "Rajabu Omari (practice)"];
   if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
   save();
 
@@ -119,7 +120,7 @@
       if (!me || !me.active) return err("Unknown or inactive account.");
       // Operators sign in too. One who never chose a PIN starts with 1234 and must change it.
       if (String(p.pin) !== String(me.pin || (me.role === "operator" ? "1234" : ""))) return err("Wrong PIN.");
-      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "cancelStart", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
+      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "cancelStart", "stopNote", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
     }
     const by = me ? me.name : "";
     switch (action) {
@@ -194,7 +195,7 @@
 
       case "desk": {   // the orders screen's single request: orders + team + machines (+ customers)
         const o = api("orders", p); if (!o.ok) return o;
-        return { ok: true, orders: o.orders, users: api("listUsers", p).users, machines: api("machines", p).machines,
+        return { ok: true, orders: o.orders, users: api("listUsers", p).users, machines: api("machines", p).machines, casuals: db.casuals.slice(),
           customers: p.withCustomers ? api("customers", p).customers : undefined };
       }
       case "approvals":   // calendar in the Approved part
@@ -253,6 +254,23 @@
         if (!o.started) { o.started = now(); notify(involved(o), o.id, by + " began order " + o.id + " (" + o.customer + ").", by); }
         o.status = "In progress";
         (p.machines || []).forEach(n => setMachine(n, "In use", "", by)); save(); return { ok: true };
+      }
+      case "stopNote": {   // tells everyone on the order that work stopped or resumed
+        const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
+        const what = "order " + o.id + " (" + o.customer + ")";
+        notify(involved(o), o.id, p.resumed ? by + " resumed work on " + what + " after " + Math.round(p.minutes || 0) + " min stopped." : by + " stopped work on " + what + ": " + p.reason, by);
+        save(); return { ok: true };
+      }
+      case "casuals": return { ok: true, casuals: db.casuals.slice() };
+      case "addCasuals": {
+        if (!isBoss(me.role)) return err("Supervisors only");
+        const add = (p.names || []).filter((n, i, l) => !db.casuals.some(x => x.toLowerCase() === n.toLowerCase()) && l.findIndex(x => x.toLowerCase() === n.toLowerCase()) === i);
+        if (!add.length) return err("Those names are already on the list, or nothing was typed.");
+        db.casuals = db.casuals.concat(add).sort(); add.forEach(n => audit(by, "Add casual", n)); save(); return { ok: true, added: add.length, casuals: db.casuals.slice() };
+      }
+      case "removeCasual": {
+        if (!isBoss(me.role)) return err("Supervisors only");
+        db.casuals = db.casuals.filter(n => n !== p.casual); audit(by, "Remove casual", p.casual); save(); return { ok: true, casuals: db.casuals.slice() };
       }
       case "cancelStart": {   // started by mistake: free the machines no other running team is using
         const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
