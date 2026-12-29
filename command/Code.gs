@@ -1,8 +1,8 @@
-/* ZCL Command Centre: Apps Script backend (Google Sheet tabs: Tickets, Log, Users, Network, Alerts).
+/* ZCL Command Centre: Apps Script backend (Google Sheet tabs: Tickets, Log, Users, Network, Alerts, Computers).
    Sign-in is name + 6-digit PIN. It returns a token, so the PIN is sent once and never stored on the device.
    Every rule is checked here, not in the page: staff only ever receive their own tickets, without private IT notes.
    Assets are READ from the live ZCL IT Assets sheet and never changed from here.
-   The office server pushes LibreNMS data in with a connection key. Only a hash of that key is kept here.
+   The office server pushes LibreNMS devices and GLPI computers in with a connection key. Only a hash of that key is kept here.
    Roles: admin (everything + people), it (all tickets), staff (own tickets). */
 
 const ADMIN_NAME = "Kenny Rodgers";
@@ -16,6 +16,7 @@ const L_COLS = ["When", "Ticket", "Who", "Text", "Private"];
 const U_COLS = ["Name", "Department", "Role", "Salt", "PIN hash", "Active", "Must change PIN"];
 const N_COLS = ["ID", "Name", "IP", "Type", "Model", "Serial", "System", "Status", "Reason", "Uptime", "Last polled"];
 const A_COLS = ["Key", "Device", "Name", "What", "Level", "Since", "Seen", "Ticket", "Cleared"];
+const C_COLS = ["ID", "Name", "Kind", "Make and model", "Serial", "IP", "MAC", "System", "Memory MB", "Disk used %", "User", "Last seen", "Domain"];
 const ROBOT = "Network alert"; // the name on tickets that the network opens by itself
 const TOKEN_SECS = 21600, MAX_FAILS = 5, LOCK_SECS = 900;
 
@@ -245,12 +246,16 @@ function push_(b) {
     list.push(a);
   });
   fill_("Network", N_COLS, devs); fill_("Alerts", A_COLS, list);
+  if (Array.isArray(b.computers)) fill_("Computers", C_COLS, b.computers.slice(0, 500).map(c => ({ ID: Number(c.id) || 0, Name: clean_(c.name, 60), Kind: ["Laptop", "Server"].includes(c.kind) ? c.kind : "Desktop",
+    "Make and model": [clean_(c.maker, 40), clean_(c.model, 60)].filter(Boolean).join(" "), Serial: clean_(c.serial, 60), IP: clean_(c.ip, 45), MAC: clean_(c.mac, 20), System: clean_(c.os, 80),
+    "Memory MB": Number(c.ram) || 0, "Disk used %": Number(c.disk) || 0, User: clean_(c.user, 60), "Last seen": Number(c.seen) || 0, Domain: clean_(c.domain, 60) })).filter(c => c.ID && c.Name));
   p.setProperty("pushAt", String(now));
   return { ok: true };
 }
 function net_() {
   const p = PropertiesService.getScriptProperties(), at = Number(p.getProperty("pushAt")) || 0;
   if (!at) return { at: 0, key: !!p.getProperty("pushHash") };
-  return { at, key: true, D: rows_("Network").filter(d => d.ID).map(d => ({ id: Number(d.ID), name: String(d.Name), ip: String(d.IP), kind: d.Type, make: String(d.Model), serial: String(d.Serial), os: String(d.System), up: d.Status === "up", uptime: Number(d.Uptime) || 0, polled: Number(d["Last polled"]) || 0 })),
+  return { at, key: true, C: sh_("Computers") ? rows_("Computers").filter(c => c.ID).map(c => ({ id: Number(c.ID), name: String(c.Name), type: c.Kind, make: String(c["Make and model"]), serial: String(c.Serial), ip: String(c.IP), mac: String(c.MAC),
+      os: String(c.System), ram: Number(c["Memory MB"]) || 0, disk: Number(c["Disk used %"]) || 0, user: String(c.User), seen: Number(c["Last seen"]) || 0, dom: String(c.Domain || "") })) : [], D: rows_("Network").filter(d => d.ID).map(d => ({ id: Number(d.ID), name: String(d.Name), ip: String(d.IP), kind: d.Type, make: String(d.Model), serial: String(d.Serial), os: String(d.System), up: d.Status === "up", uptime: Number(d.Uptime) || 0, polled: Number(d["Last polled"]) || 0 })),
     L: rows_("Alerts").filter(a => a.Key && !a.Cleared).map(a => ({ dev: Number(a.Device), what: String(a.What), level: a.Level, since: Number(a.Since), tk: a.Ticket })) };
 }
