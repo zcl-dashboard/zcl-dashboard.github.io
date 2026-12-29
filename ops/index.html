@@ -41,7 +41,7 @@
   .job:last-child { border-bottom: 0; }
   .pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--muted); }
   .pill.sync { background: #3b2d0c; color: var(--brand); }
-  .hidden, .boss-hide { display: none !important; }   /* boss-hide: supervisor-only cards, separate from tab switching */
+  .hidden, .boss-hide, .load-failed .needs-report { display: none !important; }   /* boss-hide: supervisor-only cards, separate from tab switching */
   .tabs { position: sticky; top: 0; z-index: 5; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: 4px; overflow-x: auto;
     background: var(--bg); padding: 6px 0 12px; }
   .tabs button { padding: 10px 2px; font-size: 12px; border-radius: 10px; border: 1px solid var(--line);
@@ -250,7 +250,7 @@
 
   <div class="card">
     <label style="margin-top:0">Any delay during this work order?</label>
-    <select id="delay">
+    <select id="delay" onchange="paintFinish()">
       <option value="">No delay</option>
       <option>Equipment breakdown</option>
       <option>Waiting for truck</option>
@@ -259,6 +259,8 @@
       <option>Other</option>
     </select>
     <button class="big stop" id="finishBtn" onclick="finishWork()">■ Finish work order</button>
+    <p class="muted hidden" id="finishHint" style="margin:10px 0 0;font-size:14px"></p>
+    <button class="big ghost hidden" id="cancelStartBtn" onclick="cancelStart()">✕ Started by mistake? Cancel this start</button>
   </div>
   </section>
 
@@ -385,15 +387,22 @@
       <button class="big go" id="dlBtn" style="padding:14px;font-size:16px" onclick="downloadReport()">⬇ Download Excel report</button>
     </div>
 
+    <!-- Shown instead of the numbers when they couldn't be loaded (never zeros) -->
+    <div data-tabs="dash live ops records"><div class="card hidden" id="loadFail" style="border-color:var(--stop)">
+      <b style="font-size:17px;color:var(--stop)" id="loadFailTitle"></b>
+      <p id="loadFailWhy" style="margin:8px 0 12px"></p>
+      <button class="chip" onclick="refreshSuper()">↻ Try again</button>
+    </div></div>
+
     <!-- DASHBOARD -->
     <div class="card" data-tabs="dash" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <div><b style="font-size:17px">Yard dashboard</b><br><small class="muted" id="dashLabel"></small></div>
       <button class="chip no-tv" onclick="toggleTV(true)">📺 TV mode</button>
     </div>
-    <div class="card" data-tabs="dash">
+    <div class="card needs-report" data-tabs="dash">
       <div id="teamStats" style="display:grid;grid-template-columns:1fr 1fr;gap:10px"></div>
     </div>
-    <div class="dgrid" data-tabs="dash">
+    <div class="dgrid needs-report" data-tabs="dash">
       <div class="card full"><b><span style="color:var(--go)">●</span> Working now</b><div id="dLive"></div></div>
       <div class="card full"><b>Active time per operator</b><div class="sub" id="actSub"></div><div id="active"></div></div>
       <div class="card"><b>Containers handled</b><div class="sub" id="volSub"></div>
@@ -411,20 +420,20 @@
     </div>
     <div class="card" data-tabs="dash"><b>🚜 Forklifts &amp; reach stackers</b> <small class="muted">— full report in the Machines tab</small>
       <div id="dashMach"></div></div>
-    <div class="dgrid no-tv" data-tabs="dash">
+    <div class="dgrid no-tv needs-report" data-tabs="dash">
       <div class="card"><b>Averages by customer</b><div id="custTable"></div></div>
       <div class="card"><b>Averages by task &amp; size</b><div id="avgTable"></div></div>
     </div>
 
     <!-- LIVE -->
     <div data-tabs="live">
-      <div id="liveList"></div>
-      <div class="card" id="liveEmpty"><p class="muted" style="margin:0">Nobody is on a work order right now.</p></div>
+      <div id="liveList" class="needs-report"></div>
+      <div class="card needs-report" id="liveEmpty"><p class="muted" style="margin:0">Nobody is on a work order right now.</p></div>
       <button class="chip" onclick="refreshSuper()">↻ Refresh</button>
     </div>
 
     <!-- OPERATORS -->
-    <div class="card" data-tabs="ops">
+    <div class="card needs-report" data-tabs="ops">
       <b>Operators</b> <small class="muted">· fastest avg per container first</small>
       <div id="opList"></div>
     </div>
@@ -532,7 +541,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-24a"></script>
+<script src="training.js?v=2026-12-29a"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1069,16 +1078,41 @@ function armOrConfirm(btn, label) {
   return false;
 }
 
+// A work order can only be finished once a container is done, so no empty records reach the Sheet.
+// One exception: the machine broke down before the first container. Finishing with that delay is how a
+// clerk or operator reports the breakdown (it sets the machine to Breakdown), so it stays possible.
+const canFinish = a => a.containers.length > 0 || $("delay").value === "Equipment breakdown";
+function paintFinish() {
+  const a = getActive(); if (!a) return;
+  const ok = canFinish(a);
+  $("finishBtn").style.opacity = ok ? "" : ".45";
+  $("finishHint").classList.toggle("hidden", ok);
+  $("finishHint").textContent = "You can finish after at least one container is done: tap ▶ on it when work starts, then ✓ Container done.";
+  $("cancelStartBtn").classList.toggle("hidden", a.containers.length > 0);
+}
+// Started the wrong order or operator: stop the timer and save nothing. Only while no container is done.
+function cancelStart() {
+  const a = getActive();
+  if (!a || a.containers.length) return;
+  const btn = $("cancelStartBtn");
+  if (!armOrConfirm(btn, "Tap again to cancel — nothing is saved")) return;
+  btn.textContent = btn.dataset.label;
+  removeActive(a.id); $("delay").value = "";
+  toast(`Start cancelled for ${a.operator}. Nothing was saved.`);
+  route(); liveAll(a, true);
+}
+
 function finishWork() {
   const a = getActive();
   if (!a) return;
   if (a.current) return toast("Mark the current container as done first.");
+  if (!canFinish(a)) return toast("Mark at least one container as done before you finish.");
   const btn = $("finishBtn");
   const n = a.containers.length;
   const taken = takenByOthers(a);
   const notDone = (a.plan || []).filter(c => forTeam(a, c) && !a.containers.some(x => x.no === c.no) && !taken.has(c.no)).length;
   if (!armOrConfirm(btn, notDone ? `${notDone} not done — tap again to finish` :
-      n ? `Tap again to finish (${n} container${n > 1 ? "s" : ""})` : "No containers — tap again to finish")) return;
+      n ? `Tap again to finish (${n} container${n > 1 ? "s" : ""})` : "Breakdown, no containers — tap again to finish")) return;
   btn.textContent = btn.dataset.label;
   const end = Date.now();
   if (n) a.task = taskSummary(a.containers);
@@ -1158,6 +1192,7 @@ function renderRunning(a) {
     <div style="text-align:right"><b>${fmt(c.end - c.start)}</b></div></div>`).join("")
     : `<p class="muted">No containers finished yet.</p>`;
 
+  paintFinish();
   const upd = () => {
     $("timer").textContent = fmt(Date.now() - a.start);
     if (a.current) $("ctrTimer").textContent = fmt(Date.now() - a.current.start);
@@ -2551,7 +2586,22 @@ function setTab(t) {
   else refreshSuper();  // fresh data each time a tab opens; also decides the trend card
 }
 
-let report = null, reportKey = "";
+let report = null, reportKey = "", lastGood = null;   // lastGood = { key, at, report }: the last numbers that did load
+// The numbers didn't load. If this same period loaded earlier, keep those and say how old they are;
+// otherwise show a clear message in place of the numbers. Zeros would look as if nobody worked.
+function paintLoadState(key) {
+  const failed = report.error, old = failed === "offline" && lastGood && lastGood.key === key ? lastGood : null;
+  document.body.classList.toggle("load-failed", !!failed && !old);
+  $("loadFail").classList.toggle("hidden", !failed);
+  if (!failed) { lastGood = { key, at: Date.now(), report }; $("syncNote").textContent = `From the Sheet · updated ${clock(lastGood.at)}`; return true; }
+  $("loadFailTitle").textContent = old ? `⚠ Not updating. These numbers are from ${clock(old.at)}` : "⚠ The numbers didn't load";
+  $("loadFailWhy").textContent = (old ? "" : "This does not mean nobody worked. ") +
+    (failed !== "offline" ? (/PIN/i.test(failed) ? "Your sign-in is out of date. Sign out, then sign in again." : "The Sheet answered: " + failed)
+      : navigator.onLine ? "The Sheet didn't answer. Wait a moment, then try again." : "This device has no internet connection.");
+  $("syncNote").textContent = old ? `⚠ Not updating · numbers from ${clock(old.at)}` : "⚠ Not loaded";
+  if (old) report = old.report;
+  return !!old;
+}
 function refreshSuper() { reportKey = ""; renderSuper(); }
 function renderSuper() {
   chips($("periodChips"), ["Day", "Week", "Month"], period, v => { period = v; renderSuper(); });
@@ -2560,7 +2610,6 @@ function renderSuper() {
   $("rangeLabel").textContent = period === "Day" ? nice(from)
     : period === "Week" ? `${nice(from)} – ${nice(to - 1)}`
     : new Date(from).toLocaleDateString([], { month: "long", year: "numeric" });
-  const onDay = t => t >= from && t < to;   // "in the selected period"
   loadMachineReport(from, to);               // machine availability for the same period
 
   // Fetch this period from the Sheet (all operators, all phones); redraw when it arrives
@@ -2573,12 +2622,13 @@ function renderSuper() {
       .catch(() => { if (reportKey === key) { report = { error: "offline" }; renderSuper(); } });
   }
   if (!report) return;
-  const fromSheet = !report.error;
-  $("syncNote").textContent = fromSheet
-    ? `From the Sheet · updated ${clock(Date.now())}`
-    : "⚠ Can't reach the Sheet — showing only this phone's records.";
-  const jobs = fromSheet ? report.jobs : store.get("jobs", []).filter(j => onDay(j.start));
-  const shifts = fromSheet ? report.shifts : store.get("shifts", []).filter(s => onDay(s.loginAt));
+  if (report !== lastGood?.report && !paintLoadState(key)) {
+    $("dashLabel").textContent = $("rangeLabel").textContent + " · " + $("syncNote").textContent;
+    document.querySelector('#supTabs [data-tab="live"]').textContent = "● Live";
+    if (supTab === "records") $("recList").innerHTML = "";
+    return;
+  }
+  const { jobs, shifts } = report;
   // Each container keeps its own task (orders can mix stripping, stuffing…); older records fall back to the job's task
   const ctrs = jobs.flatMap(j => (j.containers || []).map(c => ({ ...c, operator: j.operator, task: c.task || j.task, customer: j.customer || "—" })));
   const yard = uniqC(ctrs), wos = uniqJ(jobs);
@@ -2595,8 +2645,8 @@ function renderSuper() {
     stat("Avg work order", wos.length ? avgOf(wos, j => j.minutes).toFixed(0) + "<em>min</em>" : "—") +
     stat("Delays reported", wos.filter(j => j.delay).length) +
     stat("Avg wait to start", waited.length ? (waited.reduce((t, m) => t + m, 0) / waited.length).toFixed(0) + "<em>min</em>" : "—") +
-    stat("Working now", fromSheet ? (report.live || []).length : "—");
-  if (supTab === "dash") renderCharts(jobs, ctrs, fromSheet ? (report.live || []) : [], from, to, teamAvg);
+    stat("Working now", (report.live || []).length);
+  if (supTab === "dash") renderCharts(jobs, ctrs, report.live || [], from, to, teamAvg);
 
   // Average per customer: whose containers take longest?
   const byCust = {};
@@ -2619,7 +2669,7 @@ function renderSuper() {
     }).join("") : `<p class="muted">No containers in this period.</p>`;
 
   // Work orders running right now on any operator's phone
-  let live = fromSheet ? (report.live || []) : Object.values(getActives());
+  let live = report.live || [];
   const me = store.get("session");
   if (me.role === "clerk") {                       // a clerk's Live tab shows only his own operators
     const mine = crewOf(me.name).map(u => u.name);
@@ -2791,7 +2841,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-24a";
+const APP_VERSION = "2026-12-29a";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
