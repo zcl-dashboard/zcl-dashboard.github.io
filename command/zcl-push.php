@@ -51,6 +51,7 @@ function collect(): array {
     try { $out['computers'] = computers($db); if (!empty($GLOBALS['hereChecked'])) $out['here'] = true; } catch (PDOException $x) { fwrite(STDERR, 'GLPI computers left out: ' . $x->getMessage() . "\n"); }
     if (isset($out['computers'])) try { $out['apps'] = apps($db); } catch (PDOException $x) { fwrite(STDERR, 'Installed apps left out: ' . $x->getMessage() . "\n"); }
     if (is_dir(getenv('ZCL_DAYS') ?: DAYS)) try { $out['usage'] = usage($db, $devices); } catch (Throwable $x) { fwrite(STDERR, 'Usage left out: ' . $x->getMessage() . "\n"); }
+    if (isset($out['computers'])) usedNet($out['computers']);
     return $out;
 }
 
@@ -81,10 +82,25 @@ function computers(PDO $db): array {
     return $list;
 }
 
+/* A computer also counts as here when it used the internet through the Check Point in the last 15 minutes. That catches
+   computers on a network this server can't knock on, such as a separate Wi-Fi. Matched by network card, or by address
+   when the firewall's record has no card for it. */
+function usedNet(array &$list): void {
+    $since = time() - 900; $last = $GLOBALS['lastUse'] ?? []; if (!$last) return;
+    foreach ($list as &$c) {
+        if (!empty($c['here'])) continue;
+        foreach ($GLOBALS['pcNet'][$c['id']] ?? [] as $r) {
+            $t = max($r['mac'] ? ($last[strtolower($r['mac'])] ?? 0) : 0, $last['ip ' . $r['ip']] ?? 0);
+            if ($t >= $since) { $c['here'] = true; break; }
+        }
+    }
+}
+
 /* Which computers are on the office network right now. Each address GLPI knows is knocked on once; a computer that is here answers
    the network's own "who has this address" question even when its firewall drops everything else, on whatever address it has now. A computer counts as here when
    one of its network cards answered in the last few seconds. Nothing is sent to the computers but that knock, and nothing is stored. */
 function here(array &$list, array $all): void {
+    $GLOBALS['pcNet'] = $all;
     // Every address of each office network GLPI has seen (x.y.z.1 to 254), not only the address GLPI last saw: DHCP can give a computer a new one
     $nets = [];
     foreach ($all as $rs) foreach ($rs as $r) if (inside($r['ip']) && preg_match('/^(\d+\.\d+\.\d+)\.\d+$/', $r['ip'], $m)) $nets[$m[1]] = ($nets[$m[1]] ?? 0) + 1;
@@ -137,7 +153,7 @@ function countUsage(): void {
         }
         if (pclose($h) !== 0) throw new RuntimeException("nfdump could not read $name"); // tried again next time, never skipped
         $sum = []; $lost = 0; $wait = [];
-        foreach ($out as $rs) foreach ($rs as $r) if (!empty($r['new'])) $sum[$r['ip']][1] = ($sum[$r['ip']][1] ?? 0) + $r['b'];
+        foreach ($out as $rs) foreach ($rs as $r) if (!empty($r['new'])) { $sum[$r['ip']][1] = ($sum[$r['ip']][1] ?? 0) + $r['b']; $sum[$r['ip']][2] = max($sum[$r['ip']][2] ?? 0, $r['e']); }
         foreach ($in as $r) {
             $ip = $r['ip'];
             if ($ip === '') {
@@ -148,13 +164,13 @@ function countUsage(): void {
                 elseif (empty($r['old'])) { $r['old'] = 1; $wait[] = $r; continue; } // the other half may be in the next file
                 else { $lost += $r['b']; continue; }
             }
-            $sum[$ip][0] = ($sum[$ip][0] ?? 0) + $r['b'];
+            $sum[$ip][0] = ($sum[$ip][0] ?? 0) + $r['b']; $sum[$ip][2] = max($sum[$ip][2] ?? 0, $r['e']);
         }
         foreach ($out as $rs) foreach ($rs as $r) if (empty($r['used']) && !empty($r['new'])) { unset($r['new']); $r['n'] = 0; $wait[] = $r; }
         $df = "$days/" . substr($name, 7, 8) . '.json';
         $day = json_decode((string) @file_get_contents($df), true) ?: ['m' => [], 'lost' => 0];
         $mac = macs(array_keys($sum));
-        foreach ($sum as $ip => $b) { $k = $mac[$ip] ?? "ip $ip"; $o = $day['m'][$k] ?? [0, 0, '']; $day['m'][$k] = [$o[0] + ($b[0] ?? 0), $o[1] + ($b[1] ?? 0), $ip]; }
+        foreach ($sum as $ip => $b) { $k = $mac[$ip] ?? "ip $ip"; $o = $day['m'][$k] ?? [0, 0, '']; $day['m'][$k] = [$o[0] + ($b[0] ?? 0), $o[1] + ($b[1] ?? 0), $ip, max($o[3] ?? 0, $b[2] ?? 0)]; } // the 4th value: when it last used the internet
         $day['lost'] += $lost;
         file_put_contents("$df.new", json_encode($day)); rename("$df.new", $df);
         $st = ['done' => $name, 'wait' => $wait];
@@ -169,6 +185,7 @@ function usage(PDO $db, array $devices): array {
     $u = []; $per = []; $lost = 0;
     foreach (glob("$days/2*.json") ?: [] as $f) {
         $d = basename($f, '.json'); $j = json_decode((string) file_get_contents($f), true) ?: ['m' => [], 'lost' => 0]; $t = 0;
+        if ($d === $today) foreach ($j['m'] as $k => $v) $GLOBALS['lastUse'][$k] = (int) ($v[3] ?? 0);
         foreach ($j['m'] as $k => [$dn, $up, $ip]) {
             $t += $dn + $up; if ($d < min($week, $month)) continue;
             $u[$k] ??= ['key' => $k, 'ip' => '', 'v' => [0, 0, 0, 0, 0, 0]]; $u[$k]['ip'] = $ip;
