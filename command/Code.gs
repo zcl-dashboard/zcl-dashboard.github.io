@@ -1,4 +1,4 @@
-/* ZCL Command Centre: Apps Script backend (Google Sheet tabs: Tickets, Log, Users, Network, Alerts, Computers, Usage).
+/* ZCL Command Centre: Apps Script backend (Google Sheet tabs: Tickets, Log, Users, Network, Alerts, Computers, Usage, Apps, App rules, App decisions).
    Sign-in is name + 6-digit PIN. It returns a token, so the PIN is sent once and never stored on the device.
    Every rule is checked here, not in the page: staff only ever receive their own tickets, without private IT notes.
    Assets are READ from the live ZCL IT Assets sheet and never changed from here.
@@ -18,6 +18,9 @@ const N_COLS = ["ID", "Name", "IP", "Type", "Model", "Serial", "System", "Status
 const A_COLS = ["Key", "Device", "Name", "What", "Level", "Since", "Seen", "Ticket", "Cleared"];
 const C_COLS = ["ID", "Name", "Kind", "Make and model", "Serial", "IP", "MAC", "System", "Memory MB", "Disk used %", "User", "Last seen", "Domain"];
 const G_COLS = ["Key", "IP", "Name", "User", "Computer ID", "Down today", "Up today", "Down week", "Up week", "Down month", "Up month"]; // internet use in MB
+const P_COLS = ["Name", "Publisher", "Computers"]; // installed apps, with the IDs of the computers that have each one
+const R_COLS = ["App", "Rule", "By", "When"]; // Rule: must or no
+const K_COLS = ["App", "Computer ID", "Computer", "Choice", "By", "When"]; // Choice: remove, keep, or gone (was approved for removal and has left the computer)
 const DEPS = ["Operations", "Finance", "HR", "Admin", "Technical", "Procurement", "Commercial", "IT", "Management"];
 const ROBOT = "Network alert"; // the name on tickets that the network opens by itself
 const TOKEN_SECS = 21600, MAX_FAILS = 5, LOCK_SECS = 900;
@@ -52,7 +55,8 @@ function doPost(e) {
     if (me["Must change PIN"] === true && !me._win) return out_({ ok: false, mustChange: true, error: "Choose your own PIN first." });
     const A = { data: () => data_(me), newTicket: () => newTicket_(me, b.t || {}), ticket: () => ticket_(me, b),
       saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me),
-      setDep: () => setDep_(me, b.dep), setLogin: () => setLogin_(me, b), adKey: () => adKey_(me), adShow: () => adShow_(me, b.on) };
+      setDep: () => setDep_(me, b.dep), setLogin: () => setLogin_(me, b), adKey: () => adKey_(me), adShow: () => adShow_(me, b.on),
+      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b) };
     return out_(Object.prototype.hasOwnProperty.call(A, b.action) ? A[b.action]() : { ok: false, error: "Unknown action." });
   } catch (err) { console.error(err); return out_({ ok: false, error: "Something went wrong. Try again in a moment." });
   } finally { try { lock.releaseLock(); } catch (x) {} }
@@ -324,6 +328,12 @@ function push_(b) {
     const days = {}; Object.keys(b.usage.days || {}).filter(d => /^\d{8}$/.test(d)).slice(-31).forEach(d => days[d] = mb(b.usage.days[d]));
     p.setProperty("usage", JSON.stringify({ days, lost: mb(b.usage.lost) }));
   }
+  if (Array.isArray(b.apps)) {
+    const l = b.apps.slice(0, 5000).map(a => ({ Name: clean_(a.name, 150), Publisher: clean_(a.maker, 80), Computers: String(a.ids || "").replace(/[^\d,]/g, "").slice(0, 40000) })).filter(a => a.Name && a.Computers);
+    // Nothing is written when nothing changed since last time
+    const sum = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(l), Utilities.Charset.UTF_8));
+    if (sum !== p.getProperty("appsSum")) { fill_("Apps", P_COLS, l); appsGone_(l); p.setProperty("appsSum", sum); }
+  }
   p.setProperty("pushAt", String(now));
   return { ok: true };
 }
@@ -335,4 +345,37 @@ function net_() {
   return { at, key: true, U, C: sh_("Computers") ? rows_("Computers").filter(c => c.ID).map(c => ({ id: Number(c.ID), name: String(c.Name), type: c.Kind, make: String(c["Make and model"]), serial: String(c.Serial), ip: String(c.IP), mac: String(c.MAC),
       os: String(c.System), ram: Number(c["Memory MB"]) || 0, disk: Number(c["Disk used %"]) || 0, user: String(c.User), seen: Number(c["Last seen"]) || 0, dom: String(c.Domain || "") })) : [], D: rows_("Network").filter(d => d.ID).map(d => ({ id: Number(d.ID), name: String(d.Name), ip: String(d.IP), kind: d.Type, make: String(d.Model), serial: String(d.Serial), os: String(d.System), up: d.Status === "up", uptime: Number(d.Uptime) || 0, polled: Number(d["Last polled"]) || 0 })),
     L: rows_("Alerts").filter(a => a.Key && !a.Cleared).map(a => ({ dev: Number(a.Device), what: String(a.What), level: a.Level, since: Number(a.Since), tk: a.Ticket })) };
+}
+
+/* ---------- Applications: what must be there, what may not, and what was decided about each find ---------- */
+function appIds_(v) { return String(v).split(",").map(Number).filter(Boolean); }
+function appRows_(n) { return sh_(n) ? rows_(n).filter(r => r.App !== "") : []; }
+// An approved removal is finished once the computer stops reporting the app. If it is installed again later, it needs a new decision.
+function appsGone_(l) {
+  const K = appRows_("App decisions"); if (!K.some(k => k.Choice === "remove")) return;
+  const has = {}, seen = {}; l.forEach(a => appIds_(a.Computers).forEach(i => { seen[i] = 1; has[a.Name.toLowerCase() + "|" + i] = 1; }));
+  let hit = false; K.forEach(k => { if (k.Choice === "remove" && seen[k["Computer ID"]] && !has[String(k.App).toLowerCase() + "|" + k["Computer ID"]]) { k.Choice = "gone"; k.When = Date.now(); hit = true; } });
+  if (hit) fill_("App decisions", K_COLS, K);
+}
+function apps_(me) {
+  if (!isIT_(me)) return deny_();
+  return { ok: true, got: !!sh_("Apps"), apps: sh_("Apps") ? rows_("Apps").filter(a => a.Name !== "").map(a => ({ name: String(a.Name), maker: String(a.Publisher), ids: appIds_(a.Computers) })) : [],
+    rules: appRows_("App rules").map(r => ({ app: String(r.App), rule: r.Rule })),
+    picks: appRows_("App decisions").map(k => ({ app: String(k.App), pc: Number(k["Computer ID"]), name: String(k.Computer), choice: k.Choice, by: k.By, at: Number(k.When) })) };
+}
+function appRule_(me, b) {
+  if (me.Role !== "admin") return deny_();
+  const app = clean_(b.app, 80); if (!/[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(app)) return { ok: false, error: "Write the name of the application." };
+  const R = appRows_("App rules").filter(r => !same_(r.App, app));
+  if (b.rule === "must" || b.rule === "no") { if (R.length >= 200) return { ok: false, error: "The list is full." }; R.push({ App: app, Rule: b.rule, By: me.Name, When: Date.now() }); }
+  fill_("App rules", R_COLS, R); return apps_(me);
+}
+function appChoice_(me, b) {
+  if (me.Role !== "admin") return deny_();
+  const a = sh_("Apps") && rows_("Apps").find(x => same_(x.Name, b.app)), on = a ? appIds_(a.Computers) : [], pcs = (Array.isArray(b.pcs) ? b.pcs : []).map(Number).filter(i => on.includes(i));
+  if (!pcs.length || !["remove", "keep", ""].includes(b.choice)) return { ok: false, error: "That app is no longer on that computer." };
+  const names = {}; rows_("Computers").forEach(c => names[c.ID] = String(c.Name));
+  const K = appRows_("App decisions").filter(k => k.Choice === "gone" || !same_(k.App, a.Name) || !pcs.includes(Number(k["Computer ID"])));
+  if (b.choice) pcs.forEach(i => K.push({ App: String(a.Name), "Computer ID": i, Computer: names[i] || "", Choice: b.choice, By: me.Name, When: Date.now() }));
+  fill_("App decisions", K_COLS, K); return apps_(me);
 }

@@ -9,7 +9,7 @@ const ENV_FILE = '/opt/librenms/.env';
 const GLPI_DB = 'glpi';
 const FLOWS = '/var/lib/zcl-usage', DAYS = '/var/lib/zcl-usage-days';
 // The only GLPI tables this script may look into (read-only)
-const GLPI_TABLES = ['computers', 'computertypes', 'computermodels', 'manufacturers', 'operatingsystems', 'items_operatingsystems', 'items_devicememories', 'items_disks', 'networkports', 'networknames', 'ipaddresses', 'domains', 'domains_items'];
+const GLPI_TABLES = ['computers', 'computertypes', 'computermodels', 'manufacturers', 'operatingsystems', 'items_operatingsystems', 'items_devicememories', 'items_disks', 'networkports', 'networknames', 'ipaddresses', 'domains', 'domains_items', 'softwares', 'softwareversions', 'items_softwareversions'];
 
 function stop(string $m): never { fwrite(STDERR, date('Y-m-d H:i:s') . " $m\n"); exit(1); }
 
@@ -49,6 +49,7 @@ function collect(): array {
     $out = ['devices' => $devices, 'alerts' => $alerts];
     // Trouble with GLPI must never hold back network news
     try { $out['computers'] = computers($db); } catch (PDOException $x) { fwrite(STDERR, 'GLPI computers left out: ' . $x->getMessage() . "\n"); }
+    if (isset($out['computers'])) try { $out['apps'] = apps($db); } catch (PDOException $x) { fwrite(STDERR, 'Installed apps left out: ' . $x->getMessage() . "\n"); }
     if (is_dir(getenv('ZCL_DAYS') ?: DAYS)) try { $out['usage'] = usage($db, $devices); } catch (Throwable $x) { fwrite(STDERR, 'Usage left out: ' . $x->getMessage() . "\n"); }
     return $out;
 }
@@ -99,21 +100,21 @@ function lookUp(array $ips): array {
 function countUsage(): void {
     $flows = getenv('ZCL_FLOWS') ?: FLOWS; $days = getenv('ZCL_DAYS') ?: DAYS;
     $lock = fopen("$days/lock", 'c'); if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return;
-    $st = json_decode((string) @file_get_contents("$days/state.json"), true) ?: ['done' => '', 'wait' => []];
+    $st = json_decode((string) @file_get_contents("$days/counted.json"), true) ?: ['done' => '', 'wait' => []];
     foreach (glob("$flows/nfcapd.2*") ?: [] as $file) {
         $name = basename($file); if (strcmp($name, $st['done']) <= 0) continue;
         $out = []; $in = [];
         foreach ($st['wait'] as $r) $r['d'] ? $in[] = $r : $out[$r['k']][] = $r;
-        $h = popen('nfdump -r ' . escapeshellarg($file) . " -q -N -o 'fmt:%ts|%te|%pr|%sa|%sp|%da|%dp|%byt' 'inet' 2>/dev/null", 'r'); $n = 0;
+        $h = popen('nfdump -r ' . escapeshellarg($file) . " -q -N -o 'fmt:%ts|%te|%pr|%sa|%sp|%da|%dp|%byt' 2>/dev/null", 'r'); $n = 0;
         while (($l = fgets($h)) !== false) {
-            $c = array_map('trim', explode('|', $l)); if (count($c) !== 8) continue;
+            $c = array_map('trim', explode('|', $l)); if (count($c) !== 8 || !ctype_digit($c[7]) || str_contains($c[3], ':')) continue; // IPv4 only
             [$ts, $te, $pr, $sa, $sp, $da, $dp, $by] = $c; $by = (int) $by; $n++;
             if (inside($sa) && inside($da)) continue; // office to office
             if (inside($sa)) $out["$pr|$da|$dp|$ts"][] = ['d' => 0, 'k' => "$pr|$da|$dp|$ts", 'ip' => $sa, 'b' => $by, 'e' => strtotime($te), 'n' => $n, 'new' => 1];
             elseif (inside($da)) $in[] = ['d' => 1, 'k' => '', 'ip' => $da, 'b' => $by, 'e' => 0, 'n' => $n];
             else $in[] = ['d' => 1, 'k' => "$pr|$sa|$sp|$ts", 'ip' => '', 'b' => $by, 'e' => strtotime($te), 'n' => $n];
         }
-        pclose($h);
+        if (pclose($h) !== 0) throw new RuntimeException("nfdump could not read $name"); // tried again next time, never skipped
         $sum = []; $lost = 0; $wait = [];
         foreach ($out as $rs) foreach ($rs as $r) if (!empty($r['new'])) $sum[$r['ip']][1] = ($sum[$r['ip']][1] ?? 0) + $r['b'];
         foreach ($in as $r) {
@@ -136,7 +137,7 @@ function countUsage(): void {
         $day['lost'] += $lost;
         file_put_contents("$df.new", json_encode($day)); rename("$df.new", $df);
         $st = ['done' => $name, 'wait' => $wait];
-        file_put_contents("$days/state.new", json_encode($st)); rename("$days/state.new", "$days/state.json");
+        file_put_contents("$days/counted.new", json_encode($st)); rename("$days/counted.new", "$days/counted.json");
     }
     foreach (glob("$days/2*.json") ?: [] as $f) if (basename($f, '.json') < date('Ymd', time() - 100 * 86400)) unlink($f);
 }
@@ -166,6 +167,15 @@ function usage(PDO $db, array $devices): array {
 }
 
 // Lets the LibreNMS database user read (never change) the GLPI tables listed above
+// Every installed application once, with the computers that have it. Windows updates are left out
+function apps(PDO $db): array {
+    $g = GLPI_DB . '.glpi_'; $db->exec('SET SESSION group_concat_max_len = 40000');
+    return $db->query("SELECT MIN(s.name) AS name, MAX(m.name) AS maker, GROUP_CONCAT(DISTINCT i.items_id ORDER BY i.items_id) AS ids
+        FROM {$g}items_softwareversions i JOIN {$g}softwareversions v ON v.id = i.softwareversions_id JOIN {$g}softwares s ON s.id = v.softwares_id
+        JOIN {$g}computers c ON c.id = i.items_id AND c.is_deleted = 0 AND c.is_template = 0 LEFT JOIN {$g}manufacturers m ON m.id = s.manufacturers_id
+        WHERE i.itemtype = 'Computer' AND i.is_deleted = 0 AND s.is_deleted = 0 AND TRIM(s.name) <> '' AND s.name NOT REGEXP 'KB[0-9]{6}' GROUP BY s.name ORDER BY s.name LIMIT 5000")->fetchAll();
+}
+
 function allowGlpi(): void {
     [$u, $h] = explode('@', db()->query('SELECT CURRENT_USER()')->fetchColumn());
     $sql = implode('', array_map(fn ($t) => 'GRANT SELECT ON `' . GLPI_DB . "`.`glpi_$t` TO '" . addslashes($u) . "'@'" . addslashes($h) . "';", GLPI_TABLES));
@@ -207,4 +217,4 @@ $key = trim((string) @file_get_contents(getenv('ZCL_KEY') ?: KEY_FILE)) ?: stop(
 $data = collect();
 $r = send(['action' => 'push', 'key' => $key] + $data);
 if (empty($r['ok'])) stop('Refused: ' . ($r['error'] ?? '?'));
-echo 'Sent ' . count($data['devices']) . ' devices and ' . count($data['alerts']) . ' alerts' . (isset($data['computers']) ? ', and ' . count($data['computers']) . ' computers' : '') . (isset($data['usage']) ? '. Internet use of ' . count($data['usage']['list']) . ' machines' : '') . ".\n";
+echo 'Sent ' . count($data['devices']) . ' devices and ' . count($data['alerts']) . ' alerts' . (isset($data['computers']) ? ', and ' . count($data['computers']) . ' computers' : '') . (isset($data['apps']) ? ', ' . count($data['apps']) . ' apps' : '') . (isset($data['usage']) ? '. Internet use of ' . count($data['usage']['list']) . ' machines' : '') . ".\n";
