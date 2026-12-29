@@ -72,6 +72,41 @@
       done(o(11, "Sample Mining Co", "ICD", J, F, 300, [["SMCU4000167", "40ft", "Stuffing", "Copper cathodes"]]), 160)
     ];
   }
+  // ---- An order ready for each operator ----
+  // When an operator signs in with nothing to do, he gets an approved order of his own, so he can always practise
+  // Begin, Start, Stop, Resume, Done and Finish.
+  function orderFor(u) {
+    if (db.orders.some(o => !o.removed && ops(o.operator).includes(u.name) && (o.approval || "Approved") === "Approved" && !["Done", "Cancelled"].includes(o.status))) return;
+    const t = now(), n = String(++db.seq).padStart(3, "0"), rs = u.kind === "Reach stacker", m = db.machines.find(x => x.type === u.kind && x.status === "Available") || db.machines.find(x => x.type === u.kind);
+    db.orders.push({ id: "TRN-" + n, customer: rs ? "Training Freight Ltd" : "Practice Copper Ltd", terminal: rs ? "ICD" : "CFS", clerk: u.clerk || "Clerk Amina", operator: u.name, equipment: u.kind, machine: m ? m.name : "", truck: "",
+      containers: [1, 2, 3].map(i => ({ no: (rs ? "TRFU" : "PRCU") + "7" + n + "00" + i, size: rs ? "40ft" : "20ft", task: rs ? "Loading" : "Stripping", commodity: rs ? "Machinery" : "Fertiliser", done: false })),
+      status: "Assigned", assigned: t - 10 * MIN, assignedBy: "Supervisor Trainer", started: null, comment: "", commentBy: "",
+      approval: "Approved", approvalBy: "Manager Trainer", approvalAt: t - 5 * MIN, approvalNote: "", check: "", checkBy: "", checkAt: 0, checkNote: "" });
+  }
+  // ---- Work already finished today ----
+  // Gives the Dashboard, Ranking, targets, stoppages and casual labour something to show. Renewed each new day.
+  function sampleToday() {
+    const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+    const day = d0.getTime();
+    if (db.sampleDay === day) return;
+    db.sampleDay = day; db.jobs = db.jobs.filter(j => !j.sample);
+    [["Rashidi (trainee)", "Forklift", "Forklift T1", "Practice Copper Ltd", "Stripping", 5, "Waiting for truck", [0, 1]],
+     ["Baraka (trainee)", "Forklift", "Forklift T2", "Sample Mining Co", "Stuffing", 3, "Weather", [2, 3]],
+     ["Hamisi (trainee)", "Reach stacker", "RS T1", "Practice Copper Ltd", "Offloading", 4, "", []],
+     ["Selemani (trainee)", "Reach stacker", "RS T2", "Training Freight Ltd", "Loading", 2, "Break / meal", []]
+    ].forEach(([operator, equipment, machine, customer, task, n, why, cas], k) => {
+      const len = Math.min(25 * MIN, (now() - day) / 9), off = why ? len / 2 : 0;     // fits even just after midnight
+      const start = now() - len * (n + 1) - off, containers = [];
+      for (let i = 0; i < n; i++) {
+        const s = start + i * len + (i ? off : 0), e = s + len * .9 + (i ? 0 : off);    // the stop is in the first container
+        containers.push({ no: "SMPU" + (k + 1) + "00000" + i, size: k % 2 ? "40ft" : "20ft", task, commodity: "", start: s, end: e, minutes: +(len * .9 / MIN).toFixed(1), stopped: i ? 0 : +(off / MIN).toFixed(2), gapBefore: i ? +(len * .1 / MIN).toFixed(1) : 0 });
+      }
+      const end = containers[n - 1].end;
+      db.jobs.push({ id: "WO-SAMPLE" + (k + 1), sample: true, operator, equipment, machine, customer, task, terminal: k % 2 ? "ICD" : "CFS", truck: "", orderId: "", by: k % 2 ? "Clerk Juma" : "Clerk Amina", start, end,
+        minutes: +((end - start - off) / MIN).toFixed(1), stopped: +(off / MIN).toFixed(2), delay: "", idleBefore: 0, containers, synced: true,
+        stops: why ? [{ start: start + len / 4, end: start + len / 4 + off, reason: why, no: containers[0].no }] : [], casuals: cas.map(i => db.casuals[i]).filter(Boolean) });
+    });
+  }
   function refreshPractice() {
     const busy = new Set(Object.values(db.live).filter(Boolean).map(a => a.orderId));
     const old = db.orders.filter(o => o.practice && !busy.has(o.id)).map(o => o.id);
@@ -86,6 +121,7 @@
   const COUNT_ALL = ["Forklift"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
   db.casuals = db.casuals || ["Asha Mrisho (practice)", "Daudi Komba (practice)", "Juma Salehe (practice)", "Neema Paulo (practice)", "Rajabu Omari (practice)"];
   if (!db.orders.some(o => o.practice)) refreshPractice();   // first time on this device
+  sampleToday();
   save();
 
   const find = n => db.users.find(u => u.name === n);
@@ -122,13 +158,16 @@
     if (action !== "names") {
       if (!me || !me.active) return err("Unknown or inactive account.");
       // Operators sign in too. One who never chose a PIN starts with 1234 and must change it.
-      if (String(p.pin) !== String(me.pin || (me.role === "operator" ? "1234" : ""))) return err("Wrong PIN.");
+      // 1234 always works in training, so one trainee's new PIN never locks out the next one on a shared device.
+      if (String(p.pin) !== "1234" && String(p.pin) !== String(me.pin)) return err("Wrong PIN.");
       if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "cancelStart", "stopNote", "myTarget", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
     }
     const by = me ? me.name : "";
     switch (action) {
       case "login":
         if (me.role === "manager") refreshPractice();
+        if (me.role === "operator") orderFor(me);
+        sampleToday();
         return { ok: true, role: me.role, mustChange: !!me.mustChange || (me.role === "operator" && !me.pin) };
       case "changePin": me.pin = String(p.newPin); me.mustChange = false; audit(by, "Change PIN", by); return { ok: true };
       case "notifyKey": {
@@ -363,6 +402,9 @@
 
   window.ZCL_TRAIN = {
     api: async (action, payload) => { const r = api(action, payload || {}); save(); return JSON.parse(JSON.stringify(r)); },
+    // Sign-in list, grouped so a trainee can see which names are the operators
+    groups: () => [["Operators", "operator"], ["Data clerks", "clerk"], ["Supervisor", "supervisor"], ["Operations Manager", "manager"], ["Admin", "admin"], ["Office TV", "viewer"]]
+      .map(([label, role]) => [label, db.users.filter(u => u.active && u.role === role).map(u => [u.name, u.name + (u.kind ? " · " + u.kind.toLowerCase() : "")])]).filter(g => g[1].length),
     names: () => db.users.filter(u => u.active).map(u => u.name),
     updates(key, since) {   // what the phone's 30-second check gets
       const name = db.devices[key], u = name && find(name);
