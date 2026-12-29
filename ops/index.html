@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>ZCL Ops Work Orders</title>
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#0d1f3c">
+<meta name="theme-color" content="#f0a22e">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="ZCL Ops">
@@ -143,7 +143,7 @@
   document.documentElement.setAttribute("data-look", mine === "radken" || mine === "classic" ? mine : LOOK);
 })();
 </script>
-<link rel="stylesheet" href="radken.css?v=2">
+<link rel="stylesheet" href="radken.css?v=3">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
 <script src="../install.js"></script>
@@ -704,7 +704,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29r"></script>
+<script src="training.js?v=2026-12-29s"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -3392,7 +3392,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29r";
+const APP_VERSION = "2026-12-29s";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

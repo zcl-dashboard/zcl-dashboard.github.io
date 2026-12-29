@@ -1,4 +1,4 @@
-/* Ops Work Orders in the Radken look, with the ZCL name: navy and gold, Bricolage Grotesque headings, IBM Plex Sans text.
+/* Ops Work Orders in the Radken look, with the ZCL name: goldish orange (navy until 29 Dec), Bricolage Grotesque headings, IBM Plex Sans text.
    Only colours, type and spacing. Nothing here changes how the app works, and nothing applies unless <html data-look="radken">.
    Which look everyone gets is one word near the top of index.html (LOOK). */
 @import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap");
@@ -78,4 +78,27 @@ html[data-look="radken"] #zclInstallBtn { background: var(--navy); border: 1px s
     display: flex; flex-direction: column; gap: 2px; overflow-y: auto; border: 0; border-radius: 0; border-top: 1px solid #ffffff1a; }
   html[data-look="radken"] body:not(.tv) #super > .tabs:not(.boss-hide) button { flex: none; width: 100%; padding: 12px 20px; border-radius: 0; font-size: 15px; }
   html[data-look="radken"] body:not(.tv) #super > .tabs:not(.boss-hide) button.on { background: #ffffff1f; color: #fff; box-shadow: inset 4px 0 0 var(--gold); }
+}
+
+/* 29 Dec: goldish orange instead of navy. Everything navy was drawn from these names, so this block is the whole change;
+   delete it to go back to navy. Text on the orange is dark, because white on it is hard to read. */
+html[data-look="radken"] { --navy: #f0a22e; --gold: #f0a22e; --brand: #f0a22e; --ink: #241a08; --on-gold: #241a08; --act: #f0a22e; --on-act: #241a08;
+  --bg: #171614; --card: #22201d; --line: #3b3833; --text: #f3efe8; --muted: #b3aca0; --soft: #2b2825; }
+html[data-look="radken"][data-theme="light"] { --navy: #f0a22e; --brand: #f0a22e; --act: #f0a22e; --on-act: #241a08;
+  --bg: #f8f6f2; --card: #ffffff; --line: #e2dcd1; --text: #241f18; --muted: #635c51; --soft: #f8f6f2; }
+html[data-look="radken"] body > header, html[data-look="radken"] body > header :is(b, b + small, #who, #tvClock) { color: var(--ink); }
+html[data-look="radken"] body > header b + small { font-weight: 600; }
+html[data-look="radken"] body > header .chip { border-color: #241a0880; color: var(--ink); }
+html[data-look="radken"][data-theme] .tabs { background: var(--navy); border-color: transparent; }
+html[data-look="radken"] .tabs button { color: var(--ink); font-weight: 600; }
+html[data-look="radken"] .tabs button:hover { background: #ffffff40; color: var(--ink); }
+html[data-look="radken"] .tabs button.on, html[data-look="radken"] body:not(.tv) #super > .tabs:not(.boss-hide) button.on { background: #fff; color: var(--ink); }
+html[data-look="radken"] #toast { background: #241f18 !important; color: #fff !important; }
+html[data-look="radken"] #zclInstallBtn, html[data-look="radken"] #zclThemeBtn { background: #fff !important; color: var(--ink) !important; border: 1px solid #c77f12 !important; }
+html[data-look="radken"] #trainBar { background: #241f18 !important; color: #fff !important; }
+html[data-look="radken"] #trainBar a { color: #ffd083 !important; }
+html[data-look="radken"] :is(button, a, input, select, textarea, summary):focus-visible { outline-color: #9a5c00; }
+html[data-look="radken"][data-theme="dark"] :is(input, select, textarea, summary):focus-visible { outline-color: var(--gold); }
+@media (min-width: 860px) { html[data-look="radken"] body:not(.tv) #super:not(.hidden) > .tabs:not(.boss-hide) { border-top-color: #241a0826; }
+  html[data-look="radken"] body:not(.tv) #super > .tabs:not(.boss-hide) button.on { box-shadow: inset 5px 0 0 var(--ink); }
 }
