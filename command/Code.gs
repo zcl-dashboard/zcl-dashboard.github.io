@@ -1,7 +1,8 @@
-/* ZCL Command Centre: Apps Script backend (Google Sheet tabs: Tickets, Log, Users).
+/* ZCL Command Centre: Apps Script backend (Google Sheet tabs: Tickets, Log, Users, Network, Alerts).
    Sign-in is name + 6-digit PIN. It returns a token, so the PIN is sent once and never stored on the device.
    Every rule is checked here, not in the page: staff only ever receive their own tickets, without private IT notes.
    Assets are READ from the live ZCL IT Assets sheet and never changed from here.
+   The office server pushes LibreNMS data in with a connection key. Only a hash of that key is kept here.
    Roles: admin (everything + people), it (all tickets), staff (own tickets). */
 
 const ADMIN_NAME = "Kenny Rodgers";
@@ -13,6 +14,9 @@ const T_COLS = ["ID", "Kind", "Raised by", "Department", "About", "Summary", "De
   "Created", "Status", "Owner", "First reply", "Held ms", "Held since", "Done", "Fix", "Updated"];
 const L_COLS = ["When", "Ticket", "Who", "Text", "Private"];
 const U_COLS = ["Name", "Department", "Role", "Salt", "PIN hash", "Active", "Must change PIN"];
+const N_COLS = ["ID", "Name", "IP", "Type", "Model", "Serial", "System", "Status", "Reason", "Uptime", "Last polled"];
+const A_COLS = ["Key", "Device", "Name", "What", "Level", "Since", "Seen", "Ticket", "Cleared"];
+const ROBOT = "Network alert"; // the name on tickets that the network opens by itself
 const TOKEN_SECS = 21600, MAX_FAILS = 5, LOCK_SECS = 900;
 
 /* Run once from the editor. The first PIN is random and shown only in the execution log. */
@@ -34,13 +38,14 @@ function doPost(e) {
   try {
     lock.waitLock(20000);
     if (b.action === "login") return out_(login_(b));
+    if (b.action === "push") return out_(push_(b));
     const me = session_(b.token);
     if (!me) return out_({ ok: false, expired: true, error: "Please sign in again." });
     if (b.action === "logout") { CacheService.getScriptCache().remove("tok:" + b.token); return out_({ ok: true }); }
     if (b.action === "changePin") return out_(changePin_(me, b));
     if (me["Must change PIN"] === true) return out_({ ok: false, mustChange: true, error: "Choose your own PIN first." });
     const A = { data: () => data_(me), newTicket: () => newTicket_(me, b.t || {}), ticket: () => ticket_(me, b),
-      saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name) };
+      saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me) };
     return out_(Object.prototype.hasOwnProperty.call(A, b.action) ? A[b.action]() : { ok: false, error: "Unknown action." });
   } catch (err) { console.error(err); return out_({ ok: false, error: "Something went wrong. Try again in a moment." });
   } finally { try { lock.releaseLock(); } catch (x) {} }
@@ -103,7 +108,7 @@ function saveUser_(me, x) {
   const u = { name: clean_(x.name, 60).replace(/\s+/g, " "), dep: clean_(x.dep, 40), role: x.role };
   if (u.name.length < 3) return { ok: false, error: "Enter the person's full name." };
   if (!ROLES.includes(u.role)) return { ok: false, error: "Pick what they can see." };
-  if (user_(u.name) || same_(u.name, "Network alert")) return { ok: false, error: "That name is already used." };
+  if (user_(u.name) || same_(u.name, ROBOT)) return { ok: false, error: "That name is already used." };
   const pin = newPin_(); addUser_(u, pin); return { ok: true, pin, people: people_() };
 }
 function resetPin_(me, name) {
@@ -140,6 +145,7 @@ function data_(me) {
   const it = isIT_(me), log = rows_("Log"), T = rows_("Tickets").filter(t => it || same_(t["Raised by"], me.Name)), A = assets_(me);
   const d = { ok: true, me: { name: me.Name, dep: me.Department, role: it ? "it" : "staff", admin: me.Role === "admin" }, T: T.map(t => shape_(t, log, it)).reverse(), A: A || [], assetsDown: !A };
   if (it) d.IT = rows_("Users").filter(u => u.Active === true && isIT_(u)).map(u => u.Name);
+  if (it) d.net = net_();
   if (me.Role === "admin") d.people = people_();
   return d;
 }
@@ -151,10 +157,13 @@ function newTicket_(me, x) {
   if (!sub) return { ok: false, error: "Write a short summary." };
   if (![1, 2, 3].includes(imp) || ![1, 2, 3].includes(urg) || !["INC", "REQ"].includes(x.kind)) return { ok: false, error: "Fill in every choice." };
   if (tag && !(assets_(me) || []).some(a => a.tag === tag)) return { ok: false, error: "Pick a machine from the list." };
+  return one_(me, open_(me.Name, me.Department, { kind: x.kind, cat: clean_(x.cat, 40), sub, det: clean_(x.det, 1500), imp, urg, tag }));
+}
+function open_(by, dep, x) {
   const n = rows_("Tickets").reduce((m, t) => Math.max(m, Number(String(t.ID).split("-")[1]) || 0), 0) + 1, id = x.kind + "-" + String(n).padStart(4, "0"), now = Date.now();
-  sh_("Tickets").appendRow(line_(T_COLS, { ID: id, Kind: x.kind, "Raised by": me.Name, Department: me.Department, About: clean_(x.cat, 40), Summary: sub, Details: clean_(x.det, 1500),
-    Impact: imp, Urgency: urg, "Asset tag": tag, Created: now, Status: "New", Owner: "", "Held ms": 0, Updated: now }));
-  log_(id, me.Name, "Raised the ticket"); return one_(me, id);
+  sh_("Tickets").appendRow(line_(T_COLS, { ID: id, Kind: x.kind, "Raised by": by, Department: dep, About: x.cat, Summary: x.sub, Details: x.det,
+    Impact: x.imp, Urgency: x.urg, "Asset tag": x.tag, Created: now, Status: "New", Owner: "", "Held ms": 0, Updated: now }));
+  log_(id, by, "Raised the ticket"); return id;
 }
 function one_(me, id) { return { ok: true, t: shape_(rows_("Tickets").find(t => t.ID === id), rows_("Log"), isIT_(me)) }; }
 function ticket_(me, b) {
@@ -183,4 +192,65 @@ function ticket_(me, b) {
   const x = Object.prototype.hasOwnProperty.call(D, a) ? D[a]() : null;
   if (x === null) return { ok: false, error: "That can't be done on this ticket now." };
   t.Updated = now; write_("Tickets", T_COLS, t); log_(t.ID, me.Name, x, a === "note"); return one_(me, t.ID);
+}
+
+/* ---------- Network (pushed from the office server every 5 minutes) ---------- */
+function tab_(n, cols) { let sh = sh_(n); if (!sh) { sh = ss_().insertSheet(n); sh.appendRow(cols); sh.setFrozenRows(1); } return sh; }
+function fill_(n, cols, list) {
+  const sh = tab_(n, cols), old = sh.getLastRow() - 1;
+  if (list.length) sh.getRange(2, 1, list.length, cols.length).setValues(list.map(o => line_(cols, o)));
+  if (old > list.length) sh.getRange(list.length + 2, 1, old - list.length, cols.length).clearContent();
+}
+function newKey_(me) {
+  if (me.Role !== "admin") return deny_();
+  const key = "zcl-" + (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ""), salt = Utilities.getUuid();
+  PropertiesService.getScriptProperties().setProperties({ pushSalt: salt, pushHash: hash_(salt, key) }); // replaces the old key
+  return { ok: true, key };
+}
+function push_(b) {
+  const p = PropertiesService.getScriptProperties(), h = p.getProperty("pushHash");
+  if (!h || typeof b.key !== "string" || h !== hash_(p.getProperty("pushSalt"), b.key)) return { ok: false, error: "Wrong connection key." };
+  if (b.test === true) return { ok: true };
+  if (!Array.isArray(b.devices) || !Array.isArray(b.alerts)) return { ok: false, error: "Bad request." };
+  const now = Date.now(), devs = b.devices.slice(0, 300).map(d => ({ ID: Number(d.id) || 0, Name: clean_(d.name, 60), IP: clean_(d.ip, 45), Type: clean_(d.type, 20), Model: clean_(d.hardware, 80),
+    Serial: clean_(d.serial, 60), System: clean_(d.os, 40), Status: Number(d.status) === 1 ? "up" : "down", Reason: clean_(d.reason, 60), Uptime: Number(d.uptime) || 0, "Last polled": Number(d.polled) || 0 })).filter(d => d.ID && d.Name);
+  const by = {}; devs.forEach(d => by[d.ID] = d);
+  // What is wrong right now. A device that is down says it all, so its other alerts are left out.
+  const seen = devs.filter(d => d.Status === "down").map(d => ({ Key: "down:" + d.ID, Device: d.ID, Name: d.Name, What: "Not replying", Level: "critical" }))
+    .concat(b.alerts.slice(0, 300).map(a => ({ Key: "rule:" + Number(a.id), Device: Number(a.dev), What: clean_(a.name, 90), Level: a.severity === "critical" ? "critical" : "warning" }))
+      .filter(a => by[a.Device] && by[a.Device].Status === "up").map(a => ({ ...a, Name: by[a.Device].Name })));
+  tab_("Alerts", A_COLS);
+  const live = {}; rows_("Tickets").forEach(t => { if (!["Resolved", "Closed"].includes(t.Status)) live[t.ID] = 1; });
+  const old = {}; rows_("Alerts").forEach(a => { if (a.Key) old[a.Key] = a; });
+  const list = seen.map(a => {
+    const o = old[a.Key], n = { ...a, Since: now, Seen: 1, Ticket: "", Cleared: "" };
+    if (o && !o.Cleared) { n.Since = o.Since; n.Seen = Number(o.Seen) + 1; n.Ticket = o.Ticket; }
+    else if (o && live[o.Ticket]) { n.Ticket = o.Ticket; log_(o.Ticket, ROBOT, a.Name + ": " + a.What + " again"); }
+    return n;
+  });
+  // Seen twice in a row (about 5 minutes) before it opens a ticket, so a short blip doesn't
+  const due = list.filter(a => !a.Ticket && a.Seen === 2);
+  const raise = (l, sub) => {
+    const crit = l.some(a => a.Level === "critical"), fw = l.some(a => a.Key.startsWith("down:") && by[a.Device].Type === "firewall"), s = l.length === 1 && by[l[0].Device].Serial;
+    const as = s && (assets_({ Role: "it" }) || []).find(x => same_(x.serial, s));
+    const id = open_(ROBOT, "IT", { kind: "INC", cat: "Internet and Wi-Fi", sub: sub.slice(0, 90), det: l.map(a => a.Name + (by[a.Device].IP ? " (" + by[a.Device].IP + ")" : "") + ": " + a.What).join("\n").slice(0, 1500),
+      imp: fw || crit ? 3 : 2, urg: fw ? 3 : 2, tag: as ? as.tag : "" });
+    l.forEach(a => a.Ticket = id);
+  };
+  // Many at once usually has one cause, such as a switch: one ticket, not thirty
+  if (due.length > 3) raise(due, due.length + " network alerts at the same time"); else due.forEach(a => raise([a], a.Name + ": " + a.What.toLowerCase()));
+  const now_ = {}; list.forEach(a => now_[a.Key] = 1);
+  Object.values(old).filter(a => !now_[a.Key] && a.Ticket && live[a.Ticket]).forEach(a => {
+    if (!a.Cleared) { a.Cleared = now; log_(a.Ticket, ROBOT, a.Name + (String(a.Key).startsWith("down:") ? " is replying again" : ": " + a.What + " has cleared")); }
+    list.push(a);
+  });
+  fill_("Network", N_COLS, devs); fill_("Alerts", A_COLS, list);
+  p.setProperty("pushAt", String(now));
+  return { ok: true };
+}
+function net_() {
+  const p = PropertiesService.getScriptProperties(), at = Number(p.getProperty("pushAt")) || 0;
+  if (!at) return { at: 0, key: !!p.getProperty("pushHash") };
+  return { at, key: true, D: rows_("Network").filter(d => d.ID).map(d => ({ id: Number(d.ID), name: String(d.Name), ip: String(d.IP), kind: d.Type, make: String(d.Model), serial: String(d.Serial), os: String(d.System), up: d.Status === "up", uptime: Number(d.Uptime) || 0, polled: Number(d["Last polled"]) || 0 })),
+    L: rows_("Alerts").filter(a => a.Key && !a.Cleared).map(a => ({ dev: Number(a.Device), what: String(a.What), level: a.Level, since: Number(a.Since), tk: a.Ticket })) };
 }
