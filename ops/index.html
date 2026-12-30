@@ -704,7 +704,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-29s"></script>
+<script src="training.js?v=2026-12-30a"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -712,9 +712,27 @@ const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmr
 // Every call carries name + PIN; the Sheet checks them. No Content-Type header on purpose:
 // that keeps it a "simple" request, which Google's servers accept from a web page.
 async function api(action, extra = {}, who = store.get("session")) {
-  if (TRAIN) return window.ZCL_TRAIN.api(action, { name: who?.name, pin: who?.pin, ...extra });   // training: never the real Sheet
-  const res = await fetch(API, { method: "POST", body: JSON.stringify({ action, name: who?.name, pin: who?.pin, ...extra }) });
-  return res.json();
+  const r = TRAIN ? await window.ZCL_TRAIN.api(action, { name: who?.name, pin: who?.pin, ...extra })   // training: never the real Sheet
+    : await (await fetch(API, { method: "POST", body: JSON.stringify({ action, name: who?.name, pin: who?.pin, ...extra }) })).json();
+  if (r && r.ok === false && action !== "login" && BAD_SIGN_IN.test(r.error)) signInRejected(who);
+  return r;
+}
+// The Sheet refused the name + PIN saved on this device (PIN changed on another device, reset, or the account
+// was renamed). Go straight to the sign-in page instead of repeating a warning. Running timers and work not
+// uploaded yet stay in the phone's storage: they carry on, and upload, once that person signs in again.
+const BAD_SIGN_IN = /^(Wrong (name or )?PIN|Unknown or inactive account)/i;
+function signInRejected(who) {
+  const s = store.get("session");
+  if (!s || !who || s.name !== who.name || s.pin !== who.pin) return;   // a late answer about an earlier sign-in
+  const known = store.get("known", {}); delete known[s.name]; store.set("known", known);   // the old PIN must not work offline either
+  if (Object.keys(getActives()).length) store.set("timerOwner", s.name);
+  reportKey = ""; report = null;
+  stayIn();
+  if (document.body.classList.contains("tv")) toggleTV(false);
+  store.del("session"); route();
+  $("opName").value = s.name; $("opPin").value = "";
+  $("loginErr").textContent = "Your saved sign-in no longer works. Your PIN may have been changed. Sign in again with your current PIN." +
+    (store.get("timerOwner") ? " Your running timer is safe." : "");
 }
 
 const TASKS = ["Stripping", "Stuffing", "Loading", "Offloading", "Truck loading", "Bagging", "Other"];
@@ -759,9 +777,9 @@ function clock(t) { return new Date(t).toLocaleTimeString([], { hour: "2-digit",
 
 // ---- Accounts (live in the Sheet's Users tab) ----
 async function fillLoginNames() {
-  const paint = names => $("opName").innerHTML = `<option value="">— pick your name —</option>` + (TRAIN
+  const paint = names => { const picked = $("opName").value; $("opName").innerHTML = `<option value="">— pick your name —</option>` + (TRAIN
     ? window.ZCL_TRAIN.groups().map(([label, l]) => `<optgroup label="${label}">${l.map(([n, t]) => `<option value="${esc(n)}">${esc(t)}</option>`).join("")}</optgroup>`).join("")
-    : names.map(n => `<option>${n}</option>`).join(""));
+    : names.map(n => `<option>${n}</option>`).join("")); $("opName").value = picked; if (!$("opName").value) $("opName").value = ""; };
   paint(store.get("names", []));                       // last known list first, so it works offline
   try {
     const r = TRAIN ? { ok: true, names: window.ZCL_TRAIN.names() } : await (await fetch(API + "?action=names")).json();
@@ -924,6 +942,10 @@ async function sha(text) {
 async function login() {
   const name = $("opName").value, pin = $("opPin").value;
   if (!name || !pin) return $("loginErr").textContent = "Pick your name and enter your PIN.";
+  // Timers left running by a refused sign-in belong to that person: nobody else may take them over
+  const owner = Object.keys(getActives()).length ? store.get("timerOwner") : null;
+  if (owner && owner !== name && store.get("names", []).includes(owner) && !TRAIN)
+    return $("loginErr").textContent = `${owner} has a work order running on this device. ${owner} must sign in and finish it first.`;
   $("loginErr").textContent = "Checking…";
   const known = store.get("known", {});
   let role, mustChange = false;
@@ -940,7 +962,7 @@ async function login() {
     role = known[name].role;
     toast("Signed in offline — your work will upload when signal returns.");
   }
-  store.set("session", { name, pin, role, mustChange, loginAt: Date.now() });
+  store.set("session", { name, pin, role, mustChange, loginAt: Date.now() }); store.del("timerOwner");
   const creds = store.get("creds", {}); creds[name] = pin; store.set("creds", creds);
   $("opPin").value = ""; $("loginErr").textContent = "";
   apDay = ""; apOld = {}; apPart = "no";
@@ -3120,7 +3142,7 @@ function paintLoadState(key) {
   if (!failed) { lastGood = { key, at: Date.now(), report }; $("syncNote").textContent = `From the Sheet · updated ${clock(lastGood.at)}`; return true; }
   $("loadFailTitle").textContent = old ? `⚠ Not updating. These numbers are from ${clock(old.at)}` : "⚠ The numbers didn't load";
   $("loadFailWhy").textContent = (old ? "" : "This does not mean nobody worked. ") +
-    (failed !== "offline" ? (/PIN/i.test(failed) ? "Your sign-in is out of date. Sign out, then sign in again." : "The Sheet answered: " + failed)
+    (failed !== "offline" ? "The Sheet answered: " + failed
       : navigator.onLine ? "The Sheet didn't answer. Wait a moment, then try again." : "This device has no internet connection.");
   $("syncNote").textContent = old ? `⚠ Not updating · numbers from ${clock(old.at)}` : "⚠ Not loaded";
   if (old) report = old.report;
@@ -3392,7 +3414,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-29s";
+const APP_VERSION = "2026-12-30a";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
