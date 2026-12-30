@@ -11,9 +11,9 @@ function patchRows_(n) { return sh_(n) ? rows_(n).filter(r => r["Computer ID"]) 
 /* Called by push_ on every push. Returns the approved updates the computers still have to do */
 function patchPush_(p, b) {
   const g = b.patches; if (!g || typeof g !== "object" || !Array.isArray(g.pcs)) return [];
-  const C = sh_("Computers") ? rows_("Computers").filter(c => c.ID) : [], by = {}, srv = {};
-  C.forEach(c => { if (c.Kind === "Server") srv[c.ID] = 1; const k = String(c.Name).toUpperCase(); if (!by[k] || Number(c["Last seen"]) > Number(by[k]["Last seen"])) by[k] = c; });
-  const l = g.pcs.slice(0, 500).filter(r => r && by[String(r.pc).toUpperCase()]).map(r => { const c = by[String(r.pc).toUpperCase()];
+  const C = sh_("Computers") ? rows_("Computers").filter(c => c.ID) : [], srv = {}, find = pcFinder_(); // pcFinder_: Security.gs
+  C.forEach(c => { if (c.Kind === "Server") srv[c.ID] = 1; });
+  const l = g.pcs.slice(0, 500).filter(r => r && find(r.pc)).map(r => { const c = find(r.pc);
     const miss = (Array.isArray(r.miss) ? r.miss : []).slice(0, 60).filter(m => Array.isArray(m) && /^KB\d{5,8}$/.test(m[0])).map(m => [m[0], ["security", "critical"].includes(m[1]) ? m[1] : "other", (Number(m[2]) || 0) * 1000, Number(m[3]) ? 1 : 0, clean_(m[4], 110)]);
     return { "Computer ID": Number(c.ID), Computer: String(c.Name), Reported: (Number(r.at) || 0) * 1000, System: clean_(r.os, 60), Build: clean_(r.build, 10), "Last installed": (Number(r.last) || 0) * 1000, "Restart due": r.boot === true, Error: clean_(r.err, 20), Missing: JSON.stringify(miss) }; });
   // Nothing is written when nothing changed since last time

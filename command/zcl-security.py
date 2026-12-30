@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""ZCL: sends a short security summary from Wazuh to the ZCL Command Centre every 5 minutes.
+Runs on the Wazuh server as its own user. It only READS four kinds of Wazuh lists, with an account that can do nothing else.
+What leaves the server: computer names, whether the agent is connected, how many known weaknesses each computer and program has,
+and the title, level, time and computer of serious alerts. No event contents, user names, files or addresses.
+Look without sending:  sudo -u zclsec python3 /opt/zcl/zcl-security.py --look"""
+import base64, datetime, json, os, ssl, sys, urllib.request
+
+API = 'https://script.google.com/macros/s/AKfycbxeV9fLTBAJ9xSB8KZWYq-DB3zPGjwtvpvU5UoGFDiHfbP0gWQjLvYVNpGlu7RQIM4aow/exec'
+CONF = os.environ.get('ZCL_CONF', '/etc/zcl-security.json')
+INDEXER = os.environ.get('ZCL_INDEXER', 'https://127.0.0.1:9200')
+LEVELS = ['critical', 'high']
+
+
+def ask(conf, index, body):
+    # The indexer is on this same machine, so its own certificate isn't checked
+    ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+    r = urllib.request.Request(f'{INDEXER}/{index}/_search?ignore_unavailable=true&allow_no_indices=true', json.dumps(body).encode(), {'Content-Type': 'application/json',
+        'Authorization': 'Basic ' + base64.b64encode(f"{conf['user']}:{conf['password']}".encode()).decode()})
+    with urllib.request.urlopen(r, timeout=60, context=ctx if INDEXER.startswith('https') else None) as f:
+        return json.load(f).get('aggregations', {})
+
+
+def ms(t):
+    if isinstance(t, (int, float)): return int(t)
+    try: return int(datetime.datetime.fromisoformat(str(t).replace('Z', '+00:00')).timestamp() * 1000)
+    except ValueError: return 0
+
+
+def latest(size, fields): return {'top_hits': {'size': 1, 'sort': [size], '_source': fields}}
+
+
+def buckets(a, k): return a.get(k, {}).get('buckets', [])
+
+
+def summary(conf):
+    pcs = {}
+    row = lambda n: pcs.setdefault(n, {'name': n, 'status': 'joined', 'seen': 0, 'c': 0, 'h': 0, 'm': 0, 'l': 0})
+    # Which computers have the agent: Wazuh's own status list, and the inventory for any the list doesn't have yet
+    a = ask(conf, 'wazuh-metrics-agents*', {'size': 0, 'query': {'range': {'@timestamp': {'gte': 'now-1d'}}}, 'aggs': {'a': {'terms': {'field': 'wazuh.agent.id', 'size': 1000},
+        'aggs': {'l': latest({'@timestamp': 'desc'}, ['wazuh.agent.name', 'wazuh.agent.status', 'wazuh.agent.last_seen', 'wazuh.agent.host.os.platform'])}}}})
+    for b in buckets(a, 'a'):
+        g = b['l']['hits']['hits'][0]['_source'].get('wazuh', {}).get('agent', {})
+        if g.get('name'): row(g['name']).update(status=g.get('status') or 'joined', seen=ms(g.get('last_seen')))
+    a = ask(conf, 'wazuh-states-inventory-system*', {'size': 0, 'aggs': {'a': {'terms': {'field': 'wazuh.agent.name', 'size': 1000}}}})
+    for b in buckets(a, 'a'): row(b['key'])
+    # Known weaknesses: per computer, and per program so it's clear what to update
+    a = ask(conf, 'wazuh-states-vulnerabilities*', {'size': 0, 'aggs': {'a': {'terms': {'field': 'wazuh.agent.name', 'size': 1000}, 'aggs': {'s': {'terms': {'field': 'vulnerability.severity', 'size': 10}}}},
+        'p': {'filter': {'terms': {'vulnerability.severity': ['Critical', 'High', 'critical', 'high']}}, 'aggs': {'n': {'terms': {'field': 'package.name', 'size': 100}, 'aggs': {
+            's': {'terms': {'field': 'vulnerability.severity', 'size': 10}, 'aggs': {'u': {'cardinality': {'field': 'vulnerability.id'}}}}, 'w': {'terms': {'field': 'wazuh.agent.name', 'size': 300}}}}}}}})
+    for b in buckets(a, 'a'):
+        for s in buckets(b, 's'):
+            k = str(s['key'])[:1].lower()
+            if k in 'chml': row(b['key'])[k] += s['doc_count']
+    weak = []
+    for b in buckets(a.get('p', {}), 'n'):
+        n = {'c': 0, 'h': 0}
+        for s in buckets(b, 's'):
+            if str(s['key'])[:1].lower() in n: n[str(s['key'])[:1].lower()] += s['u']['value']
+        weak.append({'name': b['key'], **n, 'pcs': [w['key'] for w in buckets(b, 'w')]})
+    weak.sort(key=lambda w: (-w['c'], -w['h']))
+    # Serious alerts of the last 7 days: the same alert on the same computer is one line
+    a = ask(conf, 'wazuh-findings-v5-*', {'size': 0, 'query': {'bool': {'filter': [{'range': {'@timestamp': {'gte': 'now-7d'}}}, {'terms': {'wazuh.rule.level': LEVELS}}]}},
+        'aggs': {'v': {'terms': {'field': 'wazuh.rule.level', 'size': 5}, 'aggs': {'t': {'terms': {'field': 'wazuh.rule.title', 'size': 100}, 'aggs': {'w': {'terms': {'field': 'wazuh.agent.name', 'size': 100, 'missing': ''},
+            'aggs': {'f': {'min': {'field': '@timestamp'}}, 'e': {'max': {'field': '@timestamp'}}}}}}}}}})
+    alerts = [{'level': v['key'], 'title': t['key'], 'pc': w['key'], 'n': w['doc_count'], 'first': int(w['f']['value'] or 0), 'last': int(w['e']['value'] or 0)}
+              for v in buckets(a, 'v') for t in buckets(v, 't') for w in buckets(t, 'w')]
+    alerts.sort(key=lambda x: (LEVELS.index(x['level']), -x['last']))
+    return {'pcs': sorted(pcs.values(), key=lambda p: p['name'].lower()), 'alerts': alerts[:300], 'weak': weak}
+
+
+def send(body):
+    r = urllib.request.Request(os.environ.get('ZCL_API', API), json.dumps(body).encode(), {'Content-Type': 'text/plain'})
+    with urllib.request.urlopen(r, timeout=60) as f: return json.load(f)
+
+
+def main():
+    if '--key' in sys.argv: # used by the setup: is this key right?
+        r = send({'action': 'secPush', 'key': sys.stdin.read().strip(), 'test': True}); sys.exit(0 if r.get('ok') else r.get('error', 'The key was refused.'))
+    with open(CONF) as f: conf = json.load(f)
+    s = summary(conf); line = f"{len(s['pcs'])} computers, {len(s['alerts'])} serious alerts, {len(s['weak'])} programs with serious weaknesses"
+    if '--look' in sys.argv:
+        print(line); [print('  ', p) for p in s['pcs'][:40]]; [print('  ', x) for x in s['alerts'][:15]]; [print('  ', w['name'], w['c'], w['h'], len(w['pcs'])) for w in s['weak'][:15]]; return
+    r = send({'action': 'secPush', 'key': conf['key'], **s})
+    if not r.get('ok'): sys.exit('Refused: ' + str(r.get('error')))
+    print('Sent ' + line + '.')
+
+
+if __name__ == '__main__': main()
