@@ -704,7 +704,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-30a"></script>
+<script src="training.js?v=2026-12-30b"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -723,7 +723,8 @@ async function api(action, extra = {}, who = store.get("session")) {
 const BAD_SIGN_IN = /^(Wrong (name or )?PIN|Unknown or inactive account)/i;
 function signInRejected(who) {
   const s = store.get("session");
-  if (!s || !who || s.name !== who.name || s.pin !== who.pin) return;   // a late answer about an earlier sign-in
+  if (!s) { if ($("login").classList.contains("hidden")) signedOutElsewhere(); return; }   // no sign-in left at all
+  if (!who || s.name !== who.name || s.pin !== who.pin) return;   // a late answer about an earlier sign-in
   const known = store.get("known", {}); delete known[s.name]; store.set("known", known);   // the old PIN must not work offline either
   if (Object.keys(getActives()).length) store.set("timerOwner", s.name);
   reportKey = ""; report = null;
@@ -734,6 +735,20 @@ function signInRejected(who) {
   $("loginErr").textContent = "Your saved sign-in no longer works. Your PIN may have been changed. Sign in again with your current PIN." +
     (store.get("timerOwner") ? " Your running timer is safe." : "");
 }
+
+// Two tabs or windows of the app share one sign-in. When it changes in one, the others follow,
+// instead of staying on a screen whose every request the Sheet refuses.
+function signedOutElsewhere() {
+  reportKey = ""; report = null; stayIn();
+  if (document.body.classList.contains("tv")) toggleTV(false);
+  route(); $("loginErr").textContent = "You were signed out. Sign in again.";
+}
+window.addEventListener("storage", e => {
+  if (e.key !== SK("session") && e.key !== null) return;
+  const was = e.oldValue ? JSON.parse(e.oldValue) : null, s = store.get("session");
+  if (!s) { if ($("login").classList.contains("hidden")) signedOutElsewhere(); }
+  else if (!was || was.name !== s.name) { reportKey = ""; report = null; $("opPin").value = ""; $("loginErr").textContent = ""; route(); }
+});
 
 const TASKS = ["Stripping", "Stuffing", "Loading", "Offloading", "Truck loading", "Bagging", "Other"];
 const SIZES = ["20ft", "40ft", "Sulphur bags"];
@@ -1027,7 +1042,10 @@ function logout() {
 const AUTO_OUT_AFTER_FINISH = 15;        // seconds after finishing a work order
 const IDLE_SIGN_OUT_MIN = 5;             // minutes without a tap or key press, then sign out
 let autoOutTimer = null, lastTap = Date.now();
-["pointerdown", "keydown"].forEach(ev => document.addEventListener(ev, () => lastTap = Date.now(), true));
+// The last tap is shared between tabs, so a forgotten second tab can't sign out the one being used
+["pointerdown", "keydown"].forEach(ev => document.addEventListener(ev, () => {
+  lastTap = Date.now(); if (lastTap - store.get("lastTap", 0) > 5000) store.set("lastTap", lastTap);
+}, true));
 
 function startAutoOut() {
   let left = AUTO_OUT_AFTER_FINISH;
@@ -1044,7 +1062,7 @@ function stayIn() { clearInterval(autoOutTimer); autoOutTimer = null; $("autoOut
 setInterval(() => {
   const s = store.get("session");
   if (s && s.role !== "viewer" && !document.body.classList.contains("tv") && !Object.keys(getActives()).length && !autoOutTimer &&
-      Date.now() - lastTap > IDLE_SIGN_OUT_MIN * 60000) {
+      Date.now() - Math.max(lastTap, store.get("lastTap", 0)) > IDLE_SIGN_OUT_MIN * 60000) {
     logout(); toast("Signed out after 5 minutes without activity.");
   }
 }, 30000);
@@ -3414,7 +3432,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-30a";
+const APP_VERSION = "2026-12-30b";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
