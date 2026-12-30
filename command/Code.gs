@@ -61,7 +61,7 @@ function doPost(e) {
     const A = { data: () => data_(me), newTicket: () => newTicket_(me, b.t || {}), ticket: () => ticket_(me, b),
       saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me),
       setDep: () => setDep_(me, b.dep), setLogin: () => setLogin_(me, b), adKey: () => adKey_(me), adShow: () => adShow_(me, b.on),
-      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b), alerts: () => alerts_(me, b), alertTest: () => alertTest_(me), audit: () => audit_(me, b) };
+      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b), alerts: () => alerts_(me, b), alertTest: () => alertTest_(me), audit: () => audit_(me, b), depAdd: () => depAdd_(me, b), depDel: () => depDel_(me, b) };
     return out_(Object.prototype.hasOwnProperty.call(A, b.action) ? A[b.action]() : { ok: false, error: "Unknown action." });
   } catch (err) { console.error(err); return out_({ ok: false, error: "Something went wrong. Try again in a moment." });
   } finally { try { lock.releaseLock(); } catch (x) {} }
@@ -179,9 +179,29 @@ function code_(b) {
   const u = name && user_(name);
   return u && u.Active === true ? { ok: true, token: token_(u, true) } : { ok: false, error: "That sign-in has expired. Please sign in again." };
 }
+// Departments: the standard list above plus the ones IT added on the Assets page (script property "deps")
+function depsMore_() { try { const l = JSON.parse(PropertiesService.getScriptProperties().getProperty("deps") || "[]"); return Array.isArray(l) ? l : []; } catch (x) { return []; } }
+function deps_() { return DEPS.concat(depsMore_()); }
+function depsOut_() { return { list: deps_(), more: depsMore_() }; }
+function depAdd_(me, b) {
+  if (!isIT_(me)) return deny_();
+  const n = clean_(b.name, 40).replace(/\s+/g, " "), l = depsMore_();
+  if (n.length < 2 || !/^[\p{L}\d][\p{L}\d &.,'()\/-]*$/u.test(n)) return { ok: false, error: "Write the department's name in letters and numbers." };
+  const had = deps_().find(d => same_(d, n)); if (had) return { ok: false, error: had + " is already on the list." };
+  if (l.length >= 60) return { ok: false, error: "The list is full. Take one off first." };
+  l.push(n); PropertiesService.getScriptProperties().setProperty("deps", JSON.stringify(l)); return { ok: true, name: n, deps: depsOut_() };
+}
+// Only a department IT added, and only while no person, computer or asset is in it
+function depDel_(me, b) {
+  if (!isIT_(me)) return deny_();
+  const l = depsMore_(), n = l.find(d => same_(d, clean_(b.name, 40))); if (!n) return { ok: false, error: "That one can't be taken off." };
+  const A = assets_(me); if (!A) return { ok: false, error: "The register couldn't be read just now. Try again in a moment." };
+  if (rows_("Users").some(u => same_(u.Department, n)) || (sh_("Computers") && rows_("Computers").some(c => same_(c["Set department"], n))) || A.some(a => same_(a.dep, n))) return { ok: false, error: n + " is in use. Move its people and machines first." };
+  PropertiesService.getScriptProperties().setProperty("deps", JSON.stringify(l.filter(d => d !== n))); return { ok: true, name: n, deps: depsOut_() };
+}
 function setDep_(me, dep) {
   if (me.Department) return { ok: false, error: "Your department is already set. Ask IT to change it." };
-  if (!DEPS.includes(dep)) return { ok: false, error: "Choose your department." };
+  if (!deps_().includes(dep)) return { ok: false, error: "Choose your department." };
   me.Department = dep; write_("Users", U_COLS, me); return { ok: true };
 }
 function setLogin_(me, b) {
@@ -219,7 +239,7 @@ function assets_(me) {
 }
 function data_(me) {
   const it = isIT_(me), log = rows_("Log"), T = rows_("Tickets").filter(t => it || same_(t["Raised by"], me.Name)), A = assets_(me);
-  const d = { ok: true, me: { name: me.Name, dep: me.Department, role: it ? "it" : "staff", admin: me.Role === "admin", pin: !!me["PIN hash"] }, T: T.map(t => shape_(t, log, it)).reverse(), A: A || [], assetsDown: !A };
+  const d = { ok: true, me: { name: me.Name, dep: me.Department, role: it ? "it" : "staff", admin: me.Role === "admin", pin: !!me["PIN hash"] }, T: T.map(t => shape_(t, log, it)).reverse(), A: A || [], assetsDown: !A, deps: depsOut_() };
   if (it) d.IT = rows_("Users").filter(u => u.Active === true && isIT_(u)).map(u => u.Name);
   { const p = PropertiesService.getScriptProperties(); d.adUrl = p.getProperty("adShow") === "1" ? p.getProperty("adUrl") : ""; }
   if (it) d.net = net_();
