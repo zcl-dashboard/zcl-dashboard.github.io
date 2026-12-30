@@ -83,8 +83,9 @@ function watchOn_() { if (!ScriptApp.getProjectTriggers().some(t => t.getHandler
 function setupAlerts() { watchOn_(); console.log("Alert watch is on. Set the phone number and the rest in the Command Centre, under People."); }
 // Same sender as ZCL Finance: the company mailbox (a "Send mail as" alias on this Gmail), so zamcargo doesn't put alerts in Junk. Falls back to plain Gmail.
 const ALERT_FROM = "system@zamcargo.co.tz";
-function mail_(to, subject, body) {
-try { if (GmailApp.getAliases().indexOf(ALERT_FROM) >= 0) return GmailApp.sendEmail(to, subject, body, { from: ALERT_FROM, name: "ZCL IT Command Centre" }); }
+function mail_(to, subject, body, html) {
+const more = html ? { htmlBody: html } : {};
+try { if (GmailApp.getAliases().indexOf(ALERT_FROM) >= 0) return GmailApp.sendEmail(to, subject, body, { from: ALERT_FROM, name: "ZCL IT Command Centre", ...more }); }
 catch (e) { console.error("send as " + ALERT_FROM + " failed, using Gmail: " + e); }
-return MailApp.sendEmail(to, subject, body, { name: "ZCL IT Command Centre" });
+return MailApp.sendEmail(to, subject, body, { name: "ZCL IT Command Centre", ...more });
 }
