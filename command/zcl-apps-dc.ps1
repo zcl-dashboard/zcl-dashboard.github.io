@@ -1,13 +1,20 @@
 # ZCL: puts the app removal and Windows update scripts next to the GLPI Agent installer in NETLOGON, where every computer already looks once an hour.
+# The files come from the office's Ubuntu server, because the domain controller has no way out to the website. Each one must have exactly the fingerprint below.
 # Run on the domain controller. Safe to run again.  Undo:  copy the .before file back over install-glpi-agent.cmd
-param([string]$Server = 'http://192.168.88.220:8088', [string]$Site = 'https://zcl-dashboard.github.io/command', [string]$Dir = "$env:SystemRoot\SYSVOL\sysvol\$env:USERDNSDOMAIN\scripts\GLPI")
+param([string]$Server = 'http://192.168.88.220:8088', [string]$Dir = "$env:SystemRoot\SYSVOL\sysvol\$env:USERDNSDOMAIN\scripts\GLPI")
 $ErrorActionPreference = 'Stop'
 try {
   $cmd = Join-Path $Dir 'install-glpi-agent.cmd'
   if (-not (Test-Path $cmd)) { throw "The GLPI folder was not found at $Dir. Nothing was changed." }
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072
-  $w = New-Object Net.WebClient
-  $ps = $w.DownloadData("$Site/zcl-apps.ps1"); $pp = $w.DownloadData("$Site/zcl-patch.ps1"); $w.Proxy = $null; $key = $w.DownloadData("$Server/key")
+  $w = New-Object Net.WebClient; $w.Proxy = $null
+  function Get-Checked($name, $hash) {
+    $b = $w.DownloadData("$Server/$name")
+    if (([BitConverter]::ToString((New-Object Security.Cryptography.SHA256Managed).ComputeHash($b)) -replace '-', '') -ne $hash) { throw "$name on the Ubuntu server is not the expected version. Nothing was changed." }
+    , $b
+  }
+  $ps = Get-Checked 'zcl-apps.ps1' '98B79799FBB3BD5266EFC1D442B6EB60504D97EF1A0DB31605E5C5A3BE4AB50B'
+  $pp = Get-Checked 'zcl-patch.ps1' '03585C7ED703B56A8B9CE128AD6FA530CD1A1DF093E6E9BBCF1FDFED537FAA31'
+  $key = $w.DownloadData("$Server/key")
   if (-not [Text.Encoding]::UTF8.GetString($key).StartsWith('<RSAKeyValue><Modulus>')) { throw 'The key from the Ubuntu server is not right. Nothing was changed.' }
   $code = ([BitConverter]::ToString((New-Object Security.Cryptography.SHA256Managed).ComputeHash($key)) -replace '-', '').Substring(0, 8)
   Write-Host "Check code: $code"
