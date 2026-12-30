@@ -18,9 +18,10 @@ function alerts_(me, b) {
 if (me.Role !== "admin") return deny_();
 // SMS is parked for now (30 Dec): the page sends keepSms, so the saved SMS settings (none yet) stay as they are and only email is used
 if (b.keepSms === true) { const c = alertCfg_(); b = { ...b, phone: c.phone, user: c.user, from: c.from, key: "" }; }
-const phone = String(b.phone || "").replace(/[\s()-]/g, ""), email = clean_(b.email, 120), user = clean_(b.user, 60), from = clean_(b.from, 11), key = String(b.key || "").trim();
+const phone = String(b.phone || "").replace(/[\s()-]/g, ""), mails = [...new Map(String(b.email || "").split(/[,;\s]+/).filter(Boolean).map(x => [x.toLowerCase(), x])).values()], email = mails.join(","), user = clean_(b.user, 60), from = clean_(b.from, 11), key = String(b.key || "").trim();
 if (phone && !/^\+\d{9,15}$/.test(phone)) return { ok: false, error: "Write the phone number with its country code, like +255 7…" };
-if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, error: "That email address doesn't look right." };
+const odd = mails.find(x => x.length > 120 || !/^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/.test(x)); if (odd) return { ok: false, error: odd.slice(0, 60) + " doesn't look like an email address." };
+if (mails.length > 10) return { ok: false, error: "Use 10 email addresses at most." }; // kept as one line with commas, which is how Gmail takes several
 if (!/^[\w.-]*$/.test(user) || !/^[\w .-]*$/.test(from) || key.length > 200) return { ok: false, error: "Check the Africa's Talking details." };
 const p = PropertiesService.getScriptProperties(), on = {}; ALERT_KINDS.forEach(k => on[k] = !(b.on && b.on[k] === false));
 p.setProperties({ alertPhone: phone, alertEmail: email, smsUser: user, smsFrom: from, alertOn: JSON.stringify(on) });
