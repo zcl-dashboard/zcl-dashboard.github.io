@@ -98,10 +98,37 @@ function stats(PDO $db, array $devices): array {
     $in = implode(',', $fw); $out = [];
     $cpu = $db->query("SELECT AVG(processor_usage) FROM processors WHERE device_id IN ($in)")->fetchColumn();
     if ($cpu !== null && $cpu !== false) $out['cpu'] = round((float) $cpu, 1);
-    $p = $db->query("SELECT ifInOctets_rate AS i, ifOutOctets_rate AS o FROM ports WHERE device_id IN ($in) AND deleted = 0 AND disabled = 0 AND `ignore` = 0 AND ifOperStatus = 'up'
+    $p = $db->query("SELECT port_id AS id, device_id AS dev, ifInOctets_rate AS i, ifOutOctets_rate AS o FROM ports WHERE device_id IN ($in) AND deleted = 0 AND disabled = 0 AND `ignore` = 0 AND ifOperStatus = 'up'
         ORDER BY (CONCAT_WS(' ', ifName, ifAlias, ifDescr) REGEXP 'wan|internet|isp') DESC, (COALESCE(ifInOctets_rate, 0) + COALESCE(ifOutOctets_rate, 0)) DESC LIMIT 1")->fetch();
     if ($p) { $out['down'] = round((float) $p['i'] * 8 / 1e6, 2); $out['up'] = round((float) $p['o'] * 8 / 1e6, 2); } // megabits per second
+    // The last 24 hours from LibreNMS's own history files, so the graphs start full. The Command Centre uses it once and ignores it after.
+    try { $out['back'] = back($db, $fw, $p ?: null); } catch (Throwable $x) { fwrite(STDERR, '24-hour history left out: ' . $x->getMessage() . "\n"); }
+    if (empty($out['back'])) unset($out['back']);
     return $out;
+}
+
+/* Reads LibreNMS's history files for the firewall (read-only, with rrdtool): traffic on the same port as above and the CPU,
+   averaged into 15-minute steps. Each step: [minutes since 1970, down Mbps x10, up Mbps x10, CPU %], -1 where there is no reading. */
+function rrd(string $file, int $hours = 24): array {
+    if (!is_file($file)) return [];
+    $o = (string) shell_exec('rrdtool fetch ' . escapeshellarg($file) . ' AVERAGE -r 300 -s -' . $hours . 'h -e now 2>/dev/null');
+    $rows = [];
+    foreach (explode("\n", $o) as $l) if (preg_match('/^\s*(\d+):\s+(.*)$/', $l, $m)) $rows[(int) $m[1]] = array_map(fn ($v) => is_numeric($v) && !is_nan((float) $v) ? (float) $v : null, preg_split('/\s+/', trim($m[2])));
+    return $rows;
+}
+function back(PDO $db, array $fw, ?array $port): array {
+    $dir = getenv('ZCL_RRD') ?: '/opt/librenms/rrd';
+    $host = []; foreach ($db->query('SELECT device_id, hostname FROM devices WHERE device_id IN (' . implode(',', $fw) . ')') as $r) $host[(int) $r['device_id']] = $r['hostname'];
+    $b = []; // 15-minute step => [down bytes/s sum, up sum, n, cpu sum, n]
+    $add = function (int $t, int $i, ?float $v) use (&$b) { if ($v === null) return; $k = intdiv($t, 900); $b[$k] ??= [0, 0, 0, 0, 0, 0]; $b[$k][$i] += $v; $b[$k][$i + 1]++; };
+    if ($port && isset($host[(int) $port['dev']])) foreach (rrd("$dir/" . $host[(int) $port['dev']] . '/port-id' . (int) $port['id'] . '.rrd') as $t => $v) { $add($t, 0, $v[0] ?? null); $add($t, 2, $v[1] ?? null); }
+    foreach ($host as $h) {
+        $cpu = []; foreach (glob("$dir/$h/processor-*.rrd") ?: [] as $f) foreach (rrd($f) as $t => $v) if (isset($v[0])) $cpu[$t][] = $v[0];
+        foreach ($cpu as $t => $l) $add($t, 4, array_sum($l) / count($l));
+    }
+    ksort($b); $out = [];
+    foreach ($b as $k => $x) $out[] = [$k * 15, $x[1] ? (int) round($x[0] / $x[1] * 8 / 1e5) : -1, $x[3] ? (int) round($x[2] / $x[3] * 8 / 1e5) : -1, $x[5] ? (int) round($x[4] / $x[5]) : -1];
+    return array_slice($out, -96);
 }
 
 function computers(PDO $db): array {
