@@ -61,7 +61,7 @@ function doPost(e) {
     const A = { data: () => data_(me), newTicket: () => newTicket_(me, b.t || {}), ticket: () => ticket_(me, b),
       saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me),
       setDep: () => setDep_(me, b.dep), setLogin: () => setLogin_(me, b), adKey: () => adKey_(me), adShow: () => adShow_(me, b.on),
-      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b) };
+      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b), alerts: () => alerts_(me, b), alertTest: () => alertTest_(me) };
     return out_(Object.prototype.hasOwnProperty.call(A, b.action) ? A[b.action]() : { ok: false, error: "Unknown action." });
   } catch (err) { console.error(err); return out_({ ok: false, error: "Something went wrong. Try again in a moment." });
   } finally { try { lock.releaseLock(); } catch (x) {} }
@@ -224,7 +224,7 @@ function data_(me) {
   { const p = PropertiesService.getScriptProperties(); d.adUrl = p.getProperty("adShow") === "1" ? p.getProperty("adUrl") : ""; }
   if (it) d.net = net_();
   if (me.Role === "admin") { const p = PropertiesService.getScriptProperties(); d.ad = { key: !!p.getProperty("adHash"), url: p.getProperty("adUrl") || "", show: p.getProperty("adShow") === "1" }; }
-  if (me.Role === "admin") d.people = people_();
+  if (me.Role === "admin") d.people = people_(); if (me.Role === "admin") d.alerts = alertOut_(alertCfg_()); // alerts: Alerts.gs
   return d;
 }
 
@@ -235,7 +235,7 @@ function newTicket_(me, x) {
   if (!sub) return { ok: false, error: "Write a short summary." };
   if (![1, 2, 3].includes(imp) || ![1, 2, 3].includes(urg) || !["INC", "REQ"].includes(x.kind)) return { ok: false, error: "Fill in every choice." };
   if (tag && !(assets_(me) || []).some(a => a.tag === tag)) return { ok: false, error: "Pick a machine from the list." };
-  return one_(me, open_(me.Name, me.Department, { kind: x.kind, cat: clean_(x.cat, 40), sub, det: clean_(x.det, 1500), imp, urg, tag }));
+  const id = open_(me.Name, me.Department, { kind: x.kind, cat: clean_(x.cat, 40), sub, det: clean_(x.det, 1500), imp, urg, tag }); note_("ticket", "New ticket " + id + " from " + me.Name + (me.Department ? " (" + me.Department + ")" : "") + ": " + sub + ". Priority " + prio_(imp, urg) + "."); flush_(); return one_(me, id);
 }
 function open_(by, dep, x) {
   const n = rows_("Tickets").reduce((m, t) => Math.max(m, Number(String(t.ID).split("-")[1]) || 0), 0) + 1, id = x.kind + "-" + String(n).padStart(4, "0"), now = Date.now();
@@ -300,10 +300,10 @@ function push_(b) {
   tab_("Alerts", A_COLS);
   const live = {}; rows_("Tickets").forEach(t => { if (!["Resolved", "Closed"].includes(t.Status)) live[t.ID] = 1; });
   const old = {}; rows_("Alerts").forEach(a => { if (a.Key) old[a.Key] = a; });
-  const list = seen.map(a => {
+  const drops = [], list = seen.map(a => {
     const o = old[a.Key], n = { ...a, Since: now, Seen: 1, Ticket: "", Cleared: "" };
     if (o && !o.Cleared) { n.Since = o.Since; n.Seen = Number(o.Seen) + 1; n.Ticket = o.Ticket; }
-    else if (o && live[o.Ticket]) { n.Ticket = o.Ticket; log_(o.Ticket, ROBOT, a.Name + ": " + a.What + " again"); }
+    else if (o && live[o.Ticket]) { n.Ticket = o.Ticket; log_(o.Ticket, ROBOT, a.Name + ": " + a.What + " again"); } if (n.Seen === 1 && a.Key.startsWith("down:")) drops.push(a); // a new drop, for the unstable-connection alert
     return n;
   });
   // Seen twice in a row (about 5 minutes) before it opens a ticket, so a short blip doesn't
@@ -313,13 +313,13 @@ function push_(b) {
     const as = s && (assets_({ Role: "it" }) || []).find(x => same_(x.serial, s));
     const id = open_(ROBOT, "IT", { kind: "INC", cat: "Internet and Wi-Fi", sub: sub.slice(0, 90), det: l.map(a => a.Name + (by[a.Device].IP ? " (" + by[a.Device].IP + ")" : "") + ": " + a.What).join("\n").slice(0, 1500),
       imp: fw || crit ? 3 : 2, urg: fw ? 3 : 2, tag: as ? as.tag : "" });
-    l.forEach(a => a.Ticket = id);
+    l.forEach(a => a.Ticket = id); note_(l.some(a => a.Key.startsWith("down:")) ? "down" : "ticket", (l.length === 1 ? l[0].Name + (by[l[0].Device].IP ? " (" + by[l[0].Device].IP + ")" : "") + ": " + l[0].What.toLowerCase() : sub) + ". Ticket " + id + ".");
   };
   // Many at once usually has one cause, such as a switch: one ticket, not thirty
   if (due.length > 3) raise(due, due.length + " network alerts at the same time"); else due.forEach(a => raise([a], a.Name + ": " + a.What.toLowerCase()));
   const now_ = {}; list.forEach(a => now_[a.Key] = 1);
   Object.values(old).filter(a => !now_[a.Key] && a.Ticket && live[a.Ticket]).forEach(a => {
-    if (!a.Cleared) { a.Cleared = now; log_(a.Ticket, ROBOT, a.Name + (String(a.Key).startsWith("down:") ? " is replying again" : ": " + a.What + " has cleared")); }
+    if (!a.Cleared) { a.Cleared = now; log_(a.Ticket, ROBOT, a.Name + (String(a.Key).startsWith("down:") ? " is replying again" : ": " + a.What + " has cleared")); if (String(a.Key).startsWith("down:")) note_("down", a.Name + " is replying again. Ticket " + a.Ticket + "."); }
     list.push(a);
   });
   fill_("Network", N_COLS, devs); fill_("Alerts", A_COLS, list);
@@ -340,7 +340,7 @@ function push_(b) {
     if (sum !== p.getProperty("appsSum")) { fill_("Apps", P_COLS, l); appsGone_(l); p.setProperty("appsSum", sum); }
   }
   hist_(p, now, devs, b);
-  p.setProperty("pushAt", String(now)); p.setProperty("remover", b.remover === true ? "1" : "");
+  flaps_(drops, by, now); { const q = Number(p.getProperty("silentFrom")) || 0; if (q) { p.deleteProperty("silentFrom"); note_("silent", "The office server is sending again. It was silent from " + hm_(q) + " to " + hm_(now) + "."); } } p.setProperty("pushAt", String(now)); p.setProperty("remover", b.remover === true ? "1" : ""); flush_();
   return { ok: true, remove: b.remover === true ? removals_(b.results || {}) : [] };
 }
 /* ---------- Computers on file ----------
