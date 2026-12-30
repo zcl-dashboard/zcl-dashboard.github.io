@@ -52,6 +52,21 @@ function collect(): array {
     if (isset($out['computers'])) try { $out['apps'] = apps($db); } catch (PDOException $x) { fwrite(STDERR, 'Installed apps left out: ' . $x->getMessage() . "\n"); }
     if (is_dir(getenv('ZCL_DAYS') ?: DAYS)) try { $out['usage'] = usage($db, $devices); } catch (Throwable $x) { fwrite(STDERR, 'Usage left out: ' . $x->getMessage() . "\n"); }
     if (isset($out['computers'])) usedNet($out['computers']);
+    try { $out['stats'] = stats($db, $devices); } catch (Throwable $x) { fwrite(STDERR, 'Traffic and CPU left out: ' . $x->getMessage() . "\n"); }
+    return $out;
+}
+
+/* Firewall readings for the 24-hour graphs: the firewall's CPU and the traffic on its internet port (LibreNMS's own 5-minute averages).
+   The port named WAN or internet wins; otherwise the firewall's busiest port. Only three numbers leave the server. */
+function stats(PDO $db, array $devices): array {
+    $fw = array_values(array_filter(array_map(fn ($d) => $d['type'] === 'firewall' ? (int) $d['id'] : 0, $devices)));
+    if (!$fw) return [];
+    $in = implode(',', $fw); $out = [];
+    $cpu = $db->query("SELECT AVG(processor_usage) FROM processors WHERE device_id IN ($in)")->fetchColumn();
+    if ($cpu !== null && $cpu !== false) $out['cpu'] = round((float) $cpu, 1);
+    $p = $db->query("SELECT ifInOctets_rate AS i, ifOutOctets_rate AS o FROM ports WHERE device_id IN ($in) AND deleted = 0 AND disabled = 0 AND `ignore` = 0 AND ifOperStatus = 'up'
+        ORDER BY (CONCAT_WS(' ', ifName, ifAlias, ifDescr) REGEXP 'wan|internet|isp') DESC, (COALESCE(ifInOctets_rate, 0) + COALESCE(ifOutOctets_rate, 0)) DESC LIMIT 1")->fetch();
+    if ($p) { $out['down'] = round((float) $p['i'] * 8 / 1e6, 2); $out['up'] = round((float) $p['o'] * 8 / 1e6, 2); } // megabits per second
     return $out;
 }
 

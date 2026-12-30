@@ -339,6 +339,7 @@ function push_(b) {
     const sum = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(l), Utilities.Charset.UTF_8));
     if (sum !== p.getProperty("appsSum")) { fill_("Apps", P_COLS, l); appsGone_(l); p.setProperty("appsSum", sum); }
   }
+  hist_(p, now, devs, b);
   p.setProperty("pushAt", String(now)); p.setProperty("remover", b.remover === true ? "1" : "");
   return { ok: true, remove: b.remover === true ? removals_(b.results || {}) : [] };
 }
@@ -376,12 +377,24 @@ function pcOut_(c) {
     os: String(c.System), ram: Number(c["Memory MB"]) || 0, disk: Number(c["Disk used %"]) || 0, user: String(c.User), seen: Number(c["Last seen"]) || 0, dom: String(c.Domain || ""),
     here: Number(c["On network"]) || 0, gone: Number(c["Gone from GLPI"]) || 0, sdom: String(c["Set domain"] || ""), sdep: String(c["Set department"] || ""), suser: String(c["Set user"] || "") };
 }
+/* ---------- 24 hours of readings for the Overview graphs ----------
+   One reading every 15 minutes, 96 kept: [minutes since 1970, network devices up, devices, domain computers on the network (or -1), internet down and up in Mbps x10, firewall CPU % (or -1)] */
+const HIST_EVERY = 15, HIST_KEEP = 96;
+function hist_(p, now, devs, b) {
+  let h = []; try { h = JSON.parse(p.getProperty("hist") || "[]"); } catch (x) {}
+  const m = Math.floor(now / 60000), s = b.stats && typeof b.stats === "object" ? b.stats : {}, n = v => typeof v === "number" && isFinite(v) && v >= 0;
+  if (h.length && m - h[h.length - 1][0] < HIST_EVERY - 1) return;
+  const pcs = Array.isArray(b.computers) && b.here === true ? b.computers.filter(c => c.here === true && (!c.domain || /^tzmofed(\.|$)/i.test(String(c.domain)))).length : -1;
+  h.push([m, devs.filter(d => d.Status === "up").length, devs.length, pcs, n(s.down) ? Math.round(s.down * 10) : -1, n(s.up) ? Math.round(s.up * 10) : -1, n(s.cpu) ? Math.round(s.cpu) : -1]);
+  p.setProperty("hist", JSON.stringify(h.filter(x => m - x[0] <= HIST_EVERY * HIST_KEEP).slice(-HIST_KEEP)));
+}
 function net_() {
   const p = PropertiesService.getScriptProperties(), at = Number(p.getProperty("pushAt")) || 0;
   if (!at) return { at: 0, key: !!p.getProperty("pushHash") };
   let U = null; try { U = JSON.parse(p.getProperty("usage") || "null"); } catch (x) {}
   if (U && sh_("Usage")) U.list = rows_("Usage").filter(r => r.Key).map(r => ({ k: String(r.Key), ip: String(r.IP), name: String(r.Name), user: String(r.User), pc: Number(r["Computer ID"]) || 0, v: G_COLS.slice(5).map(c => Number(r[c]) || 0) }));
-  return { at, key: true, here: Number(p.getProperty("hereAt")) || 0, active: ACTIVE_MS, U, C: sh_("Computers") ? rows_("Computers").filter(c => c.ID).map(c => ({ id: Number(c.ID), name: String(c.Name), type: c.Kind, make: String(c["Make and model"]), serial: String(c.Serial), ip: String(c.IP), mac: String(c.MAC),
+  let H = []; try { H = JSON.parse(p.getProperty("hist") || "[]"); } catch (x) {}
+  return { at, key: true, here: Number(p.getProperty("hereAt")) || 0, active: ACTIVE_MS, U, H, C: sh_("Computers") ? rows_("Computers").filter(c => c.ID).map(c => ({ id: Number(c.ID), name: String(c.Name), type: c.Kind, make: String(c["Make and model"]), serial: String(c.Serial), ip: String(c.IP), mac: String(c.MAC),
       os: String(c.System), ram: Number(c["Memory MB"]) || 0, disk: Number(c["Disk used %"]) || 0, user: String(c.User), seen: Number(c["Last seen"]) || 0, dom: String(c.Domain || ""), here: Number(c["On network"]) || 0, gone: Number(c["Gone from GLPI"]) || 0, sdom: String(c["Set domain"] || ""), sdep: String(c["Set department"] || ""), suser: String(c["Set user"] || "") })) : [], D: rows_("Network").filter(d => d.ID).map(d => ({ id: Number(d.ID), name: String(d.Name), ip: String(d.IP), kind: d.Type, make: String(d.Model), serial: String(d.Serial), os: String(d.System), up: d.Status === "up", uptime: Number(d.Uptime) || 0, polled: Number(d["Last polled"]) || 0 })),
     L: rows_("Alerts").filter(a => a.Key && !a.Cleared).map(a => ({ dev: Number(a.Device), what: String(a.What), level: a.Level, since: Number(a.Since), tk: a.Ticket })) };
 }
