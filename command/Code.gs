@@ -62,7 +62,7 @@ function doPost(e) {
     const A = { data: () => data_(me), newTicket: () => newTicket_(me, b.t || {}), ticket: () => ticket_(me, b),
       saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me),
       setDep: () => setDep_(me, b.dep), setLogin: () => setLogin_(me, b), adKey: () => adKey_(me), adShow: () => adShow_(me, b.on),
-      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b), alerts: () => alerts_(me, b), alertTest: () => alertTest_(me), audit: () => audit_(me, b), depAdd: () => depAdd_(me, b), depDel: () => depDel_(me, b), patches: () => patches_(me), patchGo: () => patchGo_(me, b), weekly: () => weekly_(me, b), sec: () => sec_(me), secKey: () => secKey_(me), secCheck: () => secCheck_(me, b) };
+      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b), alerts: () => alerts_(me, b), alertTest: () => alertTest_(me), audit: () => audit_(me, b), depAdd: () => depAdd_(me, b), depDel: () => depDel_(me, b), patches: () => patches_(me), patchGo: () => patchGo_(me, b), weekly: () => weekly_(me, b), sec: () => sec_(me), secKey: () => secKey_(me), secFix: () => secFix_(me, b), secCheck: () => secCheck_(me, b) };
     return out_(Object.prototype.hasOwnProperty.call(A, b.action) ? A[b.action]() : { ok: false, error: "Unknown action." });
   } catch (err) { console.error(err); return out_({ ok: false, error: "Something went wrong. Try again in a moment." });
   } finally { try { lock.releaseLock(); } catch (x) {} }
@@ -126,7 +126,7 @@ function saveUser_(me, x) {
   const u = { name: clean_(x.name, 60).replace(/\s+/g, " "), dep: clean_(x.dep, 40), role: x.role };
   if (u.name.length < 3) return { ok: false, error: "Enter the person's full name." };
   if (!ROLES.includes(u.role)) return { ok: false, error: "Pick what they can see." };
-  if (user_(u.name) || same_(u.name, ROBOT)) return { ok: false, error: "That name is already used." };
+  if (user_(u.name) || same_(u.name, ROBOT) || same_(u.name, CHECKER)) return { ok: false, error: "That name is already used." };
   const pin = newPin_(); addUser_(u, pin); return { ok: true, pin, people: people_() };
 }
 function resetPin_(me, name) {
@@ -156,7 +156,7 @@ function adLogin_(b) {
   if (b.test === true) { if (!/^https:\/\/(10|172|192)\.\d+\.\d+\.\d+\/$/.test(b.url)) return { ok: false, error: "Bad address." }; p.setProperty("adUrl", b.url); return { ok: true }; }
   const login = login__(b.user), dep = clean_(b.dep, 40), all = users_(); let name = clean_(b.name, 60).replace(/\s+/g, " ");
   if (!/^[a-z0-9][a-z0-9._ -]*$/.test(login)) return { ok: false, error: "Bad request." };
-  if (name.length < 3 || same_(name, ROBOT)) name = login;
+  if (name.length < 3 || same_(name, ROBOT) || same_(name, CHECKER)) name = login;
   let u = all.find(x => same_(x.Username || "", login));
   if (!u) {
     const twin = all.find(x => same_(x.Name, name));
@@ -363,7 +363,8 @@ function push_(b) {
   if (Array.isArray(b.others)) fill_("Other devices", O_COLS, b.others.slice(0, 400).map(o => ({ IP: clean_(o.ip, 45), MAC: clean_(o.mac, 20), Maker: clean_(o.maker, 60), "Private card": o.private === true ? "yes" : "", "Seen by": o.how === "lan" ? "lan" : "internet" })).filter(o => o.IP || o.MAC)); hist_(p, now, devs, b); auditPush_(p, now, b); flaps_(drops, by, now); { const q = Number(p.getProperty("silentFrom")) || 0; if (q) { p.deleteProperty("silentFrom"); note_("silent", "The office server is sending again. It was silent from " + hm_(q) + " to " + hm_(now) + "."); } } p.setProperty("pushAt", String(now)); p.setProperty("remover", b.remover === true ? "1" : ""); flush_();
   let patch = []; try { patch = patchPush_(p, b); } catch (x) { console.error(x); } // Windows updates: Patches.gs
   if (p.getProperty("weeklySet") !== "1") try { weeklyOn_(); } catch (x) { console.error(x); } // the Monday report: Weekly.gs, switched on once
-  return { ok: true, remove: b.remover === true ? removals_(b.results || {}) : [], patch };
+  p.setProperty("updater", b.updater === true ? "1" : "");
+  return { ok: true, remove: b.remover === true ? removals_(b.results || {}) : [], update: b.updater === true ? appUps_(b.results || {}) : [], patch }; // update: Fixes.gs
 }
 /* ---------- Computers on file ----------
    What GLPI says is refreshed every push; what IT typed (Set domain, Set department, Set user) is never touched by it.

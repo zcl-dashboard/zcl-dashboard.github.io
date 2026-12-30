@@ -328,13 +328,14 @@ function jobResults(): array {
         if (preg_match('~^\S+ /r/([0-9a-f-]{36})/(ok|manual|failed|protected)$~', $l, $m)) $out[$m[1]] = $m[2];
     return array_slice($out, -500, null, true);
 }
-function writeJobs(array $jobs, array $computers): void {
+function writeJobs(array $jobs, array $computers, array $updates): void {
     $names = []; foreach ($computers as $c) $names[$c['id']] = $c['name'];
     $t = "zcl-apps\t" . time();
-    foreach (array_slice($jobs, 0, 1000) as $j) {
+    // An update has a fourth field. Computers with the older script skip those lines
+    foreach (array_merge(array_slice($jobs, 0, 1000), array_map(fn ($j) => ['up' => true] + $j, array_slice($updates, 0, 1000))) as $j) {
         $pc = $names[$j['pc'] ?? 0] ?? ''; $app = (string) ($j['app'] ?? '');
         if ($pc === '' || $app === '' || !preg_match('/^[0-9a-f-]{36}$/', $j['id'] ?? '') || preg_match('/[\t\r\n]/', $pc . $app)) continue;
-        $t .= "\n{$j['id']}\t$pc\t$app";
+        $t .= "\n{$j['id']}\t$pc\t$app" . (isset($j['up']) ? "\tupdate" : '');
     }
     signed('list', $t);
 }
@@ -433,10 +434,10 @@ if (posix_geteuid() === 0 && !getenv('ZCL_API')) { passthru('runuser -u librenms
 date_default_timezone_set(trim((string) @file_get_contents('/etc/timezone')) ?: 'Africa/Dar_es_Salaam');
 $key = trim((string) @file_get_contents(getenv('ZCL_KEY') ?: KEY_FILE)) ?: stop('No connection key yet. Run it with --setup.');
 $data = collect();
-$remover = is_dir(jobDir()); if ($remover) $data += ['remover' => true, 'results' => (object) jobResults()];
+$remover = is_dir(jobDir()); if ($remover) $data += ['remover' => true, 'updater' => true, 'results' => (object) jobResults()];
 if ($remover && is_file(jobDir() . '/patches.log')) try { $data['patches'] = patches(); } catch (Throwable $x) { fwrite(STDERR, 'Windows updates left out: ' . $x->getMessage() . "\n"); }
 $r = send(['action' => 'push', 'key' => $key] + $data);
 if (empty($r['ok'])) stop('Refused: ' . ($r['error'] ?? '?'));
-if ($remover && isset($r['remove'], $data['computers'])) try { writeJobs($r['remove'], $data['computers']); } catch (Throwable $x) { fwrite(STDERR, 'App removals left out: ' . $x->getMessage() . "\n"); }
+if ($remover && isset($r['remove'], $data['computers'])) try { writeJobs($r['remove'], $data['computers'], $r['update'] ?? []); } catch (Throwable $x) { fwrite(STDERR, 'App removals left out: ' . $x->getMessage() . "\n"); }
 if (isset($data['patches'], $data['computers'])) try { writePatches($r['patch'] ?? [], $data['computers']); } catch (Throwable $x) { fwrite(STDERR, 'Approved updates left out: ' . $x->getMessage() . "\n"); }
 echo 'Sent ' . count($data['devices']) . ' devices and ' . count($data['alerts']) . ' alerts' . (isset($data['computers']) ? ', and ' . count($data['computers']) . ' computers (' . count(array_filter(array_column($data['computers'], 'here'))) . ' on the network now)' : '') . (isset($data['apps']) ? ', ' . count($data['apps']) . ' apps' : '') . (isset($data['usage']) ? '. Internet use of ' . count($data['usage']['list']) . ' machines' : '') . ".\n";

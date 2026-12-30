@@ -2,7 +2,7 @@
 """ZCL: sends a short security summary from Wazuh to the ZCL Command Centre every 5 minutes.
 Runs on the Wazuh server as its own user. It only READS four kinds of Wazuh lists, with an account that can do nothing else.
 What leaves the server: computer names, whether the agent is connected, how many known weaknesses each computer and program has,
-and the title, level, time and computer of serious alerts. No event contents, user names, files or addresses.
+the three worst weaknesses of each program, and the title, level, time and computer of serious alerts. No event contents, user names, files or addresses.
 Look without sending:  sudo -u zclsec python3 /opt/zcl/zcl-security.py --look"""
 import base64, datetime, json, os, ssl, sys, urllib.request
 
@@ -58,6 +58,22 @@ def summary(conf):
         for s in buckets(b, 's'):
             if str(s['key'])[:1].lower() in n: n[str(s['key'])[:1].lower()] += s['u']['value']
         weak.append({'name': b['key'], **n, 'pcs': [w['key'] for w in buckets(b, 'w')]})
+    # The same per computer, with the three worst holes and what each one is
+    holes, notes = [], {}
+    try:
+        a = ask(conf, 'wazuh-states-vulnerabilities*', {'size': 0, 'query': {'terms': {'vulnerability.severity': ['Critical', 'High', 'critical', 'high']}}, 'aggs': {'a': {'terms': {'field': 'wazuh.agent.name', 'size': 300}, 'aggs': {'n': {'terms': {'field': 'package.name', 'size': 40}, 'aggs': {
+            's': {'terms': {'field': 'vulnerability.severity', 'size': 10}, 'aggs': {'u': {'cardinality': {'field': 'vulnerability.id'}}}},
+            't': {'top_hits': {'size': 6, 'sort': [{'vulnerability.score.base': {'order': 'desc', 'unmapped_type': 'double', 'missing': '_last'}}, {'vulnerability.id': {'order': 'desc', 'unmapped_type': 'keyword'}}], '_source': ['vulnerability.id', 'vulnerability.severity', 'vulnerability.description', 'package.version']}}}}}}}})
+        for b in buckets(a, 'a'):
+            for g in buckets(b, 'n'):
+                h = {'pc': b['key'], 'name': g['key'], 'ver': '', 'c': 0, 'h': 0, 'top': []}
+                for s in buckets(g, 's'): h[str(s['key'])[:1].lower()] += s['u']['value']
+                for x in sorted((x['_source'] for x in g['t']['hits']['hits']), key=lambda x: str(x['vulnerability'].get('severity'))[:1].lower() != 'c'):
+                    v = x['vulnerability']; h['ver'] = h['ver'] or str(x.get('package', {}).get('version') or '')
+                    if v['id'] not in h['top'] and len(h['top']) < 3: h['top'].append(v['id']); notes[v['id']] = [str(v.get('severity'))[:1].lower(), ' '.join(str(v.get('description') or '').split())[:250]]
+                holes.append(h)
+        holes.sort(key=lambda h: (-h['c'], -h['h']))
+    except (KeyError, OSError) as x: print('Holes per computer left out:', x, file=sys.stderr); holes = None
     weak.sort(key=lambda w: (-w['c'], -w['h']))
     # Serious alerts of the last 7 days: the same alert on the same computer is one line
     a = ask(conf, 'wazuh-findings-v5-*', {'size': 0, 'query': {'bool': {'filter': [{'range': {'@timestamp': {'gte': 'now-7d'}}}, {'terms': {'wazuh.rule.level': LEVELS}}]}},
@@ -66,7 +82,7 @@ def summary(conf):
     alerts = [{'level': v['key'], 'title': t['key'], 'pc': w['key'], 'n': w['doc_count'], 'first': int(w['f']['value'] or 0), 'last': int(w['e']['value'] or 0)}
               for v in buckets(a, 'v') for t in buckets(v, 't') for w in buckets(t, 'w')]
     alerts.sort(key=lambda x: (LEVELS.index(x['level']), -x['last']))
-    return {'pcs': sorted(pcs.values(), key=lambda p: p['name'].lower()), 'alerts': alerts[:300], 'weak': weak}
+    return {'pcs': sorted(pcs.values(), key=lambda p: p['name'].lower()), 'alerts': alerts[:300], 'weak': weak, 'holes': None if holes is None else holes[:2000], 'notes': notes}
 
 
 def send(body):
@@ -80,7 +96,7 @@ def main():
     with open(CONF) as f: conf = json.load(f)
     s = summary(conf); line = f"{len(s['pcs'])} computers, {len(s['alerts'])} serious alerts, {len(s['weak'])} programs with serious weaknesses"
     if '--look' in sys.argv:
-        print(line); [print('  ', p) for p in s['pcs'][:40]]; [print('  ', x) for x in s['alerts'][:15]]; [print('  ', w['name'], w['c'], w['h'], len(w['pcs'])) for w in s['weak'][:15]]; return
+        print(line); [print('  ', p) for p in s['pcs'][:40]]; [print('  ', x) for x in s['alerts'][:15]]; [print('  ', w['name'], w['c'], w['h'], len(w['pcs'])) for w in s['weak'][:15]]; [print('  ', h['pc'], h['name'], h['ver'], h['c'], h['h'], *h['top']) for h in (s['holes'] or [])[:8]]; print('  ', *(f'{k} {v[1][:90]}' for k, v in list(s['notes'].items())[:2])); return
     r = send({'action': 'secPush', 'key': conf['key'], **s})
     if not r.get('ok'): sys.exit('Refused: ' + str(r.get('error')))
     print('Sent ' + line + '.')

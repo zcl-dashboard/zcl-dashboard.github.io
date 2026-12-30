@@ -1,4 +1,4 @@
-# ZCL: removes the applications that IT approved for THIS computer in the Command Centre (Apps > Remove).
+# ZCL: removes or updates the applications that IT approved for THIS computer in the Command Centre (Apps and Security).
 # Runs as SYSTEM every hour, started by install-glpi-agent.cmd. Works on Windows 7 and later (PowerShell 2).
 # Safety: the list must carry the office server's signature and be fresh, name this computer and an application that is installed here.
 # Servers are never touched, and the applications in $Never are never removed. What happened is in C:\Windows\Temp\zcl-apps.log
@@ -24,14 +24,14 @@ function Read-Jobs([byte[]]$raw, [string]$xml, [string[]]$pc, [int64]$now) {
   $l = [Text.Encoding]::UTF8.GetString($body) -split "`n"
   if ($l[0] -notmatch '^zcl-apps\t(\d+)$') { throw 'The list has an unknown format.' }
   if ([Math]::Abs($now - [int64]$matches[1]) -gt 10800) { throw 'The list is too old (or the clock is wrong). Nothing was done.' }
-  $l | Select-Object -Skip 1 | ForEach-Object { $f = $_ -split "`t"; if ($f.Count -eq 3 -and $f[0] -match '^[0-9a-f-]{36}$' -and $pc -contains $f[1]) { New-Object PSObject -Property @{ id = $f[0]; app = $f[2].Trim() } } }
+  $l | Select-Object -Skip 1 | ForEach-Object { $f = $_ -split "`t"; if (($f.Count -eq 3 -or ($f.Count -eq 4 -and $f[3] -eq 'update')) -and $f[0] -match '^[0-9a-f-]{36}$' -and $pc -contains $f[1]) { New-Object PSObject -Property @{ id = $f[0]; app = $f[2].Trim(); update = ($f.Count -eq 4) } } }
 }
 
 # Applications installed for the whole computer, from the same place as "Programs and Features"
 function Get-Installed {
   foreach ($r in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') {
     if (Test-Path $r) { Get-ChildItem $r | ForEach-Object { $p = Get-ItemProperty $_.PSPath; if ($p.DisplayName) {
-      New-Object PSObject -Property @{ name = ([string]$p.DisplayName).Trim(); key = $_.PSChildName; msi = ($p.WindowsInstaller -eq 1); quiet = [string]$p.QuietUninstallString; cmd = [string]$p.UninstallString } } } }
+      New-Object PSObject -Property @{ name = ([string]$p.DisplayName).Trim(); key = $_.PSChildName; msi = ($p.WindowsInstaller -eq 1); ver = [string]$p.DisplayVersion; wow = ($r -match 'WOW6432Node'); quiet = [string]$p.QuietUninstallString; cmd = [string]$p.UninstallString } } } }
   }
 }
 # "C:\Program Files\X\un.exe" -a   or the same without quotes -> program and arguments
@@ -74,12 +74,56 @@ function Do-Job($j) {
   Log "$($j.app): still there after try $($n + 1) of 3."; if ($n -ge 2) { Tell $j.id 'failed' }; $false
 }
 
+# ---------- Updating ----------
+# Where the maker keeps the newest version, who must have signed it, and how to install it quietly. Nothing else can be updated
+function Get-Source($a) {
+  $msi = '/i "{0}" /qn /norestart'
+  if ($a.name -eq 'Google Chrome') { return @{ url = 'https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi'; by = 'Google LLC'; args = $msi } }
+  if ($a.name -cmatch '^Mozilla Firefox \((x64|x86) ([a-zA-Z-]{2,10})\)$') { $os = if ($matches[1] -eq 'x64') { 'win64' } else { 'win' }; return @{ url = "https://download.mozilla.org/?product=firefox-latest-ssl&os=$os&lang=$($matches[2])"; by = 'Mozilla Corporation'; args = '/S'; busy = 'firefox' } }
+  if ($a.name -match '^Zoom Workplace( \((64-bit|x64)\))?$') { $q = if ($a.wow) { '' } else { '?archType=x64' }; return @{ url = "https://zoom.us/client/latest/ZoomInstallerFull.msi$q"; by = 'Zoom Communications, Inc.'; args = $msi; busy = 'Zoom' } }
+  if ($a.name -match '^Microsoft (Windows Desktop Runtime|\.NET (Runtime|Host|Host FX Resolver)) - (8|9|10)\.0\.\d+ \(x64\)$') { return @{ url = "https://aka.ms/dotnet/$($matches[3]).0/windowsdesktop-runtime-win-x64.exe"; by = 'Microsoft Corporation'; args = '/install /quiet /norestart' } }
+  if ($a.name -match '^Microsoft Edge( WebView2 Runtime)?$') { return @{ edge = $true } }
+}
+# Signed by exactly that maker, and Windows trusts the signature
+function Is-SignedBy($f, $by) { $s = Get-AuthenticodeSignature -FilePath $f; if ("$($s.Status)" -ne 'Valid') { return $false }; $o = [regex]::Match($s.SignerCertificate.Subject, '(?:^|, )O=("([^"]+)"|([^,]+))'); ($o.Groups[2].Value + $o.Groups[3].Value) -eq $by }
+function Get-File($u, $f) { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072; (New-Object Net.WebClient).DownloadFile($u, $f) }
+function Run-Wait($exe, $arg) { $p = Start-Process -FilePath $exe -ArgumentList $arg -WindowStyle Hidden -PassThru; [void]$p.Handle; if (-not $p.WaitForExit(1200000)) { $p.Kill(); return -1 }; $p.ExitCode }
+function Do-Update($j) {
+  $a = Get-Installed | Where-Object { $_.name -eq $j.app } | Select-Object -First 1; $n = Tries $j.id
+  if (-not $a) { if ($n -gt 0) { Tell $j.id 'ok' } else { Log "$($j.app): not installed for the whole computer."; Tell $j.id 'manual' }; return $false }
+  $s = Get-Source $a; if (-not $s) { Log "$($j.app): no known way to update it."; Tell $j.id 'manual'; return $false }
+  if ($n -ge 3) { Tell $j.id 'failed'; return $false }
+  # A program that can't be replaced while someone uses it waits for the next hour. That isn't counted as a try
+  if ($s.busy -and (Get-Process $s.busy -ErrorAction SilentlyContinue)) { Log "$($j.app): in use, trying again in an hour."; return $false }
+  Set-Tries $j.id ($n + 1); $ok = $false; $f = $null
+  try {
+    if ($s.edge) {
+      # Edge has its own updater, already on the computer
+      $x = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe'; Log "$($j.app): asking its own updater (now $($a.ver))."
+      Start-Process $x '/ua /installsource scheduler' -WindowStyle Hidden
+      for ($i = 0; $i -lt 60 -and -not $ok; $i++) { Start-Sleep -Seconds $Pause; $ok = [bool](Get-Installed | Where-Object { $_.name -eq $j.app -and $_.ver -ne $a.ver }) }
+    } else {
+      # A folder that only Windows itself and administrators can write to
+      $d = Join-Path $env:SystemRoot 'System32\config\systemprofile\AppData\Local\ZCL'; if (-not (Test-Path $d)) { [void](New-Item $d -ItemType Directory -Force) }
+      $m = $s.args -like '/i*'; $f = Join-Path $d ($j.id + $(if ($m) { '.msi' } else { '.exe' })); Log "$($j.app): downloading (now $($a.ver))."; Get-File $s.url $f
+      if (-not (Is-SignedBy $f $s.by)) { Log "$($j.app): the file is not signed by $($s.by). It was not opened." }
+      else {
+        $c = if ($m) { Run-Wait "$env:SystemRoot\System32\msiexec.exe" ($s.args -f $f) } else { Run-Wait $f $s.args }
+        $ok = 0, 1638, 1641, 3010 -contains $c; Log "$($j.app): the installer ended with $c."
+      }
+    }
+  } catch { Log "$($j.app): $($_.Exception.Message)" } finally { if ($f -and (Test-Path $f)) { Remove-Item $f -Force -ErrorAction SilentlyContinue } }
+  if ($ok) { Log "$($j.app): updated."; Tell $j.id 'ok'; return $true }
+  Log "$($j.app): not updated after try $($n + 1) of 3."; if ($n -ge 2) { Tell $j.id 'failed' }; $false
+}
+$Pause = 10
+
 if ($Dir -eq 'test') { return }
 try {
   if (Is-Server) { exit 0 }
   $Server = (Get-Content (Join-Path $Dir 'zcl-apps-server.txt') | Select-Object -First 1).Trim()
   $jobs = @(Read-Jobs (Get-Bytes "$Server/list") ([IO.File]::ReadAllText((Join-Path $Dir 'zcl-apps-key.xml'))) @($env:COMPUTERNAME, [Net.Dns]::GetHostName()) (Unix-Now))
-  $done = $false; foreach ($j in $jobs) { if ($j) { if (Do-Job $j) { $done = $true } } }
+  $done = $false; foreach ($j in $jobs) { if ($j) { if ($(if ($j.update) { Do-Update $j } else { Do-Job $j })) { $done = $true } } }
   # Tell GLPI at once, so it leaves the list in the Command Centre
   $g = "$env:ProgramFiles\GLPI-Agent\glpi-agent.bat"; if ($done -and (Test-Path $g)) { Start-Process $g '--force' -WindowStyle Hidden -Wait }
 } catch { Log $_.Exception.Message; exit 1 }
