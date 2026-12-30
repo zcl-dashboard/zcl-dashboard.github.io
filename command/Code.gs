@@ -61,7 +61,7 @@ function doPost(e) {
     const A = { data: () => data_(me), newTicket: () => newTicket_(me, b.t || {}), ticket: () => ticket_(me, b),
       saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me),
       setDep: () => setDep_(me, b.dep), setLogin: () => setLogin_(me, b), adKey: () => adKey_(me), adShow: () => adShow_(me, b.on),
-      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b), alerts: () => alerts_(me, b), alertTest: () => alertTest_(me) };
+      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b), alerts: () => alerts_(me, b), alertTest: () => alertTest_(me), audit: () => audit_(me, b) };
     return out_(Object.prototype.hasOwnProperty.call(A, b.action) ? A[b.action]() : { ok: false, error: "Unknown action." });
   } catch (err) { console.error(err); return out_({ ok: false, error: "Something went wrong. Try again in a moment." });
   } finally { try { lock.releaseLock(); } catch (x) {} }
@@ -339,7 +339,7 @@ function push_(b) {
     const sum = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(l), Utilities.Charset.UTF_8));
     if (sum !== p.getProperty("appsSum")) { fill_("Apps", P_COLS, l); appsGone_(l); p.setProperty("appsSum", sum); }
   }
-  if (Array.isArray(b.others)) fill_("Other devices", O_COLS, b.others.slice(0, 400).map(o => ({ IP: clean_(o.ip, 45), MAC: clean_(o.mac, 20), Maker: clean_(o.maker, 60), "Private card": o.private === true ? "yes" : "", "Seen by": o.how === "lan" ? "lan" : "internet" })).filter(o => o.IP || o.MAC)); hist_(p, now, devs, b); flaps_(drops, by, now); { const q = Number(p.getProperty("silentFrom")) || 0; if (q) { p.deleteProperty("silentFrom"); note_("silent", "The office server is sending again. It was silent from " + hm_(q) + " to " + hm_(now) + "."); } } p.setProperty("pushAt", String(now)); p.setProperty("remover", b.remover === true ? "1" : ""); flush_();
+  if (Array.isArray(b.others)) fill_("Other devices", O_COLS, b.others.slice(0, 400).map(o => ({ IP: clean_(o.ip, 45), MAC: clean_(o.mac, 20), Maker: clean_(o.maker, 60), "Private card": o.private === true ? "yes" : "", "Seen by": o.how === "lan" ? "lan" : "internet" })).filter(o => o.IP || o.MAC)); hist_(p, now, devs, b); auditPush_(p, now, b); flaps_(drops, by, now); { const q = Number(p.getProperty("silentFrom")) || 0; if (q) { p.deleteProperty("silentFrom"); note_("silent", "The office server is sending again. It was silent from " + hm_(q) + " to " + hm_(now) + "."); } } p.setProperty("pushAt", String(now)); p.setProperty("remover", b.remover === true ? "1" : ""); flush_();
   return { ok: true, remove: b.remover === true ? removals_(b.results || {}) : [] };
 }
 /* ---------- Computers on file ----------

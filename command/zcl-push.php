@@ -54,6 +54,7 @@ function collect(): array {
     if (isset($out['computers'])) usedNet($out['computers']);
     try { $out['stats'] = stats($db, $devices); } catch (Throwable $x) { fwrite(STDERR, 'Traffic and CPU left out: ' . $x->getMessage() . "\n"); }
     try { $out['others'] = others($db, $devices, $out['computers'] ?? []); } catch (Throwable $x) { fwrite(STDERR, 'Other machines left out: ' . $x->getMessage() . "\n"); }
+    try { $out['log'] = netLog($db); } catch (Throwable $x) { fwrite(STDERR, 'Outage history left out: ' . $x->getMessage() . "\n"); }
     return $out;
 }
 
@@ -90,6 +91,39 @@ function others(PDO $db, array $devices, array $computers): array {
     return $list;
 }
 
+/* LibreNMS's own record of every time a device stopped replying and came back, and every restart, since each device was added
+   (kept for about 400 days), for the Command Centre's audit report. Only the device, its name, the times and LibreNMS's short
+   restart note leave the server. Newer LibreNMS keeps outages in device_outages; older ones only in the event log, which is read instead. */
+function netLog(PDO $db): array {
+    $since = time() - 400 * 86400; $names = []; $added = [];
+    foreach ($db->query("SELECT device_id AS id, COALESCE(NULLIF(display,''), NULLIF(sysName,''), hostname) AS name, hostname, UNIX_TIMESTAMP(inserted) AS added FROM devices") as $r) {
+        $names[(int) $r['id']] = str_contains((string) $r['name'], '{{') ? $r['hostname'] : $r['name'];
+        if ($r['added']) $added[(int) $r['id']] = (int) $r['added'];
+    }
+    $nm = fn ($id) => mb_substr((string) ($names[$id] ?? "Device $id"), 0, 60);
+    $out = [];
+    try {
+        foreach ($db->query("SELECT device_id, going_down, up_again FROM device_outages WHERE going_down >= $since OR up_again IS NULL OR up_again >= $since ORDER BY going_down DESC LIMIT 3000") as $r)
+            $out[] = [(int) $r['device_id'], $nm((int) $r['device_id']), (int) $r['going_down'], (int) ($r['up_again'] ?? 0)];
+        $from = 'outages';
+    } catch (PDOException $x) {
+        // Older LibreNMS: pair "status changed to Down" with the next "to Up" for the same device
+        $open = [];
+        foreach ($db->query("SELECT device_id, UNIX_TIMESTAMP(datetime) AS t, message FROM eventlog WHERE datetime >= FROM_UNIXTIME($since) AND message LIKE 'Device status changed to %' ORDER BY datetime, event_id LIMIT 20000") as $r) {
+            $d = (int) $r['device_id'];
+            if (stripos($r['message'], 'changed to Down') !== false) { $open[$d] ??= (int) $r['t']; }
+            elseif (isset($open[$d])) { $out[] = [$d, $nm($d), $open[$d], (int) $r['t']]; unset($open[$d]); }
+        }
+        foreach ($open as $d => $t) $out[] = [$d, $nm($d), $t, 0];
+        usort($out, fn ($a, $b) => $b[2] <=> $a[2]); $out = array_slice($out, 0, 3000);
+        $from = 'events';
+    }
+    $boot = [];
+    foreach ($db->query("SELECT device_id, UNIX_TIMESTAMP(datetime) AS t, message FROM eventlog WHERE type = 'reboot' AND datetime >= FROM_UNIXTIME($since) ORDER BY datetime DESC LIMIT 500") as $r)
+        $boot[] = [(int) $r['device_id'], $nm((int) $r['device_id']), (int) $r['t'], mb_substr(preg_replace('/\s+/', ' ', (string) $r['message']), 0, 80)];
+    return ['outages' => $out, 'reboots' => $boot, 'added' => (object) $added, 'from' => $from];
+}
+
 /* Firewall readings for the 24-hour graphs: the firewall's CPU and the traffic on its internet port (LibreNMS's own 5-minute averages).
    The port named WAN or internet wins; otherwise the firewall's busiest port. Only three numbers leave the server. */
 function stats(PDO $db, array $devices): array {
@@ -101,7 +135,7 @@ function stats(PDO $db, array $devices): array {
     $p = $db->query("SELECT port_id AS id, device_id AS dev, ifInOctets_rate AS i, ifOutOctets_rate AS o FROM ports WHERE device_id IN ($in) AND deleted = 0 AND disabled = 0 AND `ignore` = 0 AND ifOperStatus = 'up'
         ORDER BY (CONCAT_WS(' ', ifName, ifAlias, ifDescr) REGEXP 'wan|internet|isp') DESC, (COALESCE(ifInOctets_rate, 0) + COALESCE(ifOutOctets_rate, 0)) DESC LIMIT 1")->fetch();
     if ($p) { $out['down'] = round((float) $p['i'] * 8 / 1e6, 2); $out['up'] = round((float) $p['o'] * 8 / 1e6, 2); } // megabits per second
-    // The last 24 hours from LibreNMS's own history files, so the graphs start full. The Command Centre uses it once and ignores it after.
+    // The last 7 days from LibreNMS's own history files (its 5-minute averages are kept that long), so the graphs and the audit report start full. The Command Centre uses what it doesn't have yet and ignores the rest.
     try { $out['back'] = back($db, $fw, $p ?: null); } catch (Throwable $x) { fwrite(STDERR, '24-hour history left out: ' . $x->getMessage() . "\n"); }
     if (empty($out['back'])) unset($out['back']);
     return $out;
@@ -109,7 +143,7 @@ function stats(PDO $db, array $devices): array {
 
 /* Reads LibreNMS's history files for the firewall (read-only, with rrdtool): traffic on the same port as above and the CPU,
    averaged into 15-minute steps. Each step: [minutes since 1970, down Mbps x10, up Mbps x10, CPU %], -1 where there is no reading. */
-function rrd(string $file, int $hours = 24): array {
+function rrd(string $file, int $hours = 168): array {
     if (!is_file($file)) return [];
     $o = (string) shell_exec('rrdtool fetch ' . escapeshellarg($file) . ' AVERAGE -r 300 -s -' . $hours . 'h -e now 2>/dev/null');
     $rows = [];
@@ -128,7 +162,7 @@ function back(PDO $db, array $fw, ?array $port): array {
     }
     ksort($b); $out = [];
     foreach ($b as $k => $x) $out[] = [$k * 15, $x[1] ? (int) round($x[0] / $x[1] * 8 / 1e5) : -1, $x[3] ? (int) round($x[2] / $x[3] * 8 / 1e5) : -1, $x[5] ? (int) round($x[4] / $x[5]) : -1];
-    return array_slice($out, -96);
+    return array_slice($out, -672); // 7 days: the 24-hour graphs use the last 96, the audit report keeps all of them
 }
 
 function computers(PDO $db): array {
