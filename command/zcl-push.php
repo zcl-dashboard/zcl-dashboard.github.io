@@ -53,7 +53,41 @@ function collect(): array {
     if (is_dir(getenv('ZCL_DAYS') ?: DAYS)) try { $out['usage'] = usage($db, $devices); } catch (Throwable $x) { fwrite(STDERR, 'Usage left out: ' . $x->getMessage() . "\n"); }
     if (isset($out['computers'])) usedNet($out['computers']);
     try { $out['stats'] = stats($db, $devices); } catch (Throwable $x) { fwrite(STDERR, 'Traffic and CPU left out: ' . $x->getMessage() . "\n"); }
+    try { $out['others'] = others($db, $devices, $out['computers'] ?? []); } catch (Throwable $x) { fwrite(STDERR, 'Other machines left out: ' . $x->getMessage() . "\n"); }
     return $out;
+}
+
+/* Every other machine on the network right now, for the Command Centre map: cameras, phones, printers and anything GLPI and LibreNMS don't know.
+   Two ways in: it answered the knock on the office network (address and network card), or it used the internet through the Check Point
+   in the last 15 minutes (address only, which also catches phones on the Wi-Fi). The maker comes from the network card's first half,
+   looked up in LibreNMS's own list of makers. Only address, network card, maker and how it was seen leave the server. */
+function others(PDO $db, array $devices, array $computers): array {
+    $known = [];
+    foreach ($GLOBALS['pcNet'] ?? [] as $rs) foreach ($rs as $r) { if ($r['mac']) $known[strtolower($r['mac'])] = 1; $known['ip ' . $r['ip']] = 1; }
+    foreach ($computers as $c) if (!empty($c['ip'])) $known['ip ' . $c['ip']] = 1;
+    foreach ($devices as $d) if (!empty($d['ip'])) $known['ip ' . $d['ip']] = 1;
+    $list = [];
+    foreach ($GLOBALS['neigh'] ?? [] as $mac => $ip) if (!isset($known[$mac]) && !isset($known["ip $ip"])) $list[$mac] = ['ip' => $ip, 'mac' => $mac, 'how' => 'lan'];
+    $since = time() - 900; $seenIp = array_column($list, 'ip', 'ip');
+    foreach ($GLOBALS['lastUse'] ?? [] as $k => $t) {
+        if ($t < $since || isset($known[$k])) continue;
+        if (str_starts_with($k, 'ip ')) { $ip = substr($k, 3); if (!isset($seenIp[$ip]) && !isset($known["ip $ip"])) { $list[$k] = ['ip' => $ip, 'mac' => '', 'how' => 'internet']; $seenIp[$ip] = 1; } }
+        elseif (preg_match('/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/', $k) && !isset($list[$k])) $list[$k] = ['ip' => '', 'mac' => $k, 'how' => 'internet'];
+    }
+    $list = array_slice(array_values($list), 0, 400);
+    $pre = array_values(array_unique(array_filter(array_map(fn ($o) => $o['mac'] ? str_replace(':', '', substr($o['mac'], 0, 8)) : '', $list))));
+    $maker = [];
+    if ($pre) try {
+        $st = $db->prepare('SELECT LOWER(REPLACE(REPLACE(oui, ":", ""), "-", "")) AS o, vendor FROM vendor_ouis WHERE LOWER(REPLACE(REPLACE(oui, ":", ""), "-", "")) IN (' . implode(',', array_fill(0, count($pre), '?')) . ')');
+        $st->execute($pre); foreach ($st as $r) $maker[$r['o']] = $r['vendor'];
+    } catch (PDOException $x) {} // older LibreNMS without the makers list: makers stay blank
+    foreach ($list as &$o) {
+        $o['maker'] = $o['mac'] ? mb_substr((string) ($maker[str_replace(':', '', substr($o['mac'], 0, 8))] ?? ''), 0, 60) : '';
+        // A network card whose second digit is 2, 6, A or E is a made-up one: phones and tablets use those on Wi-Fi
+        $o['private'] = $o['mac'] !== '' && in_array($o['mac'][1], ['2', '6', 'a', 'e'], true);
+    }
+    unset($o);
+    return $list;
 }
 
 /* Firewall readings for the 24-hour graphs: the firewall's CPU and the traffic on its internet port (LibreNMS's own 5-minute averages).
@@ -125,7 +159,10 @@ function here(array &$list, array $all): void {
     if ($ips) sleep((int) (getenv('ZCL_WAIT') ?: 8)); // a remembered address is checked again only after about 5 seconds
     $ok = [];
     $t = getenv('ZCL_NEIGH') ? (string) @file_get_contents(getenv('ZCL_NEIGH')) : (string) shell_exec('ip -4 neigh show 2>/dev/null');
-    foreach (explode("\n", $t) as $l) if (preg_match('/ lladdr (([0-9a-f]{2}:){5}[0-9a-f]{2}) .*\b(REACHABLE|PERMANENT)\b/i', $l, $m)) $ok[strtolower($m[1])] = 1;
+    foreach (explode("\n", $t) as $l) if (preg_match('/ lladdr (([0-9a-f]{2}:){5}[0-9a-f]{2}) .*\b(REACHABLE|PERMANENT)\b/i', $l, $m)) {
+        $ok[strtolower($m[1])] = 1;
+        if (preg_match('/^(\d+\.\d+\.\d+\.\d+) /', $l, $q)) $GLOBALS['neigh'][strtolower($m[1])] = $q[1]; // for the other machines on the map
+    }
     foreach ($list as &$c) { $c['here'] = false; foreach ($all[$c['id']] ?? [] as $r) if ($r['mac'] && isset($ok[strtolower($r['mac'])])) $c['here'] = true; }
     $GLOBALS['hereChecked'] = true;
 }
