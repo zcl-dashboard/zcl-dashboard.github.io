@@ -336,8 +336,52 @@ function writeJobs(array $jobs, array $computers): void {
         if ($pc === '' || $app === '' || !preg_match('/^[0-9a-f-]{36}$/', $j['id'] ?? '') || preg_match('/[\t\r\n]/', $pc . $app)) continue;
         $t .= "\n{$j['id']}\t$pc\t$app";
     }
+    signed('list', $t);
+}
+function signed(string $name, string $t): void {
     if (!openssl_sign($t, $sig, (string) file_get_contents(getenv('ZCL_SIGN') ?: SIGN_KEY), OPENSSL_ALGO_SHA256)) throw new RuntimeException('could not sign the list');
-    $f = jobDir() . '/list'; file_put_contents("$f.new", base64_encode($sig) . "\n" . $t); chmod("$f.new", 0640); rename("$f.new", $f);
+    $f = jobDir() . "/$name"; file_put_contents("$f.new", base64_encode($sig) . "\n" . $t); chmod("$f.new", 0640); rename("$f.new", $f);
+}
+
+/* ---------- Windows updates ----------
+   Each computer reports what it is missing about once a day (zcl-patch.ps1). The last report per computer and the last word per
+   approval are kept in patches.json, and only new lines of the log are read each time. */
+function patchReport(string $packed): ?array {
+    $t = @gzinflate((string) base64_decode(strtr($packed, '-_', '+/')), 100000);
+    if (!$t || !mb_check_encoding($t, 'UTF-8')) return null;
+    $l = explode("\n", $t); $h = explode("\t", $l[0]);
+    if (count($h) !== 8 || $h[0] !== 'v1' || !preg_match('/^[\w-]{1,63}$/', $h[1])) return null;
+    $miss = [];
+    foreach (array_slice($l, 1, 60) as $r) { $f = explode("\t", $r); if (count($f) === 5 && preg_match('/^KB\d{5,8}$/', $f[0]) && in_array($f[1], ['security', 'critical', 'other'], true)) $miss[] = [$f[0], $f[1], (int) $f[2], (int) $f[3], mb_substr($f[4], 0, 110)]; }
+    return ['pc' => strtoupper($h[1]), 'os' => $h[3], 'build' => $h[4], 'last' => (int) $h[5], 'boot' => $h[6] === '1', 'err' => $h[7], 'miss' => $miss];
+}
+function patches(): array {
+    $d = jobDir(); $log = "$d/patches.log"; $f = "$d/patches.json";
+    $s = json_decode((string) @file_get_contents($f), true) ?: ['off' => 0, 'pcs' => [], 'res' => []];
+    clearstatcache(); $size = (int) @filesize($log); if ($size < $s['off']) $s['off'] = 0; // the log was started afresh
+    if ($size > $s['off'] && ($h = @fopen($log, 'r'))) {
+        fseek($h, $s['off']);
+        while (($l = fgets($h)) !== false) {
+            if (!str_ends_with($l, "\n")) break; // half a line: next time
+            $s['off'] += strlen($l);
+            if (preg_match('~^(\S+) /u/([\w-]+)$~', trim($l), $m)) { if ($r = patchReport($m[2])) $s['pcs'][$r['pc']] = ['at' => (int) strtotime($m[1])] + $r; }
+            elseif (preg_match('~^\S+ /p/([0-9a-f-]{36})/(ok|restart|failed|none)$~', trim($l), $m)) { unset($s['res'][$m[1]]); $s['res'][$m[1]] = $m[2]; }
+        }
+        fclose($h);
+        $s['pcs'] = array_filter($s['pcs'], fn ($r) => $r['at'] > time() - 180 * 86400); $s['res'] = array_slice($s['res'], -2000, null, true);
+        file_put_contents("$f.new", json_encode($s)); rename("$f.new", $f);
+    }
+    return ['pcs' => array_values($s['pcs']), 'res' => (object) $s['res']];
+}
+function writePatches(array $jobs, array $computers): void {
+    $names = []; foreach ($computers as $c) $names[$c['id']] = $c['name'];
+    $t = "zcl-patch\t" . time();
+    foreach (array_slice($jobs, 0, 3000) as $j) {
+        $pc = $names[$j['pc'] ?? 0] ?? '';
+        if ($pc === '' || preg_match('/[\t\r\n]/', $pc) || !preg_match('/^KB\d{5,8}$/', $j['kb'] ?? '') || !preg_match('/^[0-9a-f-]{36}$/', $j['id'] ?? '')) continue;
+        $t .= "\n{$j['id']}\t$pc\t{$j['kb']}";
+    }
+    signed('patches', $t);
 }
 
 // Lets the LibreNMS database user read (never change) the GLPI tables listed above
@@ -390,7 +434,9 @@ date_default_timezone_set(trim((string) @file_get_contents('/etc/timezone')) ?: 
 $key = trim((string) @file_get_contents(getenv('ZCL_KEY') ?: KEY_FILE)) ?: stop('No connection key yet. Run it with --setup.');
 $data = collect();
 $remover = is_dir(jobDir()); if ($remover) $data += ['remover' => true, 'results' => (object) jobResults()];
+if ($remover && is_file(jobDir() . '/patches.log')) try { $data['patches'] = patches(); } catch (Throwable $x) { fwrite(STDERR, 'Windows updates left out: ' . $x->getMessage() . "\n"); }
 $r = send(['action' => 'push', 'key' => $key] + $data);
 if (empty($r['ok'])) stop('Refused: ' . ($r['error'] ?? '?'));
 if ($remover && isset($r['remove'], $data['computers'])) try { writeJobs($r['remove'], $data['computers']); } catch (Throwable $x) { fwrite(STDERR, 'App removals left out: ' . $x->getMessage() . "\n"); }
+if (isset($data['patches'], $data['computers'])) try { writePatches($r['patch'] ?? [], $data['computers']); } catch (Throwable $x) { fwrite(STDERR, 'Approved updates left out: ' . $x->getMessage() . "\n"); }
 echo 'Sent ' . count($data['devices']) . ' devices and ' . count($data['alerts']) . ' alerts' . (isset($data['computers']) ? ', and ' . count($data['computers']) . ' computers (' . count(array_filter(array_column($data['computers'], 'here'))) . ' on the network now)' : '') . (isset($data['apps']) ? ', ' . count($data['apps']) . ' apps' : '') . (isset($data['usage']) ? '. Internet use of ' . count($data['usage']['list']) . ' machines' : '') . ".\n";
