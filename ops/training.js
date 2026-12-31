@@ -333,6 +333,7 @@
       case "assign": {
         const x = p.order || {}; if (me.role === "viewer" || me.role === "operator") return err("You can't create orders.");
         if (["CFS", "ICD"].indexOf(x.terminal) < 0) return err("Pick CFS or ICD for this order.");
+        if (!ops(x.operator).length) return err("Tick at least one operator.");
         const ck = find(x.clerk), only = ck && { Ground: "Forklift", Machine: "Reach stacker" }[ck.kind], other = only && ops(x.equipment).find(e => ["Forklift", "Reach stacker"].includes(e) && e !== only);
         if (other) return err(ck.name + " is a " + ck.kind.toLowerCase() + " tally clerk and handles " + only.toLowerCase() + "s only. Pick another clerk for the " + other.toLowerCase() + ", or make two orders.");
         const id = "TRN-" + String(++db.seq).padStart(3, "0");

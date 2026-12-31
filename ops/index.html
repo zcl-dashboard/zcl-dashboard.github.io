@@ -410,7 +410,7 @@
       </div>
       <label>Machines <small class="muted">(tick one or more)</small></label>
       <div id="oEquip" class="ticks"></div>
-      <label>Operators <small class="muted">(optional — tick one or more, or let the clerk choose)</small></label>
+      <label>Operators <small class="muted">(tick one or more; they see the order on their phones)</small></label>
       <div id="oOperator" class="ticks"></div>
       <label>Truck / wagon ref (optional)</label>
       <input id="oTruck" placeholder="e.g. T123 ABC">
@@ -704,7 +704,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-31a"></script>
+<script src="training.js?v=2026-12-31b"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1871,9 +1871,8 @@ function paintOperatorPicker() {
   const clerk = $("oClerk").value;
   const crew = fit(clerk ? crewPlusFree(clerk) : serverUsers.filter(u => u.active && u.role === "operator")).filter(u => fitsClerk(clerk, u.kind));
   $("oOperator").innerHTML = !clerk ? `<p class="muted" style="margin:6px 0">Pick the clerk first.</p>`
-    : crew.length ? crew.map(u => tickBox("oO", u.name, esc(u.name) + tag(u), keep.has(u.name))).join("") +
-      `<small class="muted">None ticked = ${esc(clerk)} chooses from his crew.</small>`
-    : `<p class="muted" style="margin:6px 0">No ${types.length === 1 && OP_KINDS[types[0]] ? OP_KINDS[types[0]] + "s" : "operators"} in ${esc(clerk)}'s crew — set crews in 👥 Team. ${esc(clerk)} can still start the order once he has some.</p>`;
+    : crew.length ? crew.map(u => tickBox("oO", u.name, esc(u.name) + tag(u), keep.has(u.name))).join("")
+    : `<p class="muted" style="margin:6px 0">No ${types.length === 1 && OP_KINDS[types[0]] ? OP_KINDS[types[0]] + "s" : "operators"} in ${esc(clerk)}'s crew — an order needs one. Set the crew in 👥 Team, or pick another clerk.</p>`;
 }
 // ---- Crews: tick the operators who work under a clerk ----
 function paintCrewClerks() {
@@ -2176,6 +2175,7 @@ async function assignOrder() {
   if (!order.terminal) return $("oErr").textContent = "Pick CFS or ICD for this order.";
   if (!ms.length) return $("oErr").textContent = "Tick at least one machine.";
   if (me.role !== "clerk" && !order.clerk) return $("oErr").textContent = "Pick the clerk for this order.";
+  if (!ops.length) return $("oErr").textContent = "Tick at least one operator. Without one, no operator sees the order.";
   if (!draft.length) return $("oErr").textContent = "Add at least one container.";
   $("oErr").textContent = "Assigning…";
   try {
@@ -3455,7 +3455,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31a";
+const APP_VERSION = "2026-12-31b";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
