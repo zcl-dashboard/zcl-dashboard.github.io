@@ -54,7 +54,7 @@
   .st.Available { background: #10351f; color: var(--go); } .st.Inuse { background: #13304d; color: var(--pend, #8cc4ff); }
   .st.Breakdown { background: #3a1214; color: var(--stop); } .st.Service { background: #3b2d0c; color: var(--brand); }
   textarea.ta { width: 100%; box-sizing: border-box; padding: 12px; font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; }
-  .ctr { border: 1px solid var(--go); border-left-width: 5px; border-radius: 10px; padding: 14px; margin-top: 12px; } .ctr.off { border-color: var(--stop); }
+  .ctr { border: 1px solid var(--go); border-left-width: 5px; border-radius: 10px; padding: 14px; margin-top: 12px; } .ctr.off { border-color: var(--stop); } .ctr.wait { border-color: var(--wait); }
   .undo { background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; padding: 10px 0 0; cursor: pointer; } button.plan:disabled { opacity: .45; }
   .plan { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left;
     padding: 14px; margin-top: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 16px; }
@@ -329,22 +329,36 @@
     <!-- A tally clerk's or supervisor's own target -->
     <div data-tabs="orders"><div class="card hidden" id="myTgC"></div></div>
 
-    <!-- ICD / CFS OFFICERS: they record containers in and out and papers, then send the day's work;
-         the Operations Manager and supervisors approve it. Rules are in officers.js -->
+    <!-- ICD / CFS OFFICERS: on their own inside Work Orders. They write the plan for the day and send it, the Operations
+         Manager or a supervisor approves it. They also record containers and papers. Rules are in officers.js -->
     <div class="card" data-tabs="officers">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b id="ofTitle">🏢 ICD and CFS</b><button class="chip" onclick="renderOfficers()">↻ Refresh</button></div>
       <div id="ofStats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px"></div>
       <div class="err" id="ofLoad"></div>
     </div>
     <div class="card of-judge" data-tabs="officers">
-      <b id="ofJudgeT">Day's work to approve</b><br><small class="muted">One approval is enough, from the Operations Manager or a supervisor.</small>
+      <b id="ofJudgeT">Plans to approve</b><br><small class="muted">One approval is enough, from the Operations Manager or a supervisor.</small>
       <div id="ofJudge"></div>
+    </div>
+    <div class="card of-edit" data-tabs="officers" id="ofPlanCard" style="border-left:5px solid var(--brand)">
+      <b>📝 My plan for the day</b>
+      <div class="chips" id="ofPlanDays" style="margin-top:10px"></div>
+      <div id="ofPlans"></div>
+      <div id="ofWrite">
+        <div id="ofPlSideBox"><label>ICD or CFS</label><div class="chips" id="ofPlSideChips"></div></div>
+        <label id="ofPlanL">What will you do? One task per line</label>
+        <textarea id="ofPlan" class="ta" rows="6" placeholder="Receive 10 empties for GFS&#10;Release Reload, 5 containers&#10;Stock count, block C" oninput="ofKeep()"></textarea>
+        <label>Note (optional)</label><input id="ofPlanNote" maxlength="300" oninput="ofKeep()">
+        <div class="err" id="ofPlanErr"></div>
+        <button class="big go" id="ofPlanSend" onclick="ofSendPlan()"></button>
+        <button class="chip hidden" id="ofPlanStop" style="margin-top:8px" onclick="ofEditing = ''; ofWriting = false; paintOfPlans()">Cancel</button>
+      </div>
+      <button class="chip hidden" id="ofMore" style="margin-top:12px" onclick="ofWriting = true; paintOfPlans(); $('ofPlan').focus()">+ Plan more work for this day</button>
     </div>
     <div class="card of-edit" data-tabs="officers" id="ofMove">
       <b>+ Record containers</b>
       <div class="chips" id="ofTypeChips" style="margin-top:10px"></div>
       <div id="ofSideBox"><label>ICD or CFS</label><div class="chips" id="ofSideChips"></div></div>
-      <label>Work order <small class="muted">(optional, fills in the containers)</small></label><select id="ofOrder" onchange="ofPickOrder()"></select>
       <label>Container numbers <small class="muted">(paste a whole list if you have one)</small></label>
       <textarea id="ofNos" class="ta" rows="2" autocapitalize="characters" placeholder="e.g. MSCU1234567, CMAU7654321" oninput="ofCount()"></textarea>
       <small id="ofFound" class="muted"></small>
@@ -355,15 +369,7 @@
       <label>Note (optional)</label><input id="ofNote" maxlength="200">
       <div class="err" id="ofErr"></div>
       <button class="big go" id="ofSave" onclick="ofRecord()"></button>
-    </div>
-    <div class="card of-edit" data-tabs="officers" id="ofDayCard" style="border-left:5px solid var(--brand)">
-      <b>📤 My work of the day</b>
-      <label>Day</label><select id="ofDay" onchange="paintOfDay()"></select>
-      <div id="ofDayList"></div>
-      <div id="ofSendBox"><label>Note for the manager (optional)</label><input id="ofDayNote" maxlength="300">
-        <button class="big go" id="ofSend" onclick="ofSendDay()"></button></div>
-      <div class="err" id="ofDayErr"></div>
-      <div id="ofSent"></div>
+      <details id="ofTodayBox" style="margin-top:12px"><summary style="cursor:pointer" id="ofTodayT"></summary><div id="ofToday"></div><div class="err" id="ofTodayErr"></div></details>
     </div>
     <div class="card" data-tabs="officers">
       <b>📄 Papers and release</b>
@@ -380,10 +386,6 @@
       <b id="ofYardT">📦 In the yard now</b>
       <input id="ofFind" style="margin-top:10px" placeholder="Search container, customer or truck" oninput="paintOfYard()">
       <div id="ofYard" style="max-height:460px;overflow-y:auto"></div>
-    </div>
-    <div class="card" data-tabs="officers">
-      <b>📋 Work orders</b> <small class="muted">· open ones, and those of the last 7 days</small>
-      <div id="ofOrders"></div>
     </div>
 
     <!-- TRANSPORT: the Transport Manager gives assignments to truck drivers; Operations Manager and supervisors look -->
@@ -462,7 +464,7 @@
       <b>New order</b>
       <label>Customer</label>
       <select id="oCustomer"></select>
-      <details id="custAdd" style="margin-top:8px">
+      <details style="margin-top:8px">
         <summary class="muted" style="cursor:pointer">+ Add a new customer</summary>
         <input id="custName" placeholder="Customer name" style="margin-top:8px">
         <button class="chip" style="margin-top:8px" onclick="addCustomer()">Save customer</button>
@@ -796,8 +798,8 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="officers.js?v=2026-12-31j"></script>
-<script src="training.js?v=2026-12-31j"></script>
+<script src="officers.js?v=2026-12-31k"></script>
+<script src="training.js?v=2026-12-31k"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -914,7 +916,6 @@ async function fillLoginNames() {
 
 const TRANSPORT = "transport manager";
 const OFFICER = "officer", OFFICER_KINDS = { ICD: "ICD officer", CFS: "CFS officer", Both: "ICD and CFS officer" };
-const OFFICER_TABS = ["officers", "orders"];   // their own screen, and the orders of their side
 const isOfficer = () => store.get("session")?.role === OFFICER;
 const isBoss = r => r === "supervisor" || r === "admin";
 const isAdmin = () => store.get("session")?.role === "admin";
@@ -1930,8 +1931,7 @@ const taskSummary = list => {
 async function renderOrders() {
   chips($("oWhatChips"), ["Container", TRUCK], oWhat, v => { oWhat = v; bagsMode(); $("oNo").focus(); });
   chips($("oSizeChips"), SIZES, oSize, v => { oSize = v; bagsMode(); });
-  const terms = isOfficer() ? store.get("mySides", TERMINALS) : TERMINALS; if (terms.length === 1) oTerm = terms[0];
-  chips($("oTermChips"), terms, oTerm, v => oTerm = v);
+  chips($("oTermChips"), TERMINALS, oTerm, v => oTerm = v);
   bagsMode();
   chips($("oTaskChips"), TASKS, oTask, v => {
     oTask = v; otherBox("oTaskOther", v);
@@ -2577,7 +2577,7 @@ function approvalBox(x) {
       <button class="big go" style="margin:0;padding:12px" onclick="decide('${x.id}','${stage}','Approved')">✓ ${stage === "start" ? "Approve" : "Verify"}</button>
       <button class="big stop" style="margin:0;padding:12px" onclick="decide('${x.id}','${stage}','Declined')">✗ Decline</button>
     </div></div>`;
-  if (x.approval === "Declined" && x.status === "Assigned" && (isBoss(role) || role === OFFICER)) html += `<button class="chip" style="margin-top:10px" onclick="resubmit('${x.id}')">↩ Send back to the Operations Manager</button>`;
+  if (x.approval === "Declined" && x.status === "Assigned" && isBoss(role)) html += `<button class="chip" style="margin-top:10px" onclick="resubmit('${x.id}')">↩ Send back to the Operations Manager</button>`;
   return html;
 }
 // The buttons lock on the first tap, and the order moves to its new section as soon as the Sheet confirms
@@ -3462,29 +3462,28 @@ async function removeDriver(b) {
 let supTab = store.get("supTab", "orders");
 const onOrders = () => supTab === "orders" || supTab === "approvals";   // both show the same orders, arranged differently
 // ---- ICD and CFS officers ----
-let ofData = null, ofType = "In", ofSide = "", ofPSide = "", ofSize = SIZES[0], ofBusy = false;
+let ofData = null, ofType = "In", ofSide = "", ofPSide = "", ofSize = SIZES[0], ofBusy = false, ofPlSide = "", ofDay = "", ofEditing = "", ofWriting = false;
 const ofWhen = t => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " " + clock(t);
-const ofDayName = k => k === dayKey(Date.now()) ? "Today" : k === dayKey(Date.now() - 86400000) ? "Yesterday" : new Date(k + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
-const ofLocked = x => { const s = ofData.sheets.find(y => y.id === x.sheet); return x.sheet && (!s || s.status !== "Declined"); };
-const ofMine = () => ofData.log.filter(x => x.by === ofData.me);
+const ofDayName = k => k === dayKey(Date.now()) ? "Today" : k === dayKey(Date.now() + 86400000) ? "Tomorrow" : k === dayKey(Date.now() - 86400000) ? "Yesterday" : new Date(k + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 const ofIcon = { In: "⬇ In", Out: "⬆ Out", Papers: "📄 Papers", Release: "✓ Released" };
 async function renderOfficers() {
   try {
     const r = await api("officer", { do: "data" });
     if (!r.ok) { $("ofLoad").textContent = r.error === "Unknown action" ? "This is not switched on in the Sheet yet." : r.error; return; }
-    $("ofLoad").textContent = ""; ofData = r; if (isOfficer()) store.set("mySides", r.sides);
+    if (!r.plans) { $("ofLoad").textContent = "The daily plan is not switched on in the Sheet yet."; return; }
+    $("ofLoad").textContent = ""; ofData = r;
     paintOfficers();
   } catch { $("ofLoad").textContent = "No connection. This may be out of date."; }
 }
 function paintOfficers() {
-  const d = ofData, today = dayKey(Date.now()), one = d.sides.length === 1 ? d.sides[0] : "", n = ty => d.log.filter(x => x.type === ty && x.day === today).length;
+  const d = ofData, today = dayKey(Date.now()), one = d.sides.length === 1 ? d.sides[0] : "", n = ty => d.log.filter(x => x.type === ty && x.day === today).length, tasks = d.plans.filter(p => p.day === today && p.status === "Approved").flatMap(p => p.items);
   $("ofTitle").textContent = "🏢 " + (one || "ICD and CFS");
-  $("ofStats").innerHTML = (one ? [["In the yard now", d.yard.length]] : d.sides.map(s => ["In the " + s + " now", d.yard.filter(x => x.side === s).length]))
-    .concat([["In today", n("In")], ["Out today", n("Out")], ["Ready to release", d.papers.filter(p => p.status !== "Released" && Object.keys(PAPERS).every(k => p.have[k])).length], ["Open orders", d.orders.filter(o => o.open).length]]).map(([a, b]) => stat(a, b)).join("");
-  const wait = d.sheets.filter(s => s.status === "Pending").length;
+  $("ofStats").innerHTML = [["Today's plan done", tasks.length ? `${tasks.filter(x => x.done).length} / ${tasks.length}` : "—"]].concat(one ? [["In the yard now", d.yard.length]] : d.sides.map(s => ["In the " + s + " now", d.yard.filter(x => x.side === s).length]))
+    .concat([["In today", n("In")], ["Out today", n("Out")], ["Ready to release", d.papers.filter(p => p.status !== "Released" && Object.keys(PAPERS).every(k => p.have[k])).length]]).map(([a, b]) => stat(a, b)).join("");
+  const wait = d.plans.filter(s => s.status === "Pending").length;
   document.querySelector('#supTabs [data-tab="officers"]').textContent = "🏢 ICD / CFS" + (!isOfficer() && wait ? ` (${wait})` : "");
-  if (isOfficer()) { paintOfForm(); paintOfDays(); } else paintOfJudge();
-  paintOfPapers(); paintOfYard(); paintOfOrders();
+  if (isOfficer()) { paintOfForm(); paintOfPlans(); paintOfToday(); } else paintOfJudge();
+  paintOfPapers(); paintOfYard();
 }
 function paintOfForm() {
   const d = ofData, both = d.sides.length > 1; if (!both) ofSide = ofPSide = d.sides[0];
@@ -3492,10 +3491,7 @@ function paintOfForm() {
   chips($("ofSideChips"), d.sides, ofSide, v => { ofSide = v; paintOfForm(); }); chips($("ofPSideChips"), d.sides, ofPSide, v => ofPSide = v);
   chips($("ofTypeChips"), ["⬇ Came in", "⬆ Went out"], ofType === "In" ? "⬇ Came in" : "⬆ Went out", v => { ofType = /in$/.test(v) ? "In" : "Out"; paintOfForm(); });
   chips($("ofSizeChips"), ["20ft", "40ft"], ofSize, v => ofSize = v); $("ofInOnly").classList.toggle("hidden", ofType === "Out");
-  const keep = $("ofOrder").value, l = d.orders.filter(o => !ofSide || o.side === ofSide).sort((a, b) => b.assigned - a.assigned);
-  $("ofOrder").innerHTML = `<option value="">No work order</option>` + l.map(o => `<option value="${esc(o.id)}">${esc(o.customer)} · ${o.containers.length} container${o.containers.length === 1 ? "" : "s"} · ${esc(o.status)} · ${esc(o.id)}</option>`).join("");
-  $("ofOrder").value = l.some(o => o.id === keep) ? keep : "";
-  $("ofCusts").innerHTML = [...new Set([...d.orders, ...d.yard, ...d.papers].map(x => x.customer).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join("");
+  $("ofCusts").innerHTML = [...new Set([...d.yard, ...d.papers].map(x => x.customer).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join("");
   ofCount();
 }
 const ofRead = v => { const s = splitNos(v); return s.nos.length ? s.nos : v.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean); };
@@ -3503,10 +3499,6 @@ function ofCount() {
   const v = $("ofNos").value, l = ofRead(v), s = splitNos(v);
   $("ofFound").innerHTML = l.length > 1 || s.odd.length ? `<b>${l.length} container${l.length === 1 ? "" : "s"} found.</b>${s.odd.length ? ` <span style="color:var(--stop)">Check: ${esc(s.odd.join(", "))}</span>` : ""}` : "";
   $("ofSave").textContent = `${ofType === "In" ? "⬇ Record" : "⬆ Record"} ${l.length > 1 ? l.length + " " : ""}${ofType === "In" ? "in" : "out"}`;
-}
-function ofPickOrder() {
-  const o = ofData.orders.find(x => x.id === $("ofOrder").value); if (!o) return;
-  $("ofNos").value = o.containers.map(c => c.no).join("\n"); $("ofCust").value = o.customer; if (o.truck) $("ofTruck").value = o.truck.slice(0, 40); ofCount();
 }
 // One request at a time; the button says what is happening, and nothing typed is lost if it fails
 async function ofDo(q, btn, err, done) {
@@ -3522,29 +3514,59 @@ async function ofDo(q, btn, err, done) {
 function ofRecord() {
   const l = ofRead($("ofNos").value), at = $("ofAt").value ? new Date($("ofAt").value).getTime() : 0;
   if (!ofSide) return $("ofErr").textContent = "Pick ICD or CFS."; if (!l.length) return $("ofErr").textContent = "Enter at least one container number.";
-  ofDo({ do: "move", type: ofType, side: ofSide, containers: l, size: ofSize, customer: $("ofCust").value.trim(), truck: $("ofTruck").value.trim(), order: $("ofOrder").value, note: $("ofNote").value.trim(), at }, $("ofSave"), "ofErr", r => {
-    ["ofNos", "ofTruck", "ofAt", "ofNote", "ofOrder", "ofCust"].forEach(i => $(i).value = "");
+  ofDo({ do: "move", type: ofType, side: ofSide, containers: l, size: ofSize, customer: $("ofCust").value.trim(), truck: $("ofTruck").value.trim(), note: $("ofNote").value.trim(), at }, $("ofSave"), "ofErr", r => {
+    ["ofNos", "ofTruck", "ofAt", "ofNote", "ofCust"].forEach(i => $(i).value = "");
     toast(`${r.saved} container${r.saved === 1 ? "" : "s"} recorded ${ofType === "In" ? "in" : "out"}.`); $("ofErr").textContent = r.warn || "";
   });
 }
-function ofOut(b) { ofType = "Out"; ofSide = b.dataset.side; $("ofOrder").value = ""; $("ofNos").value = b.dataset.no; $("ofCust").value = b.dataset.cust; paintOfForm(); goTo("ofMove"); }
+function ofOut(b) { ofType = "Out"; ofSide = b.dataset.side; $("ofNos").value = b.dataset.no; $("ofCust").value = b.dataset.cust; paintOfForm(); goTo("ofMove"); }
 const ofLine = (x, tail = "") => `<div class="job" style="align-items:center"><span style="min-width:0;overflow-wrap:anywhere"><b>${ofIcon[x.type]}</b> ${esc(x.no)}<br><small class="muted">${[x.size, x.customer, x.truck, x.note].filter(Boolean).map(esc).join(" · ")} · ${clock(x.at)}</small></span>${tail}</div>`;
 const ofPill = s => `<span class="pill" style="color:${s.status === "Approved" ? "var(--go)" : s.status === "Declined" ? "var(--stop)" : "var(--wait)"}">${s.status === "Pending" ? "⏳ Waiting" : s.status === "Approved" ? "✓ Approved" : "✗ Declined"}</span>`;
-function paintOfDays() {
-  const today = dayKey(Date.now()), keep = $("ofDay").value, open = ofMine().filter(x => !ofLocked(x)), days = [...new Set([today, ...open.map(x => x.day)])].sort().reverse();
-  $("ofDay").innerHTML = days.map(k => `<option value="${k}">${ofDayName(k)}${k !== today ? " · not sent yet" : ""}</option>`).join(""); $("ofDay").value = days.includes(keep) ? keep : today;
-  paintOfDay();
+// The plan being written is kept on this device, one per day, so a sign-out or a lost signal doesn't lose it
+const ofKey = () => "plan:" + ofData.me + ":" + ofDay + (ofEditing ? ":" + ofEditing : "");
+function ofKeep() { const d = store.get("ofDrafts", {}); d[ofKey()] = { t: $("ofPlan").value, n: $("ofPlanNote").value }; store.set("ofDrafts", d); paintOfSend(); }
+const ofTasks = () => $("ofPlan").value.split(/\n/).map(x => x.replace(/^\s*(?:[-•*]|\d{1,2}[.)])\s*/, "").trim()).filter(Boolean);
+function paintOfSend() { if (ofBusy) return; const n = ofTasks().length; $("ofPlanSend").textContent = (ofEditing ? "📤 Send again" : "📤 Send for approval") + (n ? ` · ${n} task${n === 1 ? "" : "s"}` : ""); }
+function paintOfPlans() {
+  const d = ofData, day = i => dayKey(Date.now() + i * 86400000), days = [day(0), day(1), day(2)]; if (!days.includes(ofDay)) ofDay = days[0];
+  const names = { [days[0]]: "Today", [days[1]]: "Tomorrow", [days[2]]: new Date(Date.now() + 2 * 86400000).toLocaleDateString("en-GB", { weekday: "long" }) };
+  chips($("ofPlanDays"), Object.values(names), names[ofDay], v => { ofDay = days.find(k => names[k] === v); ofEditing = ""; ofWriting = false; paintOfPlans(); });
+  const mine = d.plans.filter(p => p.by === d.me && p.day === ofDay).sort((a, b) => a.sent - b.sent);
+  if (ofEditing && !mine.some(p => p.id === ofEditing && p.status !== "Approved")) ofEditing = "";
+  $("ofPlans").innerHTML = mine.filter(p => p.id !== ofEditing).map(p => `<div class="ctr ${p.status === "Approved" ? "" : p.status === "Declined" ? "off" : "wait"}">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><small class="muted">${esc(p.side)} · sent ${ofWhen(p.sent)}</small>${ofPill(p)}</div>
+    ${p.decNote ? `<p style="margin:8px 0 0;${p.status === "Declined" ? "color:var(--stop);font-weight:600" : ""}">${esc(p.decBy)}: ${esc(p.decNote)}</p>` : p.decBy ? `<small class="muted">by ${esc(p.decBy)}</small>` : ""}
+    ${p.items.map((x, i) => p.status === "Approved" ? `<label class="tick"><input type="checkbox" data-id="${esc(p.id)}" data-i="${i}" ${x.done ? "checked" : ""} onchange="ofTask(this)" style="width:22px;height:22px;flex:none"><span style="${x.done ? "opacity:.6" : ""}">${esc(x.t)}${x.done ? `<br><small class="muted">done ${clock(x.done)}</small>` : ""}</span></label>` : `<div class="job"><span>${i + 1}. ${esc(x.t)}</span></div>`).join("")}
+    ${p.note ? `<small class="muted">📝 ${esc(p.note)}</small>` : ""}
+    ${p.status === "Approved" ? "" : `<button class="chip" style="margin-top:10px" data-id="${esc(p.id)}" onclick="ofChange(this.dataset.id)">✏ ${p.status === "Declined" ? "Correct and send again" : "Change it"}</button>`}</div>`).join("");
+  // Write straight away if there is no plan yet; otherwise only when asked, and not while one is still waiting
+  const write = !mine.length || !!ofEditing || ofWriting, both = d.sides.length > 1; if (!both) ofPlSide = d.sides[0];
+  $("ofWrite").classList.toggle("hidden", !write); $("ofPlanStop").classList.toggle("hidden", !mine.length);
+  $("ofMore").classList.toggle("hidden", write || (!both && mine.some(p => p.status !== "Approved")));
+  $("ofPlSideBox").classList.toggle("hidden", !both); chips($("ofPlSideChips"), d.sides, ofPlSide, v => ofPlSide = v);
+  const k = ofKey(), ed = d.plans.find(p => p.id === ofEditing), x = store.get("ofDrafts", {})[k] || (ed ? { t: ed.items.map(i => i.t).join("\n"), n: ed.note } : { t: "", n: "" });
+  if ($("ofPlan").dataset.k !== k) { $("ofPlan").dataset.k = k; $("ofPlan").value = x.t; $("ofPlanNote").value = x.n; $("ofPlanErr").textContent = ""; }     // a refresh never touches what is being typed
+  paintOfSend();
 }
-function paintOfDay() {
-  const k = $("ofDay").value, l = ofMine().filter(x => x.day === k && !ofLocked(x)).sort((a, b) => b.at - a.at), ord = ofData.orders.filter(o => o.by === ofData.me && dayKey(o.assigned) === k), sent = ofData.sheets.filter(s => s.by === ofData.me).sort((a, b) => b.sent - a.sent);
-  const can = l.length || (ord.length && !sent.some(s => s.day === k && s.status !== "Declined"));
-  $("ofDayList").innerHTML = (l.map(x => ofLine(x, x.type === "In" || x.type === "Out" ? `<button class="chip" id="ofd-${esc(x.id)}" data-id="${esc(x.id)}" onclick="ofDrop(this)">✕</button>` : "")).join("") || `<p class="muted">${sent.some(s => s.day === k && s.status !== "Declined") ? "Nothing new since you sent it." : "Nothing recorded for this day yet."}</p>`) +
-    (ord.length ? `<p class="muted" style="font-size:14px">Also ${ord.length} work order${ord.length === 1 ? "" : "s"} you created that day.</p>` : "");
-  $("ofSendBox").classList.toggle("hidden", !can); if (!ofBusy) $("ofSend").textContent = `📤 Send ${ofDayName(k).toLowerCase()}'s work for approval`;
-  $("ofSent").innerHTML = sent.length ? `<div class="role-h">Sent</div>` + sent.slice(0, 10).map(s => `<div class="job" style="align-items:center"><span>${ofDayName(s.day)}<br><small class="muted">${s.count} record${s.count === 1 ? "" : "s"} · sent ${ofWhen(s.sent)}${s.decBy ? ` · ${esc(s.decBy)}${s.decNote ? ": " + esc(s.decNote) : ""}` : ""}</small></span>${ofPill(s)}</div>`).join("") : "";
+function ofChange(id) { ofEditing = id; ofPlSide = ofData.plans.find(p => p.id === id).side; paintOfPlans(); $("ofPlan").focus(); }
+function ofSendPlan() {
+  const items = ofTasks(); if (!items.length) return $("ofPlanErr").textContent = "Write at least one task, one per line."; if (!ofPlSide) return $("ofPlanErr").textContent = "Pick ICD or CFS.";
+  ofDo({ do: "plan", id: ofEditing, day: ofDay, side: ofPlSide, items, note: $("ofPlanNote").value.trim() }, $("ofPlanSend"), "ofPlanErr", () => {
+    const d = store.get("ofDrafts", {}); delete d[ofKey()]; store.set("ofDrafts", d); $("ofPlan").dataset.k = ""; ofEditing = ""; ofWriting = false; toast("Plan sent for approval.");
+  });
 }
-function ofDrop(b) { if (armOrConfirm(b, "Remove?")) ofDo({ do: "drop", id: b.dataset.id }, b, "ofDayErr", () => toast("Removed.")); }
-function ofSendDay() { ofDo({ do: "send", day: $("ofDay").value, note: $("ofDayNote").value.trim() }, $("ofSend"), "ofDayErr", () => { $("ofDayNote").value = ""; toast("Sent for approval."); }); }
+async function ofTask(b) {
+  b.disabled = true;
+  try { const r = await api("officer", { do: "done", id: b.dataset.id, item: +b.dataset.i, done: b.checked }); if (!r.ok) { toast(r.error); b.checked = !b.checked; } }
+  catch { toast("No connection. Not saved."); b.checked = !b.checked; }
+  b.disabled = false; renderOfficers();
+}
+function paintOfToday() {
+  const l = ofData.log.filter(x => x.by === ofData.me && x.day === ofData.today).sort((a, b) => b.at - a.at);
+  $("ofTodayBox").classList.toggle("hidden", !l.length); $("ofTodayT").textContent = `What I recorded today · ${l.length}`;
+  $("ofToday").innerHTML = l.map(x => ofLine(x, x.type === "In" || x.type === "Out" ? `<button class="chip" id="ofd-${esc(x.id)}" data-id="${esc(x.id)}" onclick="ofDrop(this)">✕</button>` : "")).join("");
+}
+function ofDrop(b) { if (armOrConfirm(b, "Remove?")) ofDo({ do: "drop", id: b.dataset.id }, b, "ofTodayErr", () => toast("Removed.")); }
 function ofNewPaper() {
   if (!ofPSide) return $("ofPErr").textContent = "Pick ICD or CFS.";
   ofDo({ do: "papers", side: ofPSide, customer: $("ofPCust").value.trim(), containers: ofRead($("ofPNos").value), ref: $("ofPRef").value.trim(), have: {} }, $("ofPSave"), "ofPErr", () => { ["ofPCust", "ofPNos", "ofPRef"].forEach(i => $(i).value = ""); $("ofNewPapers").open = false; toast("Papers opened. Tick each one as it arrives."); });
@@ -3569,28 +3591,24 @@ function paintOfYard() {
     ${isOfficer() ? `<button class="chip" data-no="${esc(x.no)}" data-side="${esc(x.side)}" data-cust="${esc(x.customer)}" onclick="ofOut(this)">⬆ Out</button>` : ""}</div>`).join("") + (l.length > 200 ? `<p class="muted">Showing 200 of ${l.length}. Search to find the rest.</p>` : "") ||
     `<p class="muted">${all.length ? "Nothing matches." : "No containers recorded in yet. The count starts from the first ones the officers record."}</p>`;
 }
-function paintOfOrders() {
-  const rank = o => o.open ? 0 : 1;
-  $("ofOrders").innerHTML = ofData.orders.slice().sort((a, b) => rank(a) - rank(b) || b.assigned - a.assigned).slice(0, 60).map(o => { const done = o.containers.filter(c => c.done).length; return `<div class="job"><span style="min-width:0;overflow-wrap:anywhere"><b>${esc(o.customer)}</b> <span class="pill">${esc(o.side)}</span><br><small class="muted">${done}/${o.containers.length} done · ${esc(o.operator || "no operator")} · given ${ofWhen(o.assigned)} by ${esc(o.by)}<br>📦 ${o.containers.slice(0, 5).map(c => (c.done ? "✅ " : "") + esc(c.no)).join(", ")}${o.containers.length > 5 ? " +" + (o.containers.length - 5) : ""}</small></span>
-    <span class="st ${o.status.split(" ")[0]}" style="align-self:flex-start">${o.open && o.approval === "Pending" ? "⏳ To approve" : o.approval === "Declined" ? "✗ Declined" : esc(o.status)}</span></div>`; }).join("") || `<p class="muted">No orders.</p>`;
-}
 function paintOfJudge() {
   const box = $("ofJudge"), open = [...box.querySelectorAll("details[open]")].map(d => d.id), typed = [...box.querySelectorAll("textarea")].filter(x => x.value).map(x => [x.id, x.value]);
-  const wait = ofData.sheets.filter(s => s.status === "Pending").sort((a, b) => a.sent - b.sent), past = ofData.sheets.filter(s => s.status !== "Pending").sort((a, b) => b.decAt - a.decAt);
-  const body = s => { const l = ofData.log.filter(x => x.sheet === s.id).sort((a, b) => a.at - b.at), ord = ofData.orders.filter(o => o.by === s.by && dayKey(o.assigned) === s.day), n = ty => l.filter(x => x.type === ty).length;
-    return `<small class="muted">${n("In")} in · ${n("Out")} out · ${n("Papers")} papers updated · ${n("Release")} released${ord.length ? ` · ${ord.length} order${ord.length === 1 ? "" : "s"} created` : ""}</small>${s.note ? `<br><small>📝 ${esc(s.note)}</small>` : ""}
-      <details id="ofs-${esc(s.id)}" style="margin-top:6px"><summary class="muted" style="cursor:pointer">Show the records</summary>${l.map(x => ofLine(x)).join("")}${ord.map(o => `<div class="job"><span>📋 ${esc(o.customer)}<br><small class="muted">${esc(o.id)} · ${o.containers.length} containers · ${esc(o.status)}</small></span></div>`).join("")}</details>`; };
-  $("ofJudgeT").textContent = `Day's work to approve · ${wait.length}`;
-  box.innerHTML = (wait.map(s => { const i = esc(s.id); return `<div class="job" style="display:block"><b>${esc(s.by)}</b> · ${ofDayName(s.day)} <span class="pill">${esc(s.side)}</span><br>${body(s)}
+  const wait = ofData.plans.filter(s => s.status === "Pending").sort((a, b) => a.day.localeCompare(b.day) || a.sent - b.sent), past = ofData.plans.filter(s => s.status !== "Pending").sort((a, b) => b.day.localeCompare(a.day) || b.decAt - a.decAt), today = ofData.today;
+  const tasks = s => `<ol style="margin:8px 0;padding-left:22px">${s.items.map(x => `<li style="margin:4px 0;overflow-wrap:anywhere">${esc(x.t)}${x.done ? ` <small style="color:var(--go)">✓ done ${clock(x.done)}</small>` : ""}</li>`).join("")}</ol>${s.note ? `<small class="muted">📝 ${esc(s.note)}</small>` : ""}`;
+  const seen = s => `<details class="job" id="ofs-${esc(s.id)}" style="display:block"><summary style="cursor:pointer;list-style:none"><div style="display:flex;justify-content:space-between;gap:8px"><span><b>${esc(s.by)}</b> <span class="pill">${esc(s.side)}</span><br><small class="muted">${ofDayName(s.day)}${s.status === "Approved" ? ` · ${s.items.filter(x => x.done).length} of ${s.items.length} done` : ""}</small></span>${ofPill(s)}</div></summary>${tasks(s)}<small class="muted" style="display:block">${s.status} by ${esc(s.decBy)} · ${ofWhen(s.decAt)}${s.decNote ? " · " + esc(s.decNote) : ""}</small></details>`;
+  const now = past.filter(s => s.day >= today && s.status === "Approved"), old = past.filter(s => !now.includes(s));
+  $("ofJudgeT").textContent = `Plans to approve · ${wait.length}`;
+  box.innerHTML = (wait.map(s => { const i = esc(s.id); return `<div class="job" style="display:block"><b>${esc(s.by)}</b> · ${ofDayName(s.day)} <span class="pill">${esc(s.side)}</span><br><small class="muted">sent ${ofWhen(s.sent)}</small>${tasks(s)}
       <textarea id="ofn-${i}" class="ta" rows="1" placeholder="Reason (needed if you decline)" style="margin-top:8px"></textarea><div class="err" id="ofe-${i}"></div>
-      <div style="display:flex;gap:8px"><button class="big go" style="margin:0;padding:12px" data-id="${i}" data-d="Approved" onclick="ofDecide(this)">✓ Approve</button><button class="big stop" style="margin:0;padding:12px" data-id="${i}" data-d="Declined" onclick="ofDecide(this)">✗ Decline</button></div></div>`; }).join("") || `<p class="muted">Nothing is waiting for approval.</p>`) +
-    (past.length ? `<details id="ofPast" style="margin-top:12px"><summary class="muted" style="cursor:pointer">Already decided (${past.length})</summary>${past.map(s => `<div class="job" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><span><b>${esc(s.by)}</b> · ${ofDayName(s.day)}</span>${ofPill(s)}</div><small class="muted">by ${esc(s.decBy)} · ${ofWhen(s.decAt)}${s.decNote ? " · " + esc(s.decNote) : ""}</small><br>${body(s)}</div>`).join("")}</details>` : "");
+      <div style="display:flex;gap:8px"><button class="big go" style="margin:0;padding:12px" data-id="${i}" data-s="${s.sent}" data-d="Approved" onclick="ofDecide(this)">✓ Approve</button><button class="big stop" style="margin:0;padding:12px" data-id="${i}" data-s="${s.sent}" data-d="Declined" onclick="ofDecide(this)">✗ Decline</button></div></div>`; }).join("") || `<p class="muted">Nothing is waiting for approval.</p>`) +
+    (now.length ? `<div class="role-h">Approved, today and ahead</div>${now.map(seen).join("")}` : "") +
+    (old.length ? `<details id="ofPast" style="margin-top:12px"><summary class="muted" style="cursor:pointer">Earlier and declined plans (${old.length})</summary>${old.map(seen).join("")}</details>` : "");
   open.forEach(id => { if ($(id)) $(id).open = true; }); typed.forEach(([id, v]) => { if ($(id)) $(id).value = v; });
 }
 function ofDecide(b) {
   const id = b.dataset.id, note = $("ofn-" + id).value.trim();
   if (b.dataset.d === "Declined" && note.length < 3) { $("ofn-" + id).focus(); return $("ofe-" + id).textContent = "Write why you are declining."; }
-  ofDo({ do: "decide", id, decision: b.dataset.d, note }, b, "ofe-" + id, () => toast(b.dataset.d === "Approved" ? "Approved." : "Declined. The officer can correct it and send it again."));
+  ofDo({ do: "decide", id, sent: +b.dataset.s, decision: b.dataset.d, note }, b, "ofe-" + id, () => toast(b.dataset.d === "Approved" ? "Approved." : "Declined. The officer can correct it and send it again."));
 }
 
 function setTab(t) {
@@ -3860,27 +3878,25 @@ function route() {
     document.querySelectorAll(".of-judge").forEach(b => b.classList.toggle("boss-hide", s.role === OFFICER));
     document.querySelectorAll(".tr-edit").forEach(b => b.classList.toggle("boss-hide", s.role !== TRANSPORT && s.role !== "admin"));
     document.querySelectorAll(".admin-only").forEach(b => b.classList.toggle("hidden", s.role !== "admin"));
-    document.querySelectorAll(".boss-only").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role) && !(s.role === OFFICER && b.matches("#newOrder, #newOrdBtn, #newOrder .boss-only"))));   // officers raise orders too
-    $("custAdd").classList.toggle("hidden", s.role === OFFICER);
+    document.querySelectorAll(".boss-only").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role)));
     document.querySelectorAll(".admin-card").forEach(b => b.classList.toggle("boss-hide", s.role !== "admin"));
     // Clerk: only his orders, Live and machine status — no order form, reports or downloads
     document.querySelectorAll(".no-clerk").forEach(b => b.classList.toggle("boss-hide", s.role === "clerk"));
     $("ordTitle").textContent = s.role === "clerk" ? "Your orders" : "Orders";
-    $("supTabs").classList.toggle("boss-hide", s.role === "clerk" || s.role === TRANSPORT);   // one screen each, no tabs needed
+    $("supTabs").classList.toggle("boss-hide", s.role === "clerk" || s.role === TRANSPORT || s.role === OFFICER);   // one screen each, no tabs needed
     $("ordSub").textContent = s.role === "clerk" ? "Orders the supervisor gave you — pick the operator, then Start"
       : s.role === "manager" ? "Approve each new order before work starts, and check finished ones" : "Open orders, plus finished ones from the last 7 days";
     // Viewers (office TV, managers) only get the dashboard
     document.querySelectorAll("#supTabs button").forEach(b => {
       if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash");
       else if (s.role === "clerk") b.classList.toggle("hidden", !CLERK_TABS.includes(b.dataset.tab));
-      else if (s.role === OFFICER) b.classList.toggle("hidden", !OFFICER_TABS.includes(b.dataset.tab));
       else if (s.role === "manager") b.classList.toggle("hidden", !MANAGER_TABS.includes(b.dataset.tab));
       // Supervisor/admin: show every tab again — a clerk may have used this phone before
       else b.classList.toggle("hidden", b.classList.contains("admin-only") && s.role !== "admin");
     });
     if (s.role === "clerk" && !CLERK_TABS.includes(supTab)) supTab = "orders";
     if (s.role === "manager" && !MANAGER_TABS.includes(supTab)) supTab = "orders";
-    if (s.role === OFFICER && !OFFICER_TABS.includes(supTab)) supTab = "officers";
+    if (s.role === OFFICER) supTab = "officers";
     if (s.role === "viewer" || wantTV) supTab = "dash";
     if (supTab === "records" && s.role !== "admin") supTab = "orders";
     if (s.role === TRANSPORT) supTab = "transport";
@@ -3984,7 +4000,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31j";
+const APP_VERSION = "2026-12-31k";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

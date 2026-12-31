@@ -131,11 +131,12 @@
     db.orders = db.orders.filter(o => !o.practice || o.status !== "Assigned"); }
   [["ICD Officer 1", "ICD"], ["CFS Officer 1", "CFS"]].forEach(([name, kind]) => { if (!db.users.some(u => u.name === name)) db.users.push({ name, role: "officer", pin: "1234", active: true, mustChange: false, clerk: "", kind }); });
   if (!db.officer) {   // practice records for the officers' screen
-    const T0 = now(), k = new Date(T0 - 3 * 3600000).toLocaleDateString("en-CA"), mv = (i, side, no, customer) => ({ id: "OF-T" + i, at: T0 - (3 * 60 - i * 5) * MIN, day: k, by: side + " Officer 1", side, type: "In", no, size: i % 2 ? "40ft" : "20ft", customer, truck: "T12" + i + " ABC", order: "", note: "", sheet: "", removed: "" });
+    const T0 = now(), k = new Date(T0 - 3 * 3600000).toLocaleDateString("en-CA"), mv = (i, side, no, customer) => ({ id: "OF-T" + i, at: T0 - (3 * 60 - i * 5) * MIN, day: k, by: side + " Officer 1", side, type: "In", no, size: i % 2 ? "40ft" : "20ft", customer, truck: "T12" + i + " ABC", ref: "", note: "", removed: "" });
     db.officer = { log: [mv(1, "ICD", "PRCU8000011", "Practice Copper Ltd"), mv(2, "ICD", "PRCU8000022", "Practice Copper Ltd"), mv(3, "ICD", "SMCU8000033", "Sample Mining Co"), mv(4, "CFS", "TRFU8000044", "Training Freight Ltd"), mv(5, "CFS", "TRFU8000055", "Training Freight Ltd")],
       papers: [{ id: "PP-T1", side: "ICD", customer: "Practice Copper Ltd", nos: ["PRCU8000011", "PRCU8000022"], ref: "BL-10025", have: { bl: true, customs: true, order: false, charges: false }, status: "Open", by: "ICD Officer 1", at: T0 - 2 * 3600000, updBy: "ICD Officer 1", updAt: T0 - 2 * 3600000, relBy: "", relAt: 0, to: "" },
-        { id: "PP-T2", side: "CFS", customer: "Training Freight Ltd", nos: ["TRFU8000044"], ref: "BL-10031", have: { bl: true, customs: true, order: true, charges: true }, status: "Open", by: "CFS Officer 1", at: T0 - 2 * 3600000, updBy: "CFS Officer 1", updAt: T0 - 2 * 3600000, relBy: "", relAt: 0, to: "" }], sheets: [] };
+        { id: "PP-T2", side: "CFS", customer: "Training Freight Ltd", nos: ["TRFU8000044"], ref: "BL-10031", have: { bl: true, customs: true, order: true, charges: true }, status: "Open", by: "CFS Officer 1", at: T0 - 2 * 3600000, updBy: "CFS Officer 1", updAt: T0 - 2 * 3600000, relBy: "", relAt: 0, to: "" }] };
   }
+  if (!db.officer.plans) db.officer.plans = [{ id: "PL-T1", day: new Date().toLocaleDateString("en-CA"), by: "CFS Officer 1", side: "CFS", items: ["Receive 2 containers for Training Freight Ltd", "Release TRFU8000044", "Stock count in the CFS"].map(t => ({ t, done: 0 })), note: "", sent: now() - 40 * MIN, status: "Pending", decBy: "", decAt: 0, decNote: "" }];
   if (!db.machines.some(x => x.type === "Empty handler")) db.machines.push({ ...db.machines[0], name: "Empty handler T1", type: "Empty handler", status: "Available", note: "" });   // practice data saved before 31 Dec
   db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 40, 40, 40, 40, 40, 20], "Empty handler": [0, 64, 64, 64, 64, 64, 32], "Sulphur bagging": [0, 208, 208, 208, 208, 208, 104], "Ground": [0, 20, 20, 20, 20, 20, 10], "Machine": [0, 40, 40, 40, 40, 40, 20], "Both": [0, 40, 40, 40, 40, 40, 20] }, db.targets);
   const COUNT_ALL = ["Forklift", "Reach stacker", "Empty handler", "Sulphur bagging", "Ground", "Machine", "Both", "Supervisor"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
@@ -309,7 +310,6 @@
         const week = now() - 7 * DAY;
         let list = db.orders.filter(o => !o.removed && (["Assigned", "In progress", "Part done"].includes(o.status) || o.assigned > week));
         if (me.role === "clerk") list = list.filter(o => o.clerk === me.name);
-        if (me.role === "officer") list = list.filter(o => o.assignedBy === me.name || me.kind === "Both" || o.terminal === me.kind);
         return { ok: true, orders: JSON.parse(JSON.stringify(list)) };
       }
       case "myOrders": return { ok: true, orders: db.orders.filter(o => !o.removed && ops(o.operator).includes(me.name) && (o.approval || "Approved") === "Approved" && !["Done", "Cancelled"].includes(o.status)) };
@@ -333,7 +333,7 @@
         save(); return { ok: true, value };
       }
       case "resubmit": {
-        if (!isBoss(me.role) && me.role !== "officer") return err("Supervisors only");
+        if (!isBoss(me.role)) return err("Supervisors only");
         const o = db.orders.find(x => x.id === p.id);
         if (!o || o.approval !== "Declined" || o.status !== "Assigned") return err("Only a declined order that hasn't started can be sent back.");
         o.approval = "Pending"; audit(by, "Resubmit order", o.id);
@@ -343,7 +343,6 @@
       case "assign": {
         const x = p.order || {}; if (me.role === "viewer" || me.role === "operator") return err("You can't create orders.");
         if (["CFS", "ICD"].indexOf(x.terminal) < 0) return err("Pick CFS or ICD for this order.");
-        if (me.role === "officer" && me.kind !== "Both" && x.terminal !== me.kind) return err("You can only create " + me.kind + " orders.");
         if (!ops(x.operator).length) return err("Tick at least one operator.");
         const ck = find(x.clerk), only = ck && { Ground: "Forklift", Machine: "Reach stacker" }[ck.kind], other = only && ops(x.equipment).find(e => ["Forklift", "Reach stacker"].includes(e) && e !== only);
         if (other) return err(ck.name + " is a " + ck.kind.toLowerCase() + " tally clerk and handles " + only.toLowerCase() + "s only. Pick another clerk for the " + other.toLowerCase() + ", or make two orders.");
@@ -396,8 +395,7 @@
         db.targets[p.kind] = p.days; save(); return { ok: true, targets: db.targets };
       }
       case "officer": {   // the rules themselves are in officers.js, the same ones the Sheet uses
-        const open = ["Assigned", "In progress", "Part done"], orders = db.orders.filter(o => !o.removed && o.status !== "Cancelled").map(o => ({ id: o.id, side: o.terminal, customer: o.customer, status: o.status, open: open.includes(o.status), approval: o.approval || "Approved", assigned: o.assigned, by: o.assignedBy, operator: o.operator, truck: o.truck || "", containers: o.containers.map(c => ({ no: c.no, done: !!c.done })) }));
-        const r = officerCore({ ...db.officer, orders }, me, p, { now: now(), day: t => new Date(t).toLocaleDateString("en-CA"), id: x => x + "-" + Math.random().toString(36).slice(2, 7).toUpperCase(), add: (k, x) => db.officer[k].push(x), put: () => {},
+        const r = officerCore(db.officer, me, p, { now: now(), day: t => new Date(t).toLocaleDateString("en-CA"), id: x => x + "-" + Math.random().toString(36).slice(2, 7).toUpperCase(), add: (k, x) => db.officer[k].push(x), put: () => {},
           audit: (...a) => audit(by, ...a), notify: (to, m) => notify(to, "", m, by), judges: db.users.filter(u => u.active && ["manager", "supervisor"].includes(u.role)).map(u => u.name) });
         save(); return JSON.parse(JSON.stringify(r));
       }
