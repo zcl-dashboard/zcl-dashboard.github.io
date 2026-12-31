@@ -425,7 +425,9 @@
         <b>Containers or trucks</b>
         <div class="chips" id="oWhatChips" style="margin-top:10px"></div>
         <label id="oNoLbl">Container number</label>
-        <input id="oNo" placeholder="e.g. MSCU1234567" autocapitalize="characters">
+        <textarea id="oNo" rows="1" placeholder="e.g. MSCU1234567" autocapitalize="characters" oninput="this.rows = Math.min(6, Math.ceil(this.value.length / 40) || 1); paintSplit()"
+          style="width:100%;box-sizing:border-box;resize:vertical;font:inherit;padding:14px;border:1px solid var(--line);color:var(--text)"></textarea>
+        <small id="oSplit" class="muted" style="display:block;margin-top:4px"></small>
         <div id="oSizeBox"><label>Size / type</label>
         <div class="chips" id="oSizeChips"></div></div>
         <div id="oBagsBox" class="hidden"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
@@ -731,7 +733,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-31h"></script>
+<script src="training.js?v=2026-12-31i"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -2402,23 +2404,47 @@ function bagsMode() {
   $("oSizeBox").classList.toggle("hidden", k);
   $("oNoLbl").textContent = k ? "Truck number" : b ? "Batch / truck ref" : "Container number";
   $("oNo").placeholder = k ? "e.g. T123 ABC" : b ? "e.g. T123 ABC or batch 14" : "e.g. MSCU1234567";
-  $("oAdd").textContent = k ? "+ Add truck to order" : "+ Add container to order";
+  $("oAdd").textContent = k ? "+ Add truck to order" : "+ Add container to order"; paintSplit();
   $("oBagsBox").classList.toggle("hidden", !b);
   if (b && !$("oCommodity").value) $("oCommodity").value = "Sulphur";
 }
 // Sulphur bags: the order holds the total, because the target is counted in bags
 const bagTotal = () => Math.round(Number($("oBags").value)) * Math.round(Number($("oTrucks").value));
 function paintBags() { const n = bagTotal(); $("oBagSum").textContent = n > 0 ? `= ${n.toLocaleString("en-GB")} bags in total` : ""; }
+// Several container numbers typed or pasted together (a list, a WhatsApp message, commas, new lines) become one container each,
+// because each one counts as one towards the targets and gets its own Start, Stop and Done.
+function splitNos(text) {
+  const x = text.toUpperCase().replace(/([A-Z]{3}[UJZ])[ \t]+(\d{6})[ \t]?(\d)(?!\d)/g, "$1$2$3").replace(/(\d{7})(?=[A-Z]{4}\d)/g, "$1 ");
+  const nos = [], rest = [], twice = [];
+  x.split(/[\s,;"'()\[\]]+/).filter(Boolean).forEach(w => {
+    w = w.replace(/^[.:\-\/]+|[.:\-\/]+$/g, "").replace(/^\d{1,2}[.)\-:](?=[A-Z]{3})/, "");
+    if (/^[A-Z]{3,5}[A-Z0-9]{5,8}$/.test(w) && w.replace(/\D/g, "").length >= 5) (nos.includes(w) ? twice : nos).push(w);
+    else if (w && !/^\d{1,3}$|^(20|40|45)('|FT|HC|GP)*$|^NIL$|^AND$/.test(w)) rest.push(w);
+  });
+  return { nos, rest, twice, odd: nos.filter(n => !/^[A-Z]{3}[UJZ]\d{7}$/.test(n)) };      // odd = not 4 letters + 7 numbers: probably a typing mistake
+}
+const splitting = () => oWhat !== TRUCK && oSize !== BAGS;
+function paintSplit() {
+  const s = splitting() ? splitNos($("oNo").value) : { nos: [] }, n = s.nos.length;
+  $("oSplit").innerHTML = n < 2 ? "" : `<b>${n} containers found.</b> Each one is added on its own.` + (s.odd.length ? `<br><span style="color:var(--stop)">Check: ${esc(s.odd.join(", "))}</span>` : "");
+  if (splitting()) $("oAdd").textContent = n > 1 ? `+ Add ${n} containers to order` : "+ Add container to order";
+}
 function addDraft() {
   const no = $("oNo").value.trim().toUpperCase(), k = oWhat === TRUCK, isBags = !k && oSize === BAGS, bags = bagTotal();
   if (!no) return $("oErr").textContent = isBags ? "Enter the batch or truck ref for the bags." : k ? "Enter the truck number." : "Enter the container number.";
   if (isBags && !(bags > 0)) return $("oErr").textContent = "Enter the bags per truck and the number of trucks.";
-  if (draft.some(c => c.no === no)) return $("oErr").textContent = `${no} is already in this order.`;
+  const s = splitting() ? splitNos(no) : null, all = s && (s.nos.length > 1 || (s.nos.length === 1 && !s.rest.length)) ? s.nos : [no.replace(/\s+/g, " ")];
+  const have = all.filter(n => draft.some(c => c.no === n)), add = all.filter(n => !have.includes(n));
+  if (!add.length) return $("oErr").textContent = `${have.join(", ")} ${have.length > 1 ? "are" : "is"} already in this order.`;
   $("oErr").textContent = "";
   const t = taskName(oTask, "oTaskOther");
   if (!t) { $("oTaskOther").focus(); return $("oErr").textContent = "Type what the task is (you picked Other)."; }
-  draft.push({ no, size: k ? TRUCK : oSize, commodity: $("oCommodity").value.trim().slice(0, 80), task: t, ...(isBags ? { bags } : {}) });
-  $("oNo").value = ""; $("oBags").value = $("oTrucks").value = ""; paintBags(); $("oNo").focus();
+  add.forEach(n => draft.push({ no: n, size: k ? TRUCK : oSize, commodity: $("oCommodity").value.trim().slice(0, 80), task: t, ...(isBags ? { bags } : {}) }));
+  if (s && all.length > 1) {
+    const say = [have.length ? "already in this order: " + have.join(", ") : "", s.twice.length ? "typed twice, added once: " + s.twice.join(", ") : "", s.rest.length ? "not read as containers: " + s.rest.join(" ") : ""].filter(Boolean);
+    toast(`${add.length} container${add.length > 1 ? "s" : ""} added.`); if (say.length) $("oErr").textContent = "Please check. " + say.join(" · ");
+  }
+  $("oNo").value = ""; $("oBags").value = $("oTrucks").value = ""; paintBags(); $("oNo").rows = 1; paintSplit(); $("oNo").focus();
   renderDraft();
 }
 function removeDraft(i) { draft.splice(i, 1); renderDraft(); }
@@ -3748,7 +3774,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31h";
+const APP_VERSION = "2026-12-31i";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
