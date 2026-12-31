@@ -56,6 +56,16 @@ footer .wrap{padding-block:14px;font-size:.8rem;color:var(--muted)}
 </style>
 <link rel="stylesheet" href="theme.css">
 <script src="theme.js"></script>
+<!-- The look. LOOK is what everyone gets: "classic" or "radken". To roll back, change this one word.
+     Anyone can try the other one on their own device with ?look=classic, and return with ?look=radken -->
+<script>
+(function () {
+  var LOOK = "radken", q = new URLSearchParams(location.search).get("look"), mine = null;
+  try { if (q === "radken" || q === "classic") localStorage.setItem("zclDesksLook", q); mine = localStorage.getItem("zclDesksLook"); } catch (e) { mine = q; }
+  document.documentElement.setAttribute("data-look", mine === "radken" || mine === "classic" ? mine : LOOK);
+})();
+</script>
+<link rel="stylesheet" href="radken.css?v=1">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -72,8 +82,19 @@ footer .wrap{padding-block:14px;font-size:.8rem;color:var(--muted)}
     <div class="corr"><span>DAR ES SALAAM ⇄ ZAMBIA</span><span>WALVIS BAY ⇄ ZAMBIA</span></div>
   </div>
 </header>
+<nav class="menu" aria-label="Desks">
+  <a href="./" aria-current="page">All desks</a>
+  <a href="ops/">Work Orders</a>
+  <a href="transporters/">Transporters</a>
+  <a href="customers/">Customers</a>
+  <a href="invoices/">Transporter Invoices</a>
+  <a href="finance/">Finance</a>
+  <a href="command/">Command Centre</a>
+  <a href="terminal/">Terminal (demo)</a>
+</nav>
 <main>
   <div class="wrap">
+    <div class="hello"><h2>Pick your desk</h2><p>Zambia Cargo &amp; Logistics internal tools, one for each team.</p></div>
     <div class="desks">
       <a class="desk" href="ops/">
         <span class="tag">Yard operations</span>
