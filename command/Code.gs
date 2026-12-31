@@ -364,7 +364,8 @@ function push_(b) {
   let patch = []; try { patch = patchPush_(p, b); } catch (x) { console.error(x); } // Windows updates: Patches.gs
   if (p.getProperty("weeklySet") !== "1") try { weeklyOn_(); } catch (x) { console.error(x); } // the Monday report: Weekly.gs, switched on once
   p.setProperty("updater", b.updater === true ? "1" : "");
-  return { ok: true, remove: b.remover === true ? removals_(b.results || {}) : [], update: b.updater === true ? appUps_(b.results || {}) : [], patch }; // update: Fixes.gs
+  // An office server that doesn't know blocks yet would take one for a removal, so it gets none
+  return { ok: true, remove: b.remover === true ? removals_(b.results || {}).filter(j => j.act !== "block" || b.updater === true) : [], update: b.updater === true ? appUps_(b.results || {}) : [], patch }; // update: Fixes.gs
 }
 /* ---------- Computers on file ----------
    What GLPI says is refreshed every push; what IT typed (Set domain, Set department, Set user) is never touched by it.

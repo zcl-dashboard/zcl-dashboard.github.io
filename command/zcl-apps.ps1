@@ -89,9 +89,18 @@ function Safer-Ready {
   [void](New-ItemProperty $Safer PolicyScope -Value 0 -PropertyType DWord -Force)
   [void](New-ItemProperty $Safer ExecutableTypes -Value @('ADE', 'ADP', 'BAS', 'BAT', 'CHM', 'CMD', 'COM', 'CPL', 'CRT', 'EXE', 'HLP', 'HTA', 'INF', 'INS', 'ISP', 'MDB', 'MDE', 'MSC', 'MSP', 'MST', 'OCX', 'PCD', 'PIF', 'REG', 'SCR', 'SHS', 'URL', 'VB', 'WSC') -PropertyType MultiString -Force)
 }
+# Windows 11 (22H2 and later) comes with a leftover AppLocker count that makes it ignore these rules. Set to 0 they work again, after a restart.
+# Left alone when somebody really uses AppLocker
+function Safer-Heard {
+  $g = 'HKLM:\SYSTEM\CurrentControlSet\Control\Srp\Gp'; $v2 = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\SrpV2'
+  if (-not (Test-Path $g) -or -not (Get-ItemProperty $g).RuleCount) { return }
+  if ((Test-Path $v2) -and @(Get-ChildItem $v2 -Recurse | Where-Object { $_.PSChildName -match '^[0-9a-f-]{36}$' }).Count) { Log 'AppLocker is in use here, so blocks may not work.'; return }
+  Set-ItemProperty $g RuleCount 0; Log 'Windows was ignoring blocks. Corrected: they work after the next restart.'
+}
 function Block-Rule($id) { if (Test-Path $Blocks) { [string](Get-ItemProperty $Blocks).$id } else { '' } }
 function Do-Block($j) {
   if ($j.app -match $Never) { Log "$($j.app): always allowed, not blocked."; Tell $j.id 'protected'; return }
+  Safer-Heard
   $g = Block-Rule $j.id; if ($g -and (Test-Path "$Safer\0\Paths\$g")) { return } # done before
   $all = @(Get-Installed); $a = @($all | Where-Object { $_.name -eq $j.app })
   if (-not $a) { Log "$($j.app): not installed for the whole computer, so not blocked."; Tell $j.id 'manual'; return }
