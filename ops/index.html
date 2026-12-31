@@ -315,6 +315,7 @@
     <nav class="tabs" id="supTabs">
       <button data-tab="orders" onclick="setTab('orders')">📋 Orders</button>
       <button data-tab="officers" onclick="setTab('officers')">🏢 ICD / CFS</button>
+      <button data-tab="customs" onclick="setTab('customs')">🛃 Customs</button>
       <button data-tab="approvals" onclick="setTab('approvals')">✅ Approvals</button>
       <button data-tab="live" onclick="setTab('live')">● Live</button>
       <button data-tab="dash" onclick="setTab('dash')">📈 Dashboard</button>
@@ -386,6 +387,29 @@
       <b id="ofYardT">📦 In the yard now</b>
       <input id="ofFind" style="margin-top:10px" placeholder="Search container, customer or truck" oninput="paintOfYard()">
       <div id="ofYard" style="max-height:460px;overflow-y:auto"></div>
+    </div>
+
+    <!-- CUSTOMS: a supervisor assigns, the Operations Manager approves, the customs officer starts and finishes. Rules are in officers.js -->
+    <div class="card" data-tabs="customs">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b>🛃 Customs</b><span style="display:flex;gap:8px"><button class="chip cu-sup" onclick="goTo('cuForm')">+ Assign</button><button class="chip" onclick="renderCustoms()">↻ Refresh</button></span></div>
+      <div id="cuStats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-top:10px"></div>
+      <div class="err" id="cuLoad"></div>
+    </div>
+    <div class="card" data-tabs="customs"><div id="cuList"></div></div>
+    <div class="card cu-sup" data-tabs="customs" id="cuForm">
+      <b id="cuFormT">+ Assign customs work</b>
+      <label>Customs officer</label><select id="cuOfficer"></select>
+      <label>What must be done</label><div class="chips" id="cuTaskChips"></div>
+      <input id="cuTask" class="hidden" maxlength="120" placeholder="Type what must be done" style="margin-top:8px">
+      <label>Customer</label><input id="cuCust" list="cuCusts" maxlength="80" placeholder="e.g. Practice Copper Ltd"><datalist id="cuCusts"></datalist>
+      <label>Container numbers <small class="muted">(optional, paste a whole list if you have one)</small></label>
+      <textarea id="cuNos" class="ta" rows="2" autocapitalize="characters" oninput="cuCount()"></textarea><small id="cuFound" class="muted"></small>
+      <label>Declaration or reference number (optional)</label><input id="cuRef" maxlength="60">
+      <label>Needed by</label><input id="cuDue" type="date">
+      <label>Note (optional)</label><input id="cuNote" maxlength="300">
+      <div class="err" id="cuErr"></div>
+      <button class="big go" id="cuSave" onclick="cuAssign()">Assign and send for approval</button>
+      <button class="chip hidden" id="cuStop" style="margin-top:8px" onclick="cuReset()">Cancel the change</button>
     </div>
 
     <!-- TRANSPORT: the Transport Manager gives assignments to truck drivers; Operations Manager and supervisors look -->
@@ -798,8 +822,8 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="officers.js?v=2026-12-31k"></script>
-<script src="training.js?v=2026-12-31k"></script>
+<script src="officers.js?v=2026-12-31l"></script>
+<script src="training.js?v=2026-12-31l"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -916,15 +940,16 @@ async function fillLoginNames() {
 
 const TRANSPORT = "transport manager";
 const OFFICER = "officer", OFFICER_KINDS = { ICD: "ICD officer", CFS: "CFS officer", Both: "ICD and CFS officer" };
+const CUSTOMS = "customs officer";
 const isOfficer = () => store.get("session")?.role === OFFICER;
 const isBoss = r => r === "supervisor" || r === "admin";
 const isAdmin = () => store.get("session")?.role === "admin";
-const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "manager", OFFICER, TRANSPORT, "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
+const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "manager", OFFICER, CUSTOMS, TRANSPORT, "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
 const canManage = u => isAdmin() || u.role === "clerk" || u.role === "operator";
 const canRun = () => ["clerk", "admin"].includes(store.get("session")?.role);   // who runs the timers
 const isWorker = r => r === "operator";            // operators sign in to press Start / Done on their own orders
 const CLERK_TABS = ["orders"];  // the clerk has one screen: his orders, Start / Finish
-const MANAGER_TABS = ["orders", "officers", "approvals", "live", "dash", "ops", "machines", "transport"];   // Operations Manager: approves orders, reads the reports
+const MANAGER_TABS = ["orders", "officers", "customs", "approvals", "live", "dash", "ops", "machines", "transport"];   // Operations Manager: approves orders, reads the reports
 const isManager = () => ["manager", "admin"].includes(store.get("session")?.role);   // who approves orders
 const approved = x => (x.approval || "Approved") === "Approved";   // orders from before the approval step count as approved
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
@@ -1073,7 +1098,7 @@ function paintUserList() {
         <button class="chip" onclick="toggleUser(${i})">${u.active ? "Deactivate" : "Activate"}</button>` : `<small class="muted">admin only</small>`}
       </div>
     </div>`; };
-  $("userList").innerHTML = ["admin", "manager", OFFICER, TRANSPORT, "supervisor", "clerk", "operator", "viewer"].map(role => {
+  $("userList").innerHTML = ["admin", "manager", OFFICER, CUSTOMS, TRANSPORT, "supervisor", "clerk", "operator", "viewer"].map(role => {
     const order = u => ["Ground", "Machine", "Both"].indexOf(u.kind) + 1 || 9;
     const list = serverUsers.filter(u => u.role === role); if (role === "clerk") list.sort((a, b) => order(a) - order(b));
     return `<div class="role-h">${role === "manager" ? "operations manager" : role === OFFICER ? "ICD and CFS officer" : role}s · ${list.filter(u => u.active).length} active</div>` +
@@ -1118,6 +1143,7 @@ async function login() {
   $("opPin").value = ""; $("loginErr").textContent = "";
   apDay = ""; apOld = {}; apPart = "no";
   if (role === OFFICER) supTab = "officers";
+  if (role === CUSTOMS) supTab = "customs";
   if (role === "manager") supTab = "approvals";   // his main job: open there
   route(); sync(); noteKeyFor(name);
 }
@@ -3501,13 +3527,13 @@ function ofCount() {
   $("ofSave").textContent = `${ofType === "In" ? "⬇ Record" : "⬆ Record"} ${l.length > 1 ? l.length + " " : ""}${ofType === "In" ? "in" : "out"}`;
 }
 // One request at a time; the button says what is happening, and nothing typed is lost if it fails
-async function ofDo(q, btn, err, done) {
+async function ofDo(q, btn, err, done, area = "officer") {
   if (ofBusy) return; ofBusy = true; const label = btn.textContent; btn.disabled = true; btn.textContent = "Saving…"; $(err).textContent = "";
   try {
-    const r = await api("officer", q);
+    const r = await api(area, q);
     btn.textContent = label;
     if (!r.ok) { $(err).textContent = r.error === "Unknown action" ? "This is not switched on in the Sheet yet." : r.error; return; }
-    done(r); await renderOfficers();
+    done(r); await (area === "customs" ? renderCustoms() : renderOfficers());
   } catch { btn.textContent = label; $(err).textContent = "No connection. Refresh to see if it was saved before you try again."; }
   finally { ofBusy = false; btn.disabled = false; }
 }
@@ -3611,6 +3637,70 @@ function ofDecide(b) {
   ofDo({ do: "decide", id, sent: +b.dataset.s, decision: b.dataset.d, note }, b, "ofe-" + id, () => toast(b.dataset.d === "Approved" ? "Approved." : "Declined. The officer can correct it and send it again."));
 }
 
+// ---- Customs ----
+const CU_TASKS = ["Declaration", "Inspection", "Customs release", "Transit documents", "Other"];
+let cuData = null, cuPick = CU_TASKS[0], cuId = "";
+async function renderCustoms() {
+  try {
+    const r = await api("customs", { do: "data" });
+    if (!r.ok) { $("cuLoad").textContent = r.error === "Unknown action" ? "Customs is not switched on in the Sheet yet." : r.error; return; }
+    $("cuLoad").textContent = ""; cuData = r; paintCustoms();
+  } catch { $("cuLoad").textContent = "No connection. This may be out of date."; }
+}
+function paintCustoms() {
+  const d = cuData, role = store.get("session").role, off = role === CUSTOMS, n = st => d.jobs.filter(j => j.status === st).length, done = d.jobs.filter(j => j.status === "Done" && dayKey(j.endAt) === d.today).length;
+  $("cuStats").innerHTML = (off ? [] : [["To approve", n("Pending")]]).concat([["To start", n("Approved")], ["In progress", n("Started")], ["Done today", done]]).map(([a, b]) => stat(a, b)).join("");
+  document.querySelector('#supTabs [data-tab="customs"]').textContent = "🛃 Customs" + (isManager() && n("Pending") ? ` (${n("Pending")})` : "");
+  if (isBoss(role)) {
+    const keep = $("cuOfficer").value; $("cuOfficer").innerHTML = d.officers.length ? `<option value="">Pick an officer</option>` + d.officers.map(o => `<option>${esc(o)}</option>`).join("") : `<option value="">No customs officers yet. An admin adds them in 👥 Team</option>`; $("cuOfficer").value = d.officers.includes(keep) ? keep : "";
+    $("cuCusts").innerHTML = [...new Set(d.jobs.map(j => j.customer))].sort().map(c => `<option value="${esc(c)}">`).join("");
+    if (!$("cuDue").value) $("cuDue").value = d.today; $("cuDue").min = d.today; cuTasks();
+  }
+  const box = $("cuList"), typed = [...box.querySelectorAll("textarea, input")].filter(x => x.value).map(x => [x.id, x.value]), open = [...box.querySelectorAll("details[open]")].map(x => x.id);
+  const sec = (name, st, fold) => { const l = d.jobs.filter(j => st.includes(j.status)).sort((a, b) => fold ? b.endAt - a.endAt : a.due.localeCompare(b.due) || a.sent - b.sent); if (!l.length) return "";
+    return fold ? `<details id="cuF-${st[0]}" style="margin-top:12px"><summary class="muted" style="cursor:pointer">${name} (${l.length})</summary>${l.map(cuCard).join("")}</details>` : `<div class="role-h">${name} · ${l.length}</div>${l.map(cuCard).join("")}`; };
+  box.innerHTML = (off ? sec("In progress", ["Started"]) + sec("Ready to start", ["Approved"]) + sec("Done in the last 14 days", ["Done"], true)
+    : (isManager() ? sec("⏳ To approve", ["Pending"]) : "") + sec("In progress", ["Started"]) + sec("Approved, not started", ["Approved"]) + (isManager() ? "" : sec("⏳ Waiting for the Operations Manager", ["Pending"])) + sec("✗ Declined", ["Declined"]) + sec("Done in the last 14 days", ["Done"], true) + sec("Cancelled", ["Cancelled"], true)) ||
+    `<p class="muted">${off ? "No customs work for you right now. You will see a job here once it is approved." : "No customs work yet."}</p>`;
+  typed.forEach(([id, v]) => { if ($(id)) $(id).value = v; }); open.forEach(id => { if ($(id)) $(id).open = true; });
+}
+function cuCard(j) {
+  const i = esc(j.id), role = store.get("session").role, off = role === CUSTOMS, late = ["Pending", "Approved", "Started"].includes(j.status) && j.due < cuData.today, chg = isBoss(role) && ["Pending", "Declined"].includes(j.status);
+  return `<div class="job" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><span style="min-width:0;overflow-wrap:anywhere"><b>${esc(j.task)}</b> · ${esc(j.customer)}<br>
+      <small class="muted">${off ? "" : "👤 " + esc(j.officer) + " · "}<span style="${late ? "color:var(--stop);font-weight:600" : ""}">needed ${late ? "since " : ""}${ofDayName(j.due).toLowerCase()}</span> · from ${esc(j.by)}${j.ref ? " · ref " + esc(j.ref) : ""}${j.nos.length ? `<br>📦 ${j.nos.map(esc).join(", ")}` : ""}${j.note ? `<br>📝 ${esc(j.note)}` : ""}${j.decBy ? `<br>${j.status === "Declined" ? "Declined" : "Approved"} by ${esc(j.decBy)}${j.decNote ? ": " + esc(j.decNote) : ""}` : ""}${j.startAt ? `<br>Started ${ofWhen(j.startAt)}${j.status === "Done" ? ` · finished ${ofWhen(j.endAt)} · took ${dur(j.endAt - j.startAt)}` : ""}` : ""}${j.result ? `<br>${j.status === "Cancelled" ? "Cancelled: " : "Result: "}${esc(j.result)}` : ""}</small></span>
+      ${j.status === "Started" ? `<b class="runT" data-t="${j.startAt}" style="font-size:20px;font-variant-numeric:tabular-nums">${fmt(Date.now() - j.startAt)}</b>` : ""}</div>
+    ${isManager() && j.status === "Pending" ? `<textarea id="cun-${i}" class="ta" rows="1" placeholder="Reason (needed if you decline)" style="margin-top:8px"></textarea>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="big go" style="margin:0;padding:12px" data-id="${i}" data-s="${j.sent}" data-d="Approved" onclick="cuDecide(this)">✓ Approve</button><button class="big stop" style="margin:0;padding:12px" data-id="${i}" data-s="${j.sent}" data-d="Declined" onclick="cuDecide(this)">✗ Decline</button></div>` : ""}
+    ${off && j.status === "Approved" ? `<button class="big go" data-id="${i}" onclick="cuStep(this, 'start')">▶ Start</button>` : ""}
+    ${off && j.status === "Started" ? `<input id="cur-${i}" maxlength="300" placeholder="Result or remark (optional)" style="margin-top:10px"><button class="big go" id="cuf-${i}" data-id="${i}" onclick="cuStep(this, 'finish')">✓ Finish</button>` : ""}
+    ${isBoss(role) && ["Pending", "Declined", "Approved"].includes(j.status) ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${chg ? `<button class="chip" data-id="${i}" onclick="cuEdit(this.dataset.id)">✏ ${j.status === "Declined" ? "Correct and send again" : "Change it"}</button>` : ""}<button class="chip" onclick="$('cuw-${i}').classList.remove('hidden')">Cancel job</button></div>
+      <div class="hidden" id="cuw-${i}"><input id="cuc-${i}" maxlength="300" placeholder="Why is it cancelled?" style="margin-top:8px"><button class="chip" style="margin-top:8px" data-id="${i}" onclick="cuCancel(this)">Cancel this job</button></div>` : ""}
+    <div class="err" id="cue-${i}"></div></div>`;
+}
+function cuTasks() { chips($("cuTaskChips"), CU_TASKS, cuPick, v => { cuPick = v; $("cuTask").classList.toggle("hidden", v !== "Other"); if (v === "Other") $("cuTask").focus(); }); $("cuTask").classList.toggle("hidden", cuPick !== "Other"); }
+function cuCount() { const l = $("cuNos").value.trim() ? ofRead($("cuNos").value) : [], s = splitNos($("cuNos").value); $("cuFound").innerHTML = l.length ? `<b>${l.length} container${l.length === 1 ? "" : "s"} found.</b>${s.odd.length ? ` <span style="color:var(--stop)">Check: ${esc(s.odd.join(", "))}</span>` : ""}` : ""; }
+function cuReset() { cuId = ""; ["cuTask", "cuCust", "cuNos", "cuRef", "cuNote", "cuOfficer"].forEach(i => $(i).value = ""); cuPick = CU_TASKS[0]; $("cuDue").value = cuData.today; $("cuErr").textContent = ""; $("cuFormT").textContent = "+ Assign customs work"; $("cuStop").classList.add("hidden"); cuTasks(); cuCount(); }
+function cuEdit(id) {
+  const j = cuData.jobs.find(x => x.id === id); cuId = id; cuPick = CU_TASKS.includes(j.task) ? j.task : "Other"; $("cuTask").value = cuPick === "Other" ? j.task : "";
+  $("cuOfficer").value = j.officer; $("cuCust").value = j.customer; $("cuNos").value = j.nos.join("\n"); $("cuRef").value = j.ref; $("cuNote").value = j.note; $("cuDue").value = j.due < cuData.today ? cuData.today : j.due;
+  $("cuFormT").textContent = "Change this customs job"; $("cuStop").classList.remove("hidden"); $("cuErr").textContent = ""; cuTasks(); cuCount(); goTo("cuForm");
+}
+function cuAssign() {
+  const task = cuPick === "Other" ? $("cuTask").value.trim() : cuPick;
+  ofDo({ do: "assign", id: cuId, officer: $("cuOfficer").value, task, customer: $("cuCust").value.trim(), containers: $("cuNos").value.trim() ? ofRead($("cuNos").value) : [], ref: $("cuRef").value.trim(), due: $("cuDue").value, note: $("cuNote").value.trim() },
+    $("cuSave"), "cuErr", () => { cuReset(); toast("Sent to the Operations Manager for approval."); scrollTo({ top: 0, behavior: "smooth" }); }, "customs");
+}
+function cuDecide(b) {
+  const id = b.dataset.id, note = $("cun-" + id).value.trim();
+  if (b.dataset.d === "Declined" && note.length < 3) { $("cun-" + id).focus(); return $("cue-" + id).textContent = "Write why you are declining."; }
+  ofDo({ do: "decide", id, sent: +b.dataset.s, decision: b.dataset.d, note }, b, "cue-" + id, () => toast(b.dataset.d === "Approved" ? "Approved. The officer can start." : "Declined. The supervisor can correct it."), "customs");
+}
+function cuStep(b, step) {
+  const id = b.dataset.id; if (step === "finish" && !armOrConfirm(b, "Tap again to finish")) return;
+  ofDo({ do: step, id, result: step === "finish" ? $("cur-" + id).value.trim() : "" }, b, "cue-" + id, () => toast(step === "start" ? "Started." : "Finished. Well done."), "customs");
+}
+function cuCancel(b) { ofDo({ do: "cancel", id: b.dataset.id, note: $("cuc-" + b.dataset.id).value.trim() }, b, "cue-" + b.dataset.id, () => toast("Job cancelled."), "customs"); }
+
 function setTab(t) {
   supTab = t; store.set("supTab", t);
   document.body.classList.toggle("wide", t === "dash");
@@ -3622,6 +3712,7 @@ function setTab(t) {
   else if (t === "audit") renderAudit();
   else if (t === "transport") renderTransport();
   else if (t === "officers") renderOfficers();
+  else if (t === "customs") renderCustoms();
   else if (onOrders()) renderOrders();
   else if (t === "machines") { renderMachines(); renderSuper(); }
   else refreshSuper();  // fresh data each time a tab opens; also decides the trend card
@@ -3872,8 +3963,9 @@ function route() {
   document.querySelectorAll(".pin-btn").forEach(b => b.classList.toggle("hidden", s.role === "viewer"));   // shared office TV account keeps its PIN
   paintNoteBtn();
   if (isDesk(s.role) && a) { show("running"); return renderRunning(a); }
-  if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk" || s.role === "manager" || s.role === TRANSPORT || s.role === OFFICER) {
+  if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk" || s.role === "manager" || s.role === TRANSPORT || s.role === OFFICER || s.role === CUSTOMS) {
     show("super");
+    document.querySelectorAll(".cu-sup").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role)));
     document.querySelectorAll(".of-edit").forEach(b => b.classList.toggle("boss-hide", s.role !== OFFICER));
     document.querySelectorAll(".of-judge").forEach(b => b.classList.toggle("boss-hide", s.role === OFFICER));
     document.querySelectorAll(".tr-edit").forEach(b => b.classList.toggle("boss-hide", s.role !== TRANSPORT && s.role !== "admin"));
@@ -3883,7 +3975,7 @@ function route() {
     // Clerk: only his orders, Live and machine status — no order form, reports or downloads
     document.querySelectorAll(".no-clerk").forEach(b => b.classList.toggle("boss-hide", s.role === "clerk"));
     $("ordTitle").textContent = s.role === "clerk" ? "Your orders" : "Orders";
-    $("supTabs").classList.toggle("boss-hide", s.role === "clerk" || s.role === TRANSPORT || s.role === OFFICER);   // one screen each, no tabs needed
+    $("supTabs").classList.toggle("boss-hide", s.role === "clerk" || [TRANSPORT, OFFICER, CUSTOMS].includes(s.role));   // one screen each, no tabs needed
     $("ordSub").textContent = s.role === "clerk" ? "Orders the supervisor gave you — pick the operator, then Start"
       : s.role === "manager" ? "Approve each new order before work starts, and check finished ones" : "Open orders, plus finished ones from the last 7 days";
     // Viewers (office TV, managers) only get the dashboard
@@ -3897,6 +3989,7 @@ function route() {
     if (s.role === "clerk" && !CLERK_TABS.includes(supTab)) supTab = "orders";
     if (s.role === "manager" && !MANAGER_TABS.includes(supTab)) supTab = "orders";
     if (s.role === OFFICER) supTab = "officers";
+    if (s.role === CUSTOMS) supTab = "customs";
     if (s.role === "viewer" || wantTV) supTab = "dash";
     if (supTab === "records" && s.role !== "admin") supTab = "orders";
     if (s.role === TRANSPORT) supTab = "transport";
@@ -3971,7 +4064,7 @@ async function pollNotes() {
     store.set("notify", Object.assign(n, { since: Math.max(...r.items.map(i => i.at)) }));
     const s = store.get("session");   // bring the screen up to date with the news
     if (s && s.name === n.name) {
-      if (!$("super").classList.contains("hidden")) onOrders() ? watchOrders() : supTab === "officers" ? renderOfficers() : supTab === "transport" ? renderTransport() : refreshSuper();
+      if (!$("super").classList.contains("hidden")) onOrders() ? watchOrders() : supTab === "officers" ? renderOfficers() : supTab === "customs" ? renderCustoms() : supTab === "transport" ? renderTransport() : refreshSuper();
       else if (!$("newJob").classList.contains("hidden")) loadMyOrders();
     }
   } catch {} finally { notePolling = false; }
@@ -4000,7 +4093,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31k";
+const APP_VERSION = "2026-12-31l";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

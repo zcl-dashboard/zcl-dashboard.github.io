@@ -31,7 +31,7 @@
       seq: 2,
       users: [
         u("Admin Trainer", "admin"), u("Supervisor Trainer", "supervisor"), u("Manager Trainer", "manager"), u("Transport Trainer", "transport manager"),
-        u("ICD Officer 1", "officer", { kind: "ICD" }), u("CFS Officer 1", "officer", { kind: "CFS" }),
+        u("ICD Officer 1", "officer", { kind: "ICD" }), u("CFS Officer 1", "officer", { kind: "CFS" }), u("Customs Officer 1", "customs officer"),
         u("Clerk Amina", "clerk", { kind: "Machine" }), u("Clerk Juma", "clerk", { kind: "Ground" }), u("Office TV", "viewer"),
         u("RS Ops 1", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" }),
         u("FL Ops 1", "operator", { pin: "", clerk: "Clerk Juma", kind: "Forklift" }),
@@ -136,6 +136,9 @@
       papers: [{ id: "PP-T1", side: "ICD", customer: "Practice Copper Ltd", nos: ["PRCU8000011", "PRCU8000022"], ref: "BL-10025", have: { bl: true, customs: true, order: false, charges: false }, status: "Open", by: "ICD Officer 1", at: T0 - 2 * 3600000, updBy: "ICD Officer 1", updAt: T0 - 2 * 3600000, relBy: "", relAt: 0, to: "" },
         { id: "PP-T2", side: "CFS", customer: "Training Freight Ltd", nos: ["TRFU8000044"], ref: "BL-10031", have: { bl: true, customs: true, order: true, charges: true }, status: "Open", by: "CFS Officer 1", at: T0 - 2 * 3600000, updBy: "CFS Officer 1", updAt: T0 - 2 * 3600000, relBy: "", relAt: 0, to: "" }] };
   }
+  if (!db.users.some(u => u.name === "Customs Officer 1")) db.users.push({ name: "Customs Officer 1", role: "customs officer", pin: "1234", active: true, mustChange: false, clerk: "", kind: "" });
+  if (!db.officer.jobs) { const j = (id, task, customer, nos, status) => ({ id, officer: "Customs Officer 1", customer, nos, task, ref: "", due: new Date().toLocaleDateString("en-CA"), note: "", by: "Supervisor Trainer", at: now() - 50 * MIN, sent: now() - 50 * MIN, status, decBy: status === "Approved" ? "Manager Trainer" : "", decAt: status === "Approved" ? now() - 30 * MIN : 0, decNote: "", startAt: 0, endAt: 0, result: "" });
+    db.officer.jobs = [j("CJ-T1", "Declaration", "Practice Copper Ltd", ["PRCU8000011", "PRCU8000022"], "Pending"), j("CJ-T2", "Inspection", "Sample Mining Co", ["SMCU8000033"], "Approved")]; }
   if (!db.officer.plans) db.officer.plans = [{ id: "PL-T1", day: new Date().toLocaleDateString("en-CA"), by: "CFS Officer 1", side: "CFS", items: ["Receive 2 containers for Training Freight Ltd", "Release TRFU8000044", "Stock count in the CFS"].map(t => ({ t, done: 0 })), note: "", sent: now() - 40 * MIN, status: "Pending", decBy: "", decAt: 0, decNote: "" }];
   if (!db.machines.some(x => x.type === "Empty handler")) db.machines.push({ ...db.machines[0], name: "Empty handler T1", type: "Empty handler", status: "Available", note: "" });   // practice data saved before 31 Dec
   db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 40, 40, 40, 40, 40, 20], "Empty handler": [0, 64, 64, 64, 64, 64, 32], "Sulphur bagging": [0, 208, 208, 208, 208, 208, 104], "Ground": [0, 20, 20, 20, 20, 20, 10], "Machine": [0, 40, 40, 40, 40, 40, 20], "Both": [0, 40, 40, 40, 40, 40, 20] }, db.targets);
@@ -394,9 +397,9 @@
         audit(by, "Set target", ({ Forklift: "forklift operator", "Reach stacker": "RS operator", "Empty handler": "empty handler", "Sulphur bagging": "sulphur bagging" })[p.kind] || p.kind.toLowerCase() + " tally clerk", "containers per day, Sun to Sat", (db.targets[p.kind] || []).join(" / "), p.days.join(" / "));
         db.targets[p.kind] = p.days; save(); return { ok: true, targets: db.targets };
       }
-      case "officer": {   // the rules themselves are in officers.js, the same ones the Sheet uses
-        const r = officerCore(db.officer, me, p, { now: now(), day: t => new Date(t).toLocaleDateString("en-CA"), id: x => x + "-" + Math.random().toString(36).slice(2, 7).toUpperCase(), add: (k, x) => db.officer[k].push(x), put: () => {},
-          audit: (...a) => audit(by, ...a), notify: (to, m) => notify(to, "", m, by), judges: db.users.filter(u => u.active && ["manager", "supervisor"].includes(u.role)).map(u => u.name) });
+      case "officer": case "customs": {   // the rules themselves are in officers.js, the same ones the Sheet uses
+        const r = (action === "customs" ? customsCore : officerCore)(db.officer, me, p, { now: now(), day: t => new Date(t).toLocaleDateString("en-CA"), id: x => x + "-" + Math.random().toString(36).slice(2, 7).toUpperCase(), add: (k, x) => db.officer[k].push(x), put: () => {},
+          audit: (...a) => audit(by, ...a), notify: (to, m) => notify(to, "", m, by), people: roles => db.users.filter(u => u.active && roles.includes(u.role)).map(u => u.name) });
         save(); return JSON.parse(JSON.stringify(r));
       }
       case "transport": case "saveDriver": case "removeDriver": case "assignTrip": case "setTrip": return transport(action, p, me, by);
@@ -512,7 +515,7 @@
   window.ZCL_TRAIN = {
     api: async (action, payload) => { const r = api(action, payload || {}); save(); return JSON.parse(JSON.stringify(r)); },
     // Sign-in list, grouped so a trainee can see which names are the operators
-    groups: () => [["Operators", "operator"], ["Data clerks", "clerk"], ["Supervisor", "supervisor"], ["Operations Manager", "manager"], ["ICD and CFS officers", "officer"], ["Transport Manager", "transport manager"], ["Admin", "admin"], ["Office TV", "viewer"]]
+    groups: () => [["Operators", "operator"], ["Data clerks", "clerk"], ["Supervisor", "supervisor"], ["Operations Manager", "manager"], ["ICD and CFS officers", "officer"], ["Customs officers", "customs officer"], ["Transport Manager", "transport manager"], ["Admin", "admin"], ["Office TV", "viewer"]]
       .map(([label, role]) => [label, db.users.filter(u => u.active && u.role === role).sort((a, b) => role === "operator" ? a.name.localeCompare(b.name) : 0).map(u => [u.name, u.name + (u.kind ? " · " + u.kind.toLowerCase() : "")])]).filter(g => g[1].length),
     names: () => db.users.filter(u => u.active).map(u => u.name),
     updates(key, since) {   // what the phone's 30-second check gets

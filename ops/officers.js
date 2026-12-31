@@ -53,7 +53,7 @@ function officerCore(db, me, q, env) {
     const p = s || { id: env.id("PL"), day, by: me.name };
     Object.assign(p, { side, items: items.map(x => ({ t: x, done: 0 })), note: txt(q.note, 300), sent: now, status: "Pending", decBy: "", decAt: 0, decNote: "" });
     if (s) env.put("plans", p); else env.add("plans", p);
-    env.notify(env.judges, me.name + (s ? " changed the " : " sent the ") + side + " plan for " + day + " (" + items.length + " task" + (items.length === 1 ? "" : "s") + "). It is waiting for approval.");
+    env.notify(env.people(["manager", "supervisor"]), me.name + (s ? " changed the " : " sent the ") + side + " plan for " + day + " (" + items.length + " task" + (items.length === 1 ? "" : "s") + "). It is waiting for approval.");
     return { ok: true };
   }
   if (q.do === "done") {
@@ -121,6 +121,72 @@ function officerCore(db, me, q, env) {
     Object.assign(p, { status: "Released", relBy: me.name, relAt: now, to }); env.put("papers", p);
     env.add("log", { id: env.id("OF"), at: now, day: env.day(now), by: me.name, side: p.side, type: "Release", no: list(p.nos), size: "", customer: p.customer, truck: "", ref: p.id, note: "Released to " + to, removed: "" });
     env.audit("Release papers", p.id + " " + p.customer, "status", "Open", "Released", "to " + to);
+    return { ok: true };
+  }
+  return no("Unknown action");
+}
+
+// Customs: a supervisor assigns a job to a customs officer, the Operations Manager approves it, then the officer starts and finishes it.
+// db = { jobs }
+function customsCore(db, me, q, env) {
+  const no = m => ({ ok: false, error: m }), txt = (v, n) => String(v || "").trim().replace(/\s+/g, " ").slice(0, n), DAY = 86400000, now = env.now, today = env.day(now);
+  const isOff = me.role === "customs officer", isSup = me.role === "supervisor" || me.role === "admin", isMan = me.role === "manager" || me.role === "admin";
+  if (!isOff && !isSup && !isMan) return no("Customs officers only.");
+  const open = x => ["Pending", "Declined", "Approved", "Started"].indexOf(x.status) >= 0, officers = env.people(["customs officer"]);
+  if (q.do === "data") return { ok: true, me: me.name, today, officers: isOff ? [] : officers,
+    jobs: db.jobs.filter(x => (open(x) || Math.max(x.endAt, x.decAt, x.sent) > now - 14 * DAY) && (!isOff || (x.officer === me.name && ["Approved", "Started", "Done"].indexOf(x.status) >= 0))) };
+
+  if (q.do === "assign") {     // a new job, or a change to one that isn't approved yet
+    if (!isSup) return no("Only a supervisor assigns customs work.");
+    const s = q.id ? db.jobs.find(x => x.id === q.id) : null, customer = txt(q.customer, 80), task = txt(q.task, 120), due = String(q.due || today), nos = [];
+    (Array.isArray(q.containers) ? q.containers : []).forEach(n => { n = txt(n, 40).toUpperCase().replace(/[^A-Z0-9 \/-]/g, ""); if (n && nos.indexOf(n) < 0) nos.push(n); });
+    if (q.id && !s) return no("That job was not found. Refresh the list.");
+    if (s && s.status !== "Pending" && s.status !== "Declined") return no("This job is already " + s.status.toLowerCase() + ". It can't be changed.");
+    if (officers.indexOf(q.officer) < 0) return no("Pick the customs officer.");
+    if (!customer) return no("Enter the customer.");
+    if (task.length < 3) return no("Say what must be done.");
+    if (nos.length > 100) return no("Up to 100 containers for one job.");
+    if (!/^\d{4}-\d\d-\d\d$/.test(due) || due < today) return no("The day it is needed can't be in the past.");
+    const j = s || { id: env.id("CJ"), at: now };
+    Object.assign(j, { officer: q.officer, customer, nos, task, ref: txt(q.ref, 60), due, note: txt(q.note, 300), by: me.name, sent: now, status: "Pending", decBy: "", decAt: 0, decNote: "", startAt: 0, endAt: 0, result: "" });
+    if (s) env.put("jobs", j); else env.add("jobs", j);
+    env.notify(env.people(["manager"]), me.name + (s ? " changed" : " assigned") + " a customs job for " + j.officer + ": " + task + " (" + customer + "). It is waiting for your approval.");
+    return { ok: true };
+  }
+  const j = db.jobs.find(x => x.id === q.id), what = j ? j.task + " (" + j.customer + ")" : "";
+  if (!j) return no("That job was not found. Refresh the list.");
+  if (q.do === "decide") {
+    const ok = q.decision === "Approved", note = txt(q.note, 300);
+    if (!isMan) return no("Only the Operations Manager approves customs jobs.");
+    if (j.status !== "Pending") return no("This job is already " + j.status.toLowerCase() + ".");
+    if (Number(q.sent) && Number(q.sent) !== j.sent) return no("The supervisor changed this job after you opened it. Refresh and read it again.");
+    if (!ok && note.length < 3) return no("Write why you are declining.");
+    Object.assign(j, { status: ok ? "Approved" : "Declined", decBy: me.name, decAt: now, decNote: note }); env.put("jobs", j);
+    env.audit(ok ? "Approve customs job" : "Decline customs job", j.id + " " + j.customer, "status", "Pending", j.status, note);
+    env.notify([j.by], me.name + (ok ? " approved" : " declined") + " the customs job " + what + (note ? ": " + note : "."));
+    if (ok) env.notify([j.officer], "You have a new customs job: " + what + ". Open the app and press Start when you begin.");
+    return { ok: true };
+  }
+  if (q.do === "cancel") {
+    const why = txt(q.note, 300);
+    if (!isSup) return no("Only a supervisor cancels customs work.");
+    if (["Pending", "Declined", "Approved"].indexOf(j.status) < 0) return no("This job is already " + j.status.toLowerCase() + ". It can't be cancelled.");
+    if (why.length < 3) return no("Write why it is cancelled.");
+    const was = j.status; Object.assign(j, { status: "Cancelled", endAt: now, result: why }); env.put("jobs", j);
+    env.audit("Cancel customs job", j.id + " " + j.customer, "status", was, "Cancelled", why);
+    if (was === "Approved") env.notify([j.officer], me.name + " cancelled the customs job " + what + ": " + why);
+    return { ok: true };
+  }
+  if (!isOff || j.officer !== me.name) return no("Only the officer who was given this job starts and finishes it.");
+  if (q.do === "start") {
+    if (j.status !== "Approved") return no(j.status === "Pending" ? "The Operations Manager hasn't approved this job yet." : "This job is already " + j.status.toLowerCase() + ".");
+    j.status = "Started"; j.startAt = now; env.put("jobs", j); env.notify([j.by], me.name + " started the customs job " + what + ".");
+    return { ok: true };
+  }
+  if (q.do === "finish") {
+    if (j.status !== "Started") return no("Start the job first.");
+    Object.assign(j, { status: "Done", endAt: now, result: txt(q.result, 300) }); env.put("jobs", j);
+    env.notify([j.by].concat(env.people(["manager"])), me.name + " finished the customs job " + what + (j.result ? ": " + j.result : "."));
     return { ok: true };
   }
   return no("Unknown action");
