@@ -6,7 +6,7 @@ const F_COLS = ["App", "Computer ID", "Computer", "By", "When", "ID", "Result"];
 const M_COLS = ["Computer ID", "Computer", "Ticket", "Items", "Restart since"]; // Items: JSON, what the ticket asks for
 const CHECKER = "Computer check", WORK_EVERY = 30 * 60000, WORK_NEW = 5, WORK_AGAIN = 14 * 86400000, RESTART_WAIT = 2 * 86400000;
 // The programs zcl-apps.ps1 knows how to update. Its list decides; this one only decides which buttons show
-const UPDATABLE = /^(google chrome|microsoft edge|microsoft edge webview2 runtime|mozilla firefox \((x64|x86) [a-z-]{2,10}\)|zoom workplace( \((64-bit|x64)\))?|microsoft (windows desktop runtime|\.net (runtime|host|host fx resolver)) - (8|9|10)\.0\.\d+ \(x64\))$/i;
+const UPDATABLE = /^(google chrome|microsoft edge|microsoft edge webview2 runtime|mozilla (firefox|thunderbird) \((x64|x86) [a-z-]{2,10}\)|zoom workplace( \((64-bit|x64)\))?|microsoft (windows desktop runtime|\.net (runtime|host|host fx resolver)) - (8|9|10)\.0\.\d+ \(x64\))$/i;
 const WINDOWS = /^(microsoft )?windows (\d|server)/i;
 const canUp_ = n => UPDATABLE.test(n), canRm_ = n => !PROTECTED.test(n) && !WINDOWS.test(n) && !/^microsoft edge/i.test(n);
 function upRows_() { return sh_("App updates") ? rows_("App updates").filter(r => r.App !== "") : []; }

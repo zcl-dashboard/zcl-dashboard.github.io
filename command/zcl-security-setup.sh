@@ -1,7 +1,7 @@
 #!/bin/bash
 # ZCL: sends Wazuh's summary to the Command Centre every 5 minutes. Run on the Wazuh server. Safe to run again; it then asks nothing and keeps the key.
 # It makes an account in Wazuh that can only read four kinds of lists, and a Linux user of its own to run as.
-# Undo:  sudo rm /etc/cron.d/zcl-security /etc/zcl-security.json
+# Undo:  sudo rm -r /etc/cron.d/zcl-security /etc/zcl-security.json /var/lib/zcl-security
 set -euo pipefail
 stop() { echo "$1"; exit 1; }
 [ "$(id -u)" = 0 ] || stop "Run this with sudo."
@@ -24,6 +24,7 @@ api roles/zcl_reader '{"cluster_permissions":["cluster_composite_ops_ro"],"index
 api internalusers/zcl_reader "{\"password\":\"$PW\"}"
 api rolesmapping/zcl_reader '{"users":["zcl_reader"]}'
 id zclsec >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin zclsec
+install -d -o zclsec -g zclsec -m 750 /var/lib/zcl-security
 touch "$C"; chown root:zclsec "$C"; chmod 640 "$C"; printf '{"user":"zcl_reader","password":"%s","key":"%s"}\n' "$PW" "$KEY" > "$C"
 echo '*/5 * * * * zclsec /usr/bin/python3 /opt/zcl/zcl-security.py 2>&1 | /usr/bin/logger -t zcl-security' > /etc/cron.d/zcl-security
 echo; sudo -u zclsec python3 /opt/zcl/zcl-security.py --look; echo; sudo -u zclsec python3 /opt/zcl/zcl-security.py && echo "READY. The Security tab is updated every 5 minutes."

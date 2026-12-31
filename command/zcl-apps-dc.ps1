@@ -12,7 +12,7 @@ try {
     if (([BitConverter]::ToString((New-Object Security.Cryptography.SHA256Managed).ComputeHash($b)) -replace '-', '') -ne $hash) { throw "$name on the Ubuntu server is not the expected version. Nothing was changed." }
     , $b
   }
-  $ps = Get-Checked 'zcl-apps.ps1' '729DCA982D4E5CF0741C66DD93399BE6E04E46F43334276D506D0A077955B8D6'
+  $ps = Get-Checked 'zcl-apps.ps1' '889491DC2CA87364E55F64D2EF88B0A6BA74FB0747BFE3A414A58AEB5657DD70'
   $pp = Get-Checked 'zcl-patch.ps1' '03585C7ED703B56A8B9CE128AD6FA530CD1A1DF093E6E9BBCF1FDFED537FAA31'
   $key = $w.DownloadData("$Server/key")
   if (-not [Text.Encoding]::UTF8.GetString($key).StartsWith('<RSAKeyValue><Modulus>')) { throw 'The key from the Ubuntu server is not right. Nothing was changed.' }

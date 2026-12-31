@@ -134,7 +134,7 @@ function Do-Job($j) {
 function Get-Source($a) {
   $msi = '/i "{0}" /qn /norestart'
   if ($a.name -eq 'Google Chrome') { return @{ url = 'https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi'; by = 'Google LLC'; args = $msi } }
-  if ($a.name -cmatch '^Mozilla Firefox \((x64|x86) ([a-zA-Z-]{2,10})\)$') { $os = if ($matches[1] -eq 'x64') { 'win64' } else { 'win' }; return @{ url = "https://download.mozilla.org/?product=firefox-latest-ssl&os=$os&lang=$($matches[2])"; by = 'Mozilla Corporation'; args = '/S'; busy = 'firefox' } }
+  if ($a.name -cmatch '^Mozilla (Firefox|Thunderbird) \((x64|x86) ([a-zA-Z-]{2,10})\)$') { $os = if ($matches[2] -eq 'x64') { 'win64' } else { 'win' }; $p = $matches[1].ToLower(); return @{ url = "https://download.mozilla.org/?product=$p-latest-ssl&os=$os&lang=$($matches[3])"; by = 'Mozilla Corporation'; args = '/S'; busy = $p } }
   if ($a.name -match '^Zoom Workplace( \((64-bit|x64)\))?$') { $q = if ($a.wow) { '' } else { '?archType=x64' }; return @{ url = "https://zoom.us/client/latest/ZoomInstallerFull.msi$q"; by = 'Zoom Communications, Inc.'; args = $msi; busy = 'Zoom' } }
   if ($a.name -match '^Microsoft (Windows Desktop Runtime|\.NET (Runtime|Host|Host FX Resolver)) - (8|9|10)\.0\.\d+ \(x64\)$') { return @{ url = "https://aka.ms/dotnet/$($matches[3]).0/windowsdesktop-runtime-win-x64.exe"; by = 'Microsoft Corporation'; args = '/install /quiet /norestart' } }
   if ($a.name -match '^Microsoft Edge( WebView2 Runtime)?$') { return @{ edge = $true } }
