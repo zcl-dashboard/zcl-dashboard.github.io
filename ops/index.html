@@ -53,6 +53,8 @@
   .st.Cancelled { opacity: .5; }
   .st.Available { background: #10351f; color: var(--go); } .st.Inuse { background: #13304d; color: var(--pend, #8cc4ff); }
   .st.Breakdown { background: #3a1214; color: var(--stop); } .st.Service { background: #3b2d0c; color: var(--brand); }
+  .ctr { border: 1px solid var(--go); border-left-width: 5px; border-radius: 10px; padding: 14px; margin-top: 12px; } .ctr.off { border-color: var(--stop); }
+  .undo { background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; padding: 10px 0 0; cursor: pointer; } button.plan:disabled { opacity: .45; }
   .plan { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left;
     padding: 14px; margin-top: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 16px; }
   .rec-ed { background: var(--bg); border-radius: 10px; padding: 12px; margin-top: 10px; }
@@ -234,32 +236,10 @@
     <div class="center muted" id="runStart"></div>
   </div>
 
-  <!-- STOP / RESUME: the clerk pauses the work; stopped time has its own timer and never counts as work -->
-  <div class="card" id="stopCard">
-    <div id="stopOff">
-      <button class="big" id="stopBtn" style="margin-top:0;background:var(--wait);color:#fff" onclick="pickStop(true)">⏸ Stop work</button>
-      <div id="stopPick" class="hidden">
-        <b>Why is the work stopping?</b>
-        <div class="chips" id="stopChips" style="margin-top:10px"></div>
-        <div id="stopOtherBox" class="hidden">
-          <input id="stopOther" placeholder="Type the reason" maxlength="80" style="margin-top:10px">
-          <button class="big" style="background:var(--wait);color:#fff" onclick="stopOtherGo()">⏸ Stop work</button>
-        </div>
-        <button class="chip" style="margin-top:12px" onclick="pickStop(false)">Keep working</button>
-      </div>
-    </div>
-    <div id="stopOn" class="hidden center">
-      <b style="color:var(--stop);font-size:17px">⏸ Work stopped</b>
-      <div class="muted" id="stopInfo" style="margin-top:4px"></div>
-      <div class="timer" id="stopTimer" style="color:var(--stop)">00:00</div>
-      <button class="big go" onclick="resumeWork()">▶ Resume work</button>
-    </div>
-    <div id="stopList"></div>
-  </div>
-
-  <!-- CONTAINER: ready to start the next one -->
+  <!-- CONTAINER: each has its own Start, Stop and Done; several can run at once -->
   <div class="card" id="ctrReady">
-    <b>Tap the next container to start it</b>
+    <b>To work now</b>
+    <div id="openList"></div>
     <div id="planList"></div>
     <details id="extraCtr" style="margin-top:12px">
       <summary class="muted" style="cursor:pointer">Container not on the list?</summary>
@@ -275,15 +255,31 @@
     <div class="err" id="ctrErr"></div>
   </div>
 
-  <!-- CONTAINER: one in progress -->
-  <div class="card hidden" id="ctrActive">
-    <div class="center muted" id="ctrInfo"></div>
-    <div class="timer" id="ctrTimer">00:00</div>
-    <button class="big stop" style="background:var(--wait)" onclick="doneContainer()">✓ Container done</button>
+  <!-- STOP / RESUME: pauses every container at once (meal break, rain). One container is stopped on its own row. Stopped time has its own timer and never counts as work -->
+  <div class="card" id="stopCard">
+    <div id="stopOff">
+      <button class="big" id="stopBtn" style="margin-top:0;background:var(--wait);color:#fff" onclick="pickStop(true)">⏸ Stop the whole work order</button>
+      <div id="stopPick" class="hidden">
+        <b>Why is all the work stopping?</b>
+        <div class="chips" id="stopChips" style="margin-top:10px"></div>
+        <div id="stopOtherBox" class="hidden">
+          <input id="stopOther" placeholder="Type the reason" maxlength="80" style="margin-top:10px">
+          <button class="big" style="background:var(--wait);color:#fff" onclick="stopOtherGo()">⏸ Stop work</button>
+        </div>
+        <button class="chip" style="margin-top:12px" onclick="pickStop(false)">Keep working</button>
+      </div>
+    </div>
+    <div id="stopOn" class="hidden center">
+      <b style="color:var(--stop);font-size:17px">⏸ Whole work order stopped</b>
+      <div class="muted" id="stopInfo" style="margin-top:4px"></div>
+      <div class="timer" id="stopTimer" style="color:var(--stop)">00:00</div>
+      <button class="big go" onclick="resumeWork()">▶ Resume all work</button>
+    </div>
+    <div id="stopList"></div>
   </div>
 
   <div class="card">
-    <div style="display:flex;justify-content:space-between"><b>Containers</b><span class="muted" id="ctrStats"></span></div>
+    <div style="display:flex;justify-content:space-between"><b>Done</b><span class="muted" id="ctrStats"></span></div>
     <div id="ctrList"></div>
   </div>
 
@@ -416,14 +412,15 @@
       <input id="oTruck" placeholder="e.g. T123 ABC">
 
       <div style="margin-top:16px;padding:12px;background:var(--bg);border-radius:10px">
-        <b>Containers</b>
+        <b>Containers or trucks</b>
+        <div class="chips" id="oWhatChips" style="margin-top:10px"></div>
         <label id="oNoLbl">Container number</label>
         <input id="oNo" placeholder="e.g. MSCU1234567" autocapitalize="characters">
-        <label>Size / type</label>
-        <div class="chips" id="oSizeChips"></div>
+        <div id="oSizeBox"><label>Size / type</label>
+        <div class="chips" id="oSizeChips"></div></div>
         <div id="oBagsBox" class="hidden"><label>Number of bags</label>
           <input id="oBags" type="number" inputmode="numeric" min="1" placeholder="e.g. 400"></div>
-        <label>Commodity <small class="muted">(what is in the container — stays filled for the next one)</small></label>
+        <label>Commodity <small class="muted">(what is inside — stays filled for the next one)</small></label>
         <input id="oCommodity" list="commodityList" placeholder="e.g. Copper cathodes, Fertiliser, Empty" maxlength="80">
         <datalist id="commodityList">
           <option>Copper cathodes</option><option>Copper concentrate</option><option>Cobalt hydroxide</option><option>Sulphur</option><option>Sulphur bags</option>
@@ -434,7 +431,7 @@
         <label>Task</label>
         <div class="chips" id="oTaskChips"></div>
         <input id="oTaskOther" class="hidden" placeholder="What is the task? e.g. Re-stacking, Inspection" style="margin-top:8px">
-        <button class="chip" style="margin-top:12px;width:100%" onclick="addDraft()">+ Add container to order</button>
+        <button class="chip" style="margin-top:12px;width:100%" id="oAdd" onclick="addDraft()">+ Add container to order</button>
         <div id="oList" style="margin-top:8px"></div>
       </div>
       <div class="err" id="oErr"></div>
@@ -704,7 +701,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-31b"></script>
+<script src="training.js?v=2026-12-31c"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -752,6 +749,9 @@ window.addEventListener("storage", e => {
 
 const TASKS = ["Stripping", "Stuffing", "Loading", "Offloading", "Truck loading", "Bagging", "Other"];
 const SIZES = ["20ft", "40ft", "Sulphur bags"];
+const TRUCK = "Truck";                   // the supervisor assigns containers or trucks; a truck is saved with this as its size
+// "3 containers", "1 truck", or "4 items" when an order has both
+const count = l => { const k = l.filter(c => c.size === TRUCK).length, w = !k ? "container" : k === l.length ? "truck" : "item"; return `${l.length} ${w}${l.length === 1 ? "" : "s"}`; };
 const BAGS = "Sulphur bags";            // not a container: a batch / truck ref and a number of bags instead
 const TERMINALS = ["CFS", "ICD"];        // picked once per work order
 const EQUIPMENT = ["Forklift", "Reach stacker", "Crane", "Manual", "Other"];
@@ -824,7 +824,33 @@ const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers
 
 // The clerk can time several operators at once: running work orders are kept in "actives"
 // (keyed by work order ID) and "open" is the one on screen.
-const getActives = () => store.get("actives", {});
+const getActives = () => { const all = store.get("actives", {}); Object.values(all).forEach(asOpen); return all; };
+// Every running container is in a.open with its own clock. Timers started before 31 Dec had one a.current: carry it over.
+function asOpen(a) {
+  if (a.open) return;
+  a.halts = (a.stops || []).slice(); a.halt = a.stop || null;
+  a.open = a.current ? [{ ...a.current, halt: a.stop ? a.stop.start : 0, off: (a.stops || []).filter(x => x.no === a.current.no).reduce((t, x) => t + x.end - x.start, 0) }] : [];
+  delete a.current;
+}
+// After any change: keep each container's clock, and the work order's, in step with what is stopped.
+// The work order's clock only stops when everything is stopped; one stopped container doesn't stop the others.
+function settle(a) {
+  const now = Date.now(), all = a.stop || (a.open.length && a.open.every(c => c.stop) ? { reason: [...new Set(a.open.map(c => c.stop.reason))].join(", ") } : null);
+  if (all && !a.halt) a.halt = { start: now, reason: all.reason, no: a.open.length === 1 ? a.open[0].no : "" };
+  if (!all && a.halt) { a.halts.push({ ...a.halt, end: now }); a.halt = null; }
+  a.open.forEach(c => {
+    const off = a.stop || c.stop;
+    if (off && !c.halt) c.halt = now;
+    if (!off && c.halt) { c.off += now - c.halt; c.halt = 0; }
+  });
+  setActive(a);
+}
+const ctrOff = c => c.off + (c.halt ? Date.now() - c.halt : 0);        // how long this container has been stopped
+// What other screens are told: the containers being worked, and the work order's own stopped time
+function liveOf(a) {
+  const { open, halts, halt, ...x } = a, on = open.filter(c => !c.stop);
+  return { ...x, stops: halts, stop: halt, current: on.length ? { ...on[0], no: on.map(c => c.no).join(", "), task: [...new Set(on.map(c => c.task))].join(", "), start: Math.min(...on.map(c => c.start)) } : null };
+}
 const getActive = () => getActives()[store.get("open")] || null;
 function setActive(a) { const all = getActives(); all[a.id] = a; store.set("actives", all); store.set("open", a.id); }
 function removeActive(id) { const all = getActives(); delete all[id]; store.set("actives", all); store.del("open"); }
@@ -1144,10 +1170,10 @@ function paintMyOrders() {
     return `<div class="card" style="background:var(--bg);margin:10px 0 0">
       <div style="display:flex;justify-content:space-between;gap:8px">
         <div><b style="font-size:17px">${esc(o.customer)}</b>${termTag(o)}<br>
-          <small class="muted">${l.length} container${l.length === 1 ? "" : "s"} · ${taskSummary(l)}</small></div>
+          <small class="muted">${count(l)} · ${taskSummary(l)}</small></div>
         <span class="st ${o.status.split(" ")[0]}" style="align-self:flex-start">${o.status}</span>
       </div>
-      <div style="margin-top:8px;font-weight:600;overflow-wrap:anywhere">${l.slice(0, 6).map(c => esc(c.no)).join(", ")}${l.length > 6 ? ` +${l.length - 6} more` : ""}</div>
+      <div style="margin-top:8px;font-weight:600;overflow-wrap:anywhere">${l.slice(0, 6).map(c => (c.size === TRUCK ? "🚚 " : "") + esc(c.no)).join(", ")}${l.length > 6 ? ` +${l.length - 6} more` : ""}</div>
       <small class="muted">${esc(ms.length === 1 ? ms[0] : o.equipment)}${o.truck ? " · " + esc(o.truck) : ""} · given ${day(o.assigned)}${clock(o.assigned)}</small>
       ${o.status === "In progress" ? `<p style="margin:8px 0 0;font-size:14px">Already started, maybe on the clerk's phone. Ask the clerk before you press Begin.</p>` : ""}
       ${ms.length > 1 ? `<label>Your machine</label><select id="opm-${o.id}"><option value="">— pick the machine you are on —</option>${ms.map(n => `<option>${esc(n)}</option>`).join("")}</select>` : ""}
@@ -1200,7 +1226,7 @@ const forTeam = (a, c) => !c.op || teamOps(a).includes(c.op);
 function takenByOthers(a) {
   const out = new Set();
   Object.values(getActives()).filter(x => x.orderId === a.orderId && x.id !== a.id)
-    .forEach(x => { x.containers.forEach(c => out.add(c.no)); if (x.current) out.add(x.current.no); if (x.own) (x.plan || []).forEach(c => out.add(c.no)); });
+    .forEach(x => { x.containers.forEach(c => out.add(c.no)); x.open.forEach(c => out.add(c.no)); if (x.own) (x.plan || []).forEach(c => out.add(c.no)); });
   return out;
 }
 // Can these operators and machines start now? Returns the problem, or "" if fine.
@@ -1240,7 +1266,8 @@ function startTeam(o, ops, ms, plan, own) {
     plan,             // the containers this team is to do
     own: !!own,       // true = the clerk gave these containers to this operator; other teams leave them alone
     containers: [],   // finished containers, each with its own start/end
-    current: null     // the container being worked on right now
+    open: [],         // containers being worked on right now, each with its own clock and stops
+    halts: [], halt: null, stops: []
   });
   ms.forEach(n => { const m = machines.find(x => x.name === n); if (m) m.status = "In use"; }); store.set("machines", machines);
   api("startOrder", { id: o.id, machines: ms }).catch(() => {});   // everyone sees "In progress"
@@ -1288,7 +1315,7 @@ function startAssigned(orderId) {
   route();
 }
 // Live tab: one line per operator in the team
-function liveAll(a, done) { teamOps(a).forEach(n => pushLive(n, done ? null : { ...a, operator: n })); }
+function liveAll(a, done) { teamOps(a).forEach(n => pushLive(n, done ? null : { ...liveOf(a), operator: n })); }
 
 // ---- Containers inside a work order ----
 // Tapped from the supervisor's list
@@ -1307,15 +1334,17 @@ function startContainer() {
 }
 function beginContainer(no, cSize, cTask, cCommodity, cBags) {
   const a = getActive();
-  if (a.stop) { toast("Work is stopped. Tap ▶ Resume work first."); return false; }
+  if (a.stop) { toast("Work is stopped. Tap ▶ Resume all work first."); return false; }
   if (a.containers.some(c => c.no === no)) { $("ctrErr").textContent = "This container is already done in this work order."; return false; }
   if (takenByOthers(a).has(no)) { $("ctrErr").textContent = "Another team is on this container."; route(); return false; }
+  if (a.open.some(c => c.no === no)) { $("ctrErr").textContent = "This container is already running."; return false; }
   $("ctrErr").textContent = "";
-  // Gap since the previous container finished (or since the work order began)
-  const prevEnd = a.containers.length ? a.containers[a.containers.length - 1].end : a.start;
-  a.current = { no, size: cSize, commodity: cCommodity || "", ...(cBags ? { bags: cBags } : {}), task: cTask, start: Date.now(),
-    gapBefore: +((Date.now() - prevEnd - (a.stops || []).filter(x => !x.no && x.start >= prevEnd).reduce((t, x) => t + x.end - x.start, 0)) / 60000).toFixed(1) };
-  setActive(a);
+  // Gap since the previous container finished (or since the work order began); none if another one is running
+  const now = Date.now(), prevEnd = a.containers.reduce((m, c) => Math.max(m, c.end), a.start);
+  const off = [...a.halts, ...(a.halt ? [{ ...a.halt, end: now }] : [])].reduce((t, x) => t + Math.max(0, x.end - Math.max(x.start, prevEnd)), 0);
+  a.open.push({ no, size: cSize, commodity: cCommodity || "", ...(cBags ? { bags: cBags } : {}), task: cTask, start: now, off: 0, halt: 0, stop: null,
+    gapBefore: a.open.length ? 0 : +((now - prevEnd - off) / 60000).toFixed(1) });
+  settle(a);
   route(); liveAll(a);
   return true;
 }
@@ -1338,8 +1367,8 @@ function stopOtherGo() {
 function stopWork(reason) {
   const a = getActive();
   if (!a || a.stop) return;
-  a.stop = { start: Date.now(), reason, no: a.current ? a.current.no : "" };
-  setActive(a); route(); liveAll(a);
+  a.stop = { start: Date.now(), reason, no: a.open.length === 1 ? a.open[0].no : "" };
+  settle(a); route(); liveAll(a);
   api("stopNote", { id: a.orderId, reason }).catch(() => {});
   toast(`Work stopped: ${reason}. Tap Resume when it starts again.`);
 }
@@ -1348,9 +1377,64 @@ function resumeWork() {
   if (!a || !a.stop) return;
   const x = { ...a.stop, end: Date.now() };
   (a.stops ||= []).push(x); a.stop = null;
-  setActive(a); route(); liveAll(a);
+  settle(a); route(); liveAll(a);
   api("stopNote", { id: a.orderId, resumed: true, minutes: (x.end - x.start) / 60000 }).catch(() => {});
   toast(`Work resumed after ${fmt(x.end - x.start)}.`);
+}
+// ---- One container's own Stop, Resume and Done ----
+let ctrPick = "";                                  // the container whose stop reasons are showing
+const openOne = (a, no) => a && a.open.find(c => c.no === no);
+function ctrAsk(no) { ctrPick = ctrPick === no ? "" : no; route(); }
+function ctrStop(no, reason) {
+  if (reason === "Other") { $("ctrOther").classList.remove("hidden"); return $("ctrOtherTxt").focus(); }
+  if (reason === undefined) reason = $("ctrOtherTxt").value.trim();
+  if (reason.length < 3) { $("ctrOtherTxt").focus(); return toast("Type the reason first."); }
+  const a = getActive(), c = openOne(a, no); if (!c || c.stop || a.stop) return;
+  c.stop = { start: Date.now(), reason }; ctrPick = "";
+  settle(a); route(); liveAll(a);
+  api("stopNote", { id: a.orderId, reason: `${reason} (${no})` }).catch(() => {});
+  toast(`${no} stopped: ${reason}.`);
+}
+function ctrResume(no) {
+  const a = getActive(), c = openOne(a, no); if (!c || !c.stop || a.stop) return;
+  const x = { ...c.stop, end: Date.now(), no };
+  a.stops.push(x); c.stop = null;
+  settle(a); route(); liveAll(a);
+  api("stopNote", { id: a.orderId, resumed: true, minutes: (x.end - x.start) / 60000 }).catch(() => {});
+  toast(`${no} resumed after ${fmt(x.end - x.start)}.`);
+}
+function ctrDone(no) {
+  const a = getActive(), c = openOne(a, no); if (!c) return;
+  if (a.stop) return toast("Work is stopped. Tap ▶ Resume all work first.");
+  if (c.stop) return toast(`${no} is stopped. Tap ▶ Resume on it first.`);
+  const end = Date.now(), { off, halt, stop, ...rest } = c;
+  a.containers.push({ ...rest, end, minutes: +((end - c.start - off) / 60000).toFixed(1), stopped: +(off / 60000).toFixed(2) });
+  a.open = a.open.filter(x => x !== c);
+  settle(a); route(); liveAll(a);
+}
+// Wrong container started: take it off, nothing is saved for it
+function ctrUndo(btn) {
+  if (!armOrConfirm(btn, "Tap again to undo")) return;
+  const a = getActive(), no = btn.dataset.no;
+  a.open = a.open.filter(c => c.no !== no); a.stops = a.stops.filter(x => x.no !== no);
+  settle(a); route(); liveAll(a);
+}
+function paintOpen(a) {
+  $("openList").innerHTML = a.open.map((c, i) => `<div class="ctr ${c.stop || a.stop ? "off" : ""}">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+        <div style="min-width:0"><b style="overflow-wrap:anywhere">${esc(c.no)}</b><br><small class="muted">${c.size}${cmd(c)} · ${esc(c.task || "")} · started ${clock(c.start)}</small></div>
+        <b class="ctrT" data-i="${i}" style="font-size:24px;font-variant-numeric:tabular-nums">00:00</b></div>
+      ${c.stop ? `<p style="margin:8px 0 0;color:var(--stop);font-weight:600">⏸ Stopped ${clock(c.stop.start)} · ${esc(c.stop.reason)}</p>` : ""}
+      ${a.stop ? "" : c.stop ? `<button class="big go" data-no="${esc(c.no)}" onclick="ctrResume(this.dataset.no)">▶ Resume</button>`
+      : `<div style="display:flex;gap:8px;margin-top:10px">
+          <button class="big" style="margin:0;flex:1;background:var(--stop);color:#fff" data-no="${esc(c.no)}" onclick="ctrAsk(this.dataset.no)">⏸ Stop</button>
+          <button class="big go" style="margin:0;flex:1" data-no="${esc(c.no)}" onclick="ctrDone(this.dataset.no)">✓ Done</button></div>`}
+      ${!a.stop && !c.stop && ctrPick === c.no ? `<div style="margin-top:12px"><b>Why is ${esc(c.no)} stopping?</b>
+        <div class="chips" style="margin-top:8px">${STOP_REASONS.map(r => `<button class="chip" data-no="${esc(c.no)}" onclick="ctrStop(this.dataset.no, this.textContent)">${r}</button>`).join("")}</div>
+        <div id="ctrOther" class="hidden"><input id="ctrOtherTxt" placeholder="Type the reason" maxlength="80" style="margin-top:10px">
+          <button class="big" style="background:var(--stop);color:#fff" data-no="${esc(c.no)}" onclick="ctrStop(this.dataset.no)">⏸ Stop</button></div></div>` : ""}
+      ${a.stop ? "" : `<button class="undo" id="undo-${i}" data-no="${esc(c.no)}" onclick="ctrUndo(this)">Started by mistake? Undo</button>`}
+    </div>`).join("");
 }
 function paintStop(a) {
   const role = store.get("session")?.role, on = !!a.stop, can = role === "clerk" || role === "admin" || isWorker(role);
@@ -1413,17 +1497,6 @@ async function removeCasual(b) {
   } catch { toast("No connection — try again."); }
 }
 
-function doneContainer() {
-  const a = getActive();
-  if (!a.current) return;
-  if (a.stop) return toast("Work is stopped. Tap ▶ Resume work first.");
-  const end = Date.now(), off = stopMs(a, a.current.no);
-  a.containers.push({ ...a.current, end, minutes: +((end - a.current.start - off) / 60000).toFixed(1), stopped: +(off / 60000).toFixed(2) });
-  a.current = null;
-  setActive(a);
-  route(); liveAll(a);
-}
-
 // In-app messages instead of pop-ups (pop-ups get blocked in some browsers)
 let toastT = null;
 function toast(msg) {
@@ -1447,10 +1520,10 @@ function armOrConfirm(btn, label) {
 const canFinish = a => a.containers.length > 0 || $("delay").value === "Equipment breakdown";
 function paintFinish() {
   const a = getActive(); if (!a) return;
-  const ok = canFinish(a) && !a.stop;
+  const ok = canFinish(a) && !a.stop && !a.open.length;
   $("finishBtn").style.opacity = ok ? "" : ".45";
   $("finishHint").classList.toggle("hidden", ok);
-  $("finishHint").textContent = a.stop ? "Work is stopped. Tap ▶ Resume work before you finish." : "You can finish after at least one container is done: tap ▶ on it when work starts, then ✓ Container done.";
+  $("finishHint").textContent = a.stop ? "Work is stopped. Tap ▶ Resume all work before you finish." : a.open.length ? `${count(a.open)} still open. Tap ✓ Done on each one before you finish.` : "You can finish after at least one container is done: tap ▶ Start on it when work starts, then ✓ Done.";
   $("cancelStartBtn").classList.toggle("hidden", a.containers.length > 0);
 }
 // Started the wrong order or operator: stop the timer and save nothing. Only while no container is done.
@@ -1472,15 +1545,15 @@ function cancelStart() {
 function finishWork() {
   const a = getActive();
   if (!a) return;
-  if (a.stop) return toast("Work is stopped. Tap ▶ Resume work first.");
-  if (a.current) return toast("Mark the current container as done first.");
+  if (a.stop) return toast("Work is stopped. Tap ▶ Resume all work first.");
+  if (a.open.length) return toast(`Still open: ${a.open.map(c => c.no).join(", ")}. Mark ${a.open.length > 1 ? "them" : "it"} done first.`);
   if (!canFinish(a)) return toast("Mark at least one container as done before you finish.");
   const btn = $("finishBtn");
   const n = a.containers.length;
   const taken = takenByOthers(a);
   const notDone = (a.plan || []).filter(c => forTeam(a, c) && !a.containers.some(x => x.no === c.no) && !taken.has(c.no)).length;
   if (!armOrConfirm(btn, notDone ? `${notDone} not done — tap again to finish` :
-      n ? `Tap again to finish (${n} container${n > 1 ? "s" : ""})` : "Breakdown, no containers — tap again to finish")) return;
+      n ? `Tap again to finish (${count(a.containers)})` : "Breakdown, no containers — tap again to finish")) return;
   btn.textContent = btn.dataset.label;
   const end = Date.now();
   if (n) a.task = taskSummary(a.containers);
@@ -1500,13 +1573,13 @@ function finishWork() {
   // One record per operator: each is credited with the team's containers. Reports count a container once
   // for the yard totals (same container + same start time = one container).
   const ops = teamOps(a), off = stopMs(a), base = { ...a, end, minutes: +((end - a.start - off) / 60000).toFixed(1), stopped: +(off / 60000).toFixed(2), delay: $("delay").value, synced: false };
-  delete base.operators; delete base.idle; delete base.stop;
+  delete base.operators; delete base.idle; delete base.stop; delete base.open; delete base.halts; delete base.halt;
   const jobs = store.get("jobs", []);
   ops.forEach((op, i) => jobs.push({ ...base, id: ops.length > 1 ? `${a.id}-${i + 1}` : a.id, operator: op,
     team: ops.length > 1 ? ops.join(" + ") : "", idleBefore: a.idle ? a.idle[op] : a.idleBefore }));
   store.set("jobs", jobs);
   removeActive(a.id); $("delay").value = "";
-  toast(`Saved: ${a.operator} · ${n} container${n === 1 ? "" : "s"} · ${fmt(end - a.start - off)}${off ? ` · stopped ${fmt(off)}` : ""}`);
+  toast(`Saved: ${a.operator} · ${count(a.containers)} · ${fmt(end - a.start - off)}${off ? ` · stopped ${fmt(off)}` : ""}`);
   route(); liveAll(a, true); sync().then(() => { if (!$("newJob").classList.contains("hidden") || store.get("session")?.role === "clerk") loadMyTarget(); });
 }
 
@@ -1523,7 +1596,7 @@ function renderNewJob() {
   $("todayList").innerHTML = mine.length ? mine.slice().reverse().map(j => {
     const n = (j.containers || []).length;
     const avg = n ? j.containers.reduce((t, c) => t + c.minutes, 0) / n : 0;
-    const detail = n ? `${n} container${n > 1 ? "s" : ""} · avg ${avg.toFixed(1)} min` : (j.truck || "—");
+    const detail = n ? `${count(j.containers)} · avg ${avg.toFixed(1)} min` : (j.truck || "—");
     return `
     <div class="job"><div>${esc(j.customer || j.task)}<br><small class="muted">${detail} · ${clock(j.start)}</small></div>
     <div style="text-align:right"><b>${fmt(net(j))}</b><br>
@@ -1573,23 +1646,20 @@ function renderRunning(a) {
   $("runInfo").innerHTML = `<b style="font-size:20px;color:var(--text)">${esc(a.operator)}</b><br>${esc(a.customer || a.task)} · 🚜 ${esc(a.machine || a.equipment)}${a.truck ? " · " + esc(a.truck) : ""}` +
     (a.comment ? `<div style="margin-top:8px;color:var(--text);font-size:14px">💬 ${esc(a.comment)}</div>` : "");
   const plan = a.plan || [];
-  const doneNos = [...a.containers.map(c => c.no), ...takenByOthers(a)];
+  const doneNos = [...a.containers.map(c => c.no), ...a.open.map(c => c.no), ...takenByOthers(a)];
+  paintOpen(a);
   const left = plan.map((c, i) => ({ ...c, i })).filter(c => !doneNos.includes(c.no) && forTeam(a, c));
-  $("planList").innerHTML = left.length ? left.map(c => `<button class="plan" onclick="startPlanned(${c.i})">
-      <span><b>${esc(c.no)}</b><br><small class="muted">${c.size}${cmd(c)} · ${esc(c.task)}</small></span><span style="color:var(--go)">▶</span></button>`).join("")
-    : plan.length ? `<p style="color:var(--go)">✓ Nothing left for this team — finish the work order below.</p>` : "";
+  $("planList").innerHTML = left.length ? left.map(c => `<button class="plan" ${a.stop ? "disabled" : ""} onclick="startPlanned(${c.i})">
+      <span><b>${esc(c.no)}</b><br><small class="muted">${c.size}${cmd(c)} · ${esc(c.task)}</small></span><span style="color:var(--go);white-space:nowrap;font-weight:600">▶ Start</span></button>`).join("")
+    : plan.length && !a.open.length ? `<p style="color:var(--go)">✓ Nothing left for this team — finish the work order below.</p>` : "";
   $("runStart").textContent = "Started " + clock(a.start);
 
-  // Show either "start next container" or the running container
-  $("ctrReady").classList.toggle("hidden", !!a.current || !!a.stop);
-  $("ctrActive").classList.toggle("hidden", !a.current || !!a.stop);
   paintStop(a); paintCasuals();
-  if (a.current) $("ctrInfo").textContent = `${a.current.no} · ${a.current.size}${a.current.bags ? " · " + a.current.bags + " bags" : ""}${a.current.commodity ? " · " + a.current.commodity : ""} · ${a.current.task || ""} · started ${clock(a.current.start)}`;
 
   // Finished containers in this work order
   const n = a.containers.length;
   const avg = n ? a.containers.reduce((t, c) => t + c.minutes, 0) / n : 0;
-  $("ctrStats").textContent = n ? `${n} done · avg ${avg.toFixed(1)} min` : "";
+  $("ctrStats").textContent = n ? `${n} · avg ${avg.toFixed(1)} min` : "";
   $("ctrList").innerHTML = n ? a.containers.slice().reverse().map(c => `
     <div class="job"><div>${c.no}<br><small class="muted">${c.size}${cmd(c)} · ${esc(c.task || "")} · ${clock(c.start)}–${clock(c.end)}</small></div>
     <div style="text-align:right"><b>${fmt(net(c))}</b>${c.stopped ? `<br><small class="muted">stopped ${fmt(c.stopped * 60000)}</small>` : ""}</div></div>`).join("")
@@ -1598,7 +1668,7 @@ function renderRunning(a) {
   paintFinish();
   const upd = () => {
     $("timer").textContent = fmt(workMs(a));
-    if (a.current) $("ctrTimer").textContent = fmt(Date.now() - a.current.start - stopMs(a, a.current.no));
+    document.querySelectorAll("#openList .ctrT").forEach(el => { const c = a.open[+el.dataset.i]; if (c) el.textContent = fmt(Date.now() - c.start - ctrOff(c)); });
     if (a.stop) $("stopTimer").textContent = fmt(Date.now() - a.stop.start);
   };
   upd(); clearInterval(tick); tick = setInterval(upd, 1000);
@@ -1622,7 +1692,7 @@ const dayKey = t => new Date(t).toLocaleDateString("en-CA");
 const nice = t => new Date(t).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
 
 // ---- Supervisor: customers & orders ----
-let draft = [], oSize = SIZES[0], oTask = TASKS[0], oTerm = "";
+let draft = [], oWhat = "Container", oSize = SIZES[0], oTask = TASKS[0], oTerm = "";
 // Commodity (contents) shown after the size wherever a container is listed; older orders have none
 const cmd = c => (c && c.bags ? " · " + c.bags + " bags" : "") + (c && c.commodity ? " · " + esc(c.commodity) : "");
 const termTag = o => o && o.terminal ? ` <span class="pill" style="font-size:12px;padding:1px 8px;border:1px solid var(--line);border-radius:999px">${esc(o.terminal)}</span>` : "";
@@ -1634,11 +1704,12 @@ const uniqC = l => { const k = new Set(); return l.filter(c => { const x = c.no 
 const uniqW = l => { const k = new Set(); return l.filter(j => { const x = String(j.id).replace(/^(WO-[^-]+)-\d+$/, "$1"); return k.has(x) ? false : (k.add(x), true); }); };
 // Working time of a saved work order or container: start to finish, less the time it was stopped
 const net = x => Math.max(0, x.end - x.start - (x.stopped || 0) * 60000);
-// Stopped time (ms) of a running work order; with a container number, only the stops during that container
-const stopMs = (a, no) => [...(a.stops || []), ...(a.stop ? [{ ...a.stop, end: Date.now() }] : [])]
-  .filter(x => no === undefined || x.no === no).reduce((t, x) => t + (x.end - x.start), 0);
+// Stopped time (ms) of a running work order: only while all of it was stopped. On this device that is in halts / halt;
+// the live list from the Sheet carries the same thing as stops / stop.
+const haltNow = a => a.halts ? a.halt : a.stop;
+const stopMs = a => [...(a.halts || a.stops || []), ...(haltNow(a) ? [{ ...haltNow(a), end: Date.now() }] : [])].reduce((t, x) => t + (x.end - x.start), 0);
 const workMs = a => Math.max(0, Date.now() - a.start - stopMs(a));
-const stopTag = a => a.stop ? ` <span style="color:var(--stop)">⏸ stopped ${clock(a.stop.start)} · ${esc(a.stop.reason)}</span>` : "";
+const stopTag = a => haltNow(a) ? ` <span style="color:var(--stop)">⏸ stopped ${clock(haltNow(a).start)} · ${esc(haltNow(a).reason)}</span>` : "";
 const uniqJ = l => { const k = new Set(); return l.filter(j => { const x = (j.orderId || j.id) + "|" + j.start; return k.has(x) ? false : (k.add(x), true); }); };
 const taskSummary = list => {
   const n = {}; list.forEach(c => n[c.task] = (n[c.task] || 0) + 1);
@@ -1646,6 +1717,7 @@ const taskSummary = list => {
 };
 
 async function renderOrders() {
+  chips($("oWhatChips"), ["Container", TRUCK], oWhat, v => { oWhat = v; bagsMode(); $("oNo").focus(); });
   chips($("oSizeChips"), SIZES, oSize, v => { oSize = v; bagsMode(); });
   chips($("oTermChips"), TERMINALS, oTerm, v => oTerm = v);
   bagsMode();
@@ -1832,7 +1904,7 @@ function paintClerkOrders(list) {
     // Which operator has which container ("Give each container to an operator", or being worked now)
     Object.values(getActives()).filter(a => a.orderId === x.id).forEach(a => {
       if (a.own) (a.plan || []).forEach(c => who[c.no] = a.operator);
-      if (a.current) who[a.current.no] = a.operator;
+      a.open.forEach(c => who[c.no] = a.operator);
     });
     return `<div class="card" style="background:var(--bg);margin:10px 0 0">
       <div style="display:flex;justify-content:space-between;gap:8px">
@@ -1843,7 +1915,7 @@ function paintClerkOrders(list) {
       </div>
       <div style="margin-top:8px">${left.map(c => `<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:4px">
         <span>⬜ ${esc(c.no)} <small class="muted">${c.size}${cmd(c)}</small>${who[c.no] ? ` <small style="color:var(--go)">→ ${esc(who[c.no])}</small>` : ""}</span><span class="muted">${esc(c.task)}</span></div>`).join("")}
-        <small class="muted">${left.length} container${left.length === 1 ? "" : "s"} to do${x.containers.length > left.length ? ` · ${x.containers.length - left.length} done` : ""}</small></div>
+        <small class="muted">${count(left)} to do${x.containers.length > left.length ? ` · ${x.containers.length - left.length} done` : ""}</small></div>
       ${approvalBox(x)}
       ${commentBox(x)}
       ${teamPicker(x)}
@@ -1930,7 +2002,7 @@ function teamPicker(x) {
   const freeOps = ops.filter(n => !busyOps.has(n));
   const msState = orderMs.map(n => { const m = machines.find(y => y.name === n); return { n, down: m && (m.status === "Breakdown" || m.status === "Service") ? m.status : "", busy: busyMs.has(n) }; });
   const freeMs = msState.filter(m => !m.down && !m.busy);
-  const takenNos = new Set(mine.flatMap(a => [...a.containers.map(c => c.no), ...(a.current ? [a.current.no] : []), ...(a.own ? (a.plan || []).map(c => c.no) : [])]));
+  const takenNos = new Set(mine.flatMap(a => [...a.containers.map(c => c.no), ...a.open.map(c => c.no), ...(a.own ? (a.plan || []).map(c => c.no) : [])]));
   const left = x.containers.filter(c => !c.done && !takenNos.has(c.no)).length;
   const pre = !mine.length;     // nothing running yet: tick everyone (one team); untick to split into teams
   const teams = mine.map(a => `<button class="big go" style="margin-top:10px;padding:14px" onclick="openWork('${a.id}')">⏱ Open — ${esc(a.operator)}${a.machine ? " · " + esc(a.machine) : ""}</button>`).join("");
@@ -2091,8 +2163,8 @@ function paintRunning() {
   const list = Object.values(getActives());
   $("runCard").classList.toggle("hidden", !list.length);
   $("runList").innerHTML = list.map(a => `<div class="job" style="align-items:center">
-      <div><b>${esc(a.operator)}</b><br><small class="muted">${esc(a.customer || "")} · ${a.containers.length} done${a.current ? " · on " + esc(a.current.no) : ""}${stopTag(a)}</small></div>
-      <div style="text-align:right"><b class="${a.stop ? "" : "runT"}" data-t="${a.start + stopMs(a)}">${fmt(workMs(a))}</b><br>
+      <div><b>${esc(a.operator)}</b><br><small class="muted">${esc(a.customer || "")} · ${a.containers.length} done${a.open.length ? " · on " + esc(a.open.map(c => c.no).join(", ")) : ""}${stopTag(a)}</small></div>
+      <div style="text-align:right"><b class="${a.halt ? "" : "runT"}" data-t="${a.start + stopMs(a)}">${fmt(workMs(a))}</b><br>
         <button class="chip" onclick="openWork('${a.id}')">Open</button></div></div>`).join("");
 }
 setInterval(() => document.querySelectorAll(".runT").forEach(el => el.textContent = fmt(Date.now() - +el.dataset.t)), 1000);
@@ -2135,21 +2207,23 @@ async function addCustomer() {
 
 // Sulphur bags: the number box becomes a batch / truck ref, and the number of bags is asked for
 function bagsMode() {
-  const b = oSize === BAGS;
-  $("oNoLbl").textContent = b ? "Batch / truck ref" : "Container number";
-  $("oNo").placeholder = b ? "e.g. T123 ABC or batch 14" : "e.g. MSCU1234567";
+  const k = oWhat === TRUCK, b = !k && oSize === BAGS;
+  $("oSizeBox").classList.toggle("hidden", k);
+  $("oNoLbl").textContent = k ? "Truck number" : b ? "Batch / truck ref" : "Container number";
+  $("oNo").placeholder = k ? "e.g. T123 ABC" : b ? "e.g. T123 ABC or batch 14" : "e.g. MSCU1234567";
+  $("oAdd").textContent = k ? "+ Add truck to order" : "+ Add container to order";
   $("oBagsBox").classList.toggle("hidden", !b);
   if (b && !$("oCommodity").value) $("oCommodity").value = "Sulphur";
 }
 function addDraft() {
-  const no = $("oNo").value.trim().toUpperCase(), isBags = oSize === BAGS, bags = Math.round(Number($("oBags").value));
-  if (!no) return $("oErr").textContent = isBags ? "Enter the batch or truck ref for the bags." : "Enter the container number.";
+  const no = $("oNo").value.trim().toUpperCase(), k = oWhat === TRUCK, isBags = !k && oSize === BAGS, bags = Math.round(Number($("oBags").value));
+  if (!no) return $("oErr").textContent = isBags ? "Enter the batch or truck ref for the bags." : k ? "Enter the truck number." : "Enter the container number.";
   if (isBags && !(bags > 0)) return $("oErr").textContent = "Enter the number of bags.";
   if (draft.some(c => c.no === no)) return $("oErr").textContent = `${no} is already in this order.`;
   $("oErr").textContent = "";
   const t = taskName(oTask, "oTaskOther");
   if (!t) { $("oTaskOther").focus(); return $("oErr").textContent = "Type what the task is (you picked Other)."; }
-  draft.push({ no, size: oSize, commodity: $("oCommodity").value.trim().slice(0, 80), task: t, ...(isBags ? { bags } : {}) });
+  draft.push({ no, size: k ? TRUCK : oSize, commodity: $("oCommodity").value.trim().slice(0, 80), task: t, ...(isBags ? { bags } : {}) });
   $("oNo").value = ""; $("oBags").value = ""; $("oNo").focus();
   renderDraft();
 }
@@ -2176,7 +2250,7 @@ async function assignOrder() {
   if (!ms.length) return $("oErr").textContent = "Tick at least one machine.";
   if (me.role !== "clerk" && !order.clerk) return $("oErr").textContent = "Pick the clerk for this order.";
   if (!ops.length) return $("oErr").textContent = "Tick at least one operator. Without one, no operator sees the order.";
-  if (!draft.length) return $("oErr").textContent = "Add at least one container.";
+  if (!draft.length) return $("oErr").textContent = "Add at least one container or truck.";
   $("oErr").textContent = "Assigning…";
   try {
     const r = await api("assign", { order });
@@ -2551,7 +2625,7 @@ async function downloadReport() {
       ["Work orders", wos.length], ["Containers handled", yard.length],
       ["Average minutes per container", teamAvg], ["Containers per hour", hours ? r1(yard.length / hours) : ""],
       ["Average work order (min)", avg(wos, j => j.minutes)], ["Delays reported", wos.filter(j => j.delay).length],
-      ["Stopped time (min)", r1(ex.stops.reduce((t, x) => t + x.minutes, 0))], ["Casuals used", new Set(ex.casuals.map(x => x.name)).size],
+      ["Stopped time (min)", r1(uniqW(jobs).reduce((t, j) => t + (j.stopped || 0), 0))], ["Casuals used", new Set(ex.casuals.map(x => x.name)).size],
       ["Average wait to start (min)", waits.length ? r1(waits.reduce((t, m) => t + m, 0) / waits.length) : ""]
     ];
     const byOp = Object.entries(group(ctrs, c => c.operator)).map(([op, l]) => {
@@ -2756,7 +2830,7 @@ function renderActive(jobs, shifts, live, from, to) {
   const names = [...new Set([...jobs.map(j => j.operator), ...live.map(a => a.operator)])].sort();
   if (!names.length) { $("actSub").textContent = ""; return $("active").innerHTML = `<p class="muted">No work in this period.</p>`; }
   const spans = name => {
-    const list = jobs.filter(j => j.operator === name).map(j => ({ s: j.start, e: j.end, n: (j.containers || []).length, c: j.customer, off: (j.stopped || 0) * 60000, stops: j.stops || [] }));
+    const list = jobs.filter(j => j.operator === name).map(j => ({ s: j.start, e: j.end, n: (j.containers || []).length, c: j.customer, off: (j.stopped || 0) * 60000, stops: (j.stops || []).reduce((t, x) => t + x.end - x.start, 0) > (j.stopped || 0) * 60000 + 9000 ? (j.stops || []).filter(x => !x.no) : j.stops || [] }));
     const a = live.find(x => x.operator === name);
     if (a && a.start >= from && a.start < to) list.push({ s: a.start, e: Math.min(now, to), n: (a.containers || []).length, c: a.customer, live: true, off: stopMs(a), stops: [...(a.stops || []), ...(a.stop ? [{ ...a.stop, end: now }] : [])] });
     return list.sort((x, y) => x.s - y.s);
@@ -2865,7 +2939,7 @@ async function renderRecords(jobs) {
       ${(j.containers || []).map((c, i) => `<div class="rec-ed">
         <div class="row2">
           <div><label style="margin-top:0">Container</label><input id="c-no-${j.id}-${i}" value="${esc(c.no)}"></div>
-          <div><label style="margin-top:0">Size</label><select id="c-sz-${j.id}-${i}">${opt([...new Set([c.size, ...SIZES])], c.size)}</select></div>
+          <div><label style="margin-top:0">Size</label><select id="c-sz-${j.id}-${i}">${opt([...new Set([c.size, ...SIZES, TRUCK])], c.size)}</select></div>
           <div><label>Task</label><select id="c-tk-${j.id}-${i}">${opt([...new Set([c.task || j.task, ...TASKS])], c.task || j.task)}</select></div>
           <div><label>Time taken</label><input disabled value="${fmt(net(c))}${c.stopped ? ` (stopped ${fmt(c.stopped * 60000)})` : ""}"></div>
           <div><label>Started</label><input type="datetime-local" step="1" id="c-st-${j.id}-${i}" value="${toInput(c.start)}"></div>
@@ -3050,7 +3124,7 @@ async function assignTrip() {
   const order = $("trOrder").value;
   const trip = { order, customer: $("trCust").value.trim(), containers: order ? ticked("trC") : $("trNos").value.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean),
     driver: $("trDriver").value, truck: $("trTruck").value.trim(), from: $("trFrom").value.trim(), to: $("trTo").value.trim(), note: $("trNote").value.trim() };
-  const e = !order && !trip.customer ? "Enter the customer." : !trip.containers.length ? (order ? "Tick at least one container." : "Add at least one container.") : !trip.driver ? "Pick the driver." : !trip.truck ? "Enter the truck number." : !trip.to ? "Enter where it is going." : "";
+  const e = !order && !trip.customer ? "Enter the customer." : !trip.containers.length ? (order ? "Tick at least one container." : "Add at least one container or truck.") : !trip.driver ? "Pick the driver." : !trip.truck ? "Enter the truck number." : !trip.to ? "Enter where it is going." : "";
   if (e) return $("trErr").textContent = e;
   $("trErr").textContent = "Saving…"; $("trSave").disabled = true;
   try {
@@ -3221,7 +3295,7 @@ function renderSuper() {
   const yard = uniqC(ctrs), wos = uniqJ(jobs);
   const waited = wos.filter(j => j.assignedAt && j.start >= j.assignedAt).map(j => (j.start - j.assignedAt) / 60000);
   const teamAvg = avgOf(yard, c => c.minutes);
-  const { stops, casuals } = extras(jobs), offMin = stops.reduce((t, x) => t + x.minutes, 0);
+  const { stops, casuals } = extras(jobs), offMin = uniqW(jobs).reduce((t, j) => t + (j.stopped || 0), 0);   // time the whole order stood still; two containers stopped together count once
   const woHours = wos.reduce((t, j) => t + j.minutes, 0) / 60;
 
   // Team totals
@@ -3450,12 +3524,12 @@ async function onEnter(e, fn) {
 // ---- Start ----
 if (TRAIN) { $("trainBar").classList.remove("hidden"); $("trainHint").classList.remove("hidden"); $("trainLink").classList.add("hidden"); document.title = "TRAINING · " + document.title; }
 chips($("taskChips"), TASKS, task, v => { task = v; otherBox("taskOther", v); });
-chips($("sizeChips"), SIZES, size, v => size = v);
+chips($("sizeChips"), [...SIZES, TRUCK], size, v => size = v);
 route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31b";
+const APP_VERSION = "2026-12-31c";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
