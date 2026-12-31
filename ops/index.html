@@ -428,8 +428,10 @@
         <input id="oNo" placeholder="e.g. MSCU1234567" autocapitalize="characters">
         <div id="oSizeBox"><label>Size / type</label>
         <div class="chips" id="oSizeChips"></div></div>
-        <div id="oBagsBox" class="hidden"><label>Number of bags</label>
-          <input id="oBags" type="number" inputmode="numeric" min="1" placeholder="e.g. 400"></div>
+        <div id="oBagsBox" class="hidden"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div><label>Bags per truck</label><input id="oBags" type="number" inputmode="numeric" min="1" placeholder="e.g. 32" oninput="paintBags()"></div>
+          <div><label>Number of trucks</label><input id="oTrucks" type="number" inputmode="numeric" min="1" placeholder="e.g. 17" oninput="paintBags()"></div></div>
+          <b id="oBagSum" style="display:block;margin-top:8px"></b></div>
         <label>Commodity <small class="muted">(what is inside — stays filled for the next one)</small></label>
         <input id="oCommodity" list="commodityList" placeholder="e.g. Copper cathodes, Fertiliser, Empty" maxlength="80">
         <datalist id="commodityList">
@@ -527,6 +529,15 @@
         <div id="tgDaysE" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:8px"></div>
         <div class="err" id="tgErrE"></div>
         <button class="big go" id="tgSaveE" onclick="saveTarget('E')">Save target</button>
+      </details>
+    </div>
+    <div class="card needs-report" data-tabs="dash ops" id="tgCardP">
+      <b>🎯 Sulphur bagging target</b><div class="muted" id="tgSubP" style="font-size:13px;margin:2px 0 6px"></div>
+      <div id="tgListP"></div>
+      <details id="tgEditP" class="no-tv" style="margin-top:12px"><summary class="muted" style="cursor:pointer">Change the sulphur bagging target</summary>
+        <div id="tgDaysP" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:8px"></div>
+        <div class="err" id="tgErrP"></div>
+        <button class="big go" id="tgSaveP" onclick="saveTarget('P')">Save target</button>
       </details>
     </div>
     <div class="card needs-report" data-tabs="dash ops" id="tgCardG">
@@ -720,7 +731,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-31g"></script>
+<script src="training.js?v=2026-12-31h"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1172,6 +1183,7 @@ async function loadMyOrders() {
     if (store.get("session")?.name !== me) return;      // someone else signed in while this was loading
     if (!r.ok) { $("jobErr").textContent = "Your orders didn't load: " + r.error; return; }
     store.set("myOrders", r.orders); store.set("myOrdersFor", me); paintMyOrders();
+    const tg = store.get("myTarget"); if (tg && tg.tag === me + "|" + dayKey(Date.now()) && !$("newJob").classList.contains("hidden")) paintMyTarget(tg);
   } catch { $("jobErr").textContent = "No connection — showing the last known orders."; return; }
   $("jobErr").textContent = "";
 }
@@ -1743,8 +1755,12 @@ function paintMyTarget(r) {
   $("myTg").classList.add("hidden"); $("myTgC").classList.add("hidden");
   box.classList.toggle("hidden", !(r && r.days));
   if (!r || !r.days) return;
-  // Operators: work on the empty handler has its own rows, and days spent only on it are taken off his own target
-  const eh = r.eh, off = k => eh ? eh.off[k] : 0, ehNow = eh && (eh.today || [...store.get("myOrders", []), ...Object.values(getActives())].some(o => o.equipment === "Empty handler"));
+  // Operators: the empty handler and sulphur bags have their own rows, and days spent only on those are taken off his own target
+  const dow = new Date().getDay(), offs = r.off || (r.eh && r.eh.off), off = k => offs ? offs[k] : 0, waiting = [...store.get("myOrders", []), ...Object.values(getActives())];
+  const extra = [[r.eh, "Empty handler", "", o => o.equipment === EH], [r.bag, "Sulphur bags", " bags", o => (o.containers || []).concat(o.plan || []).some(c => !c.done && isBags(c))]].filter(([e]) => e);
+  // Assigned to one of them today, or already worked on it. If that is all he has, his usual target for today is left out.
+  const y0 = new Date().setHours(0, 0, 0, 0) - 86400000, now = waiting.filter(o => (o.start || o.assigned || 0) >= y0);
+  const shown = extra.filter(([e, , , due]) => e.today || now.some(due)), onlyThat = shown.length && !r.today && !now.some(o => !extra.some(([, , , due]) => due(o)));
   const goal = r.days[new Date().getDay()] - off("today"), all = r.days.reduce((t, n) => t + n, 0) - off("week");
   let whole = 0;                                 // the month's target: each working day of this calendar month added up
   for (const d = new Date(new Date().getFullYear(), new Date().getMonth(), 1), m = d.getMonth(); d.getMonth() === m; d.setDate(d.getDate() + 1)) whole += r.days[d.getDay()];
@@ -1755,10 +1771,10 @@ function paintMyTarget(r) {
   const side = k => r.parts ? ` · ground ${r.parts[k][0]}, machine ${r.parts[k][1]}` : "";      // supervisors: where it came from
   const left = (n, g) => n >= g ? "✓ Target reached" : `${g - n} to go`;
   box.innerHTML = `<b>🎯 Your target</b> <small class="muted">· containers${role === "clerk" ? " you recorded" : role === "supervisor" ? " done on your orders" : ""}</small>` +
-    (ehNow ? row("Empty handler today", eh.today, eh.goal.today || eh.days[new Date().getDay()], left(eh.today, eh.goal.today || eh.days[new Date().getDay()])) : "") +
-    (off("today") ? "" : row("Today", r.today, goal, (goal ? left(r.today, goal) : "No target today") + side("today"))) + row("This week", r.week, all, (all ? left(r.week, all) : "No target this week") + side("week")) +
+    shown.map(([e, name, unit]) => { const g = e.goal.today || e.days[dow]; return row(name + " today", e.today, g, g ? (e.today >= g ? "✓ Target reached" : g - e.today + unit + " to go") : "No target today"); }).join("") +
+    (off("today") || onlyThat ? "" : row("Today", r.today, goal, (goal ? left(r.today, goal) : "No target today") + side("today"))) + row("This week", r.week, all, (all ? left(r.week, all) : "No target this week") + side("week")) +
     (r.month === undefined ? "" : row("This month", r.month, whole, (whole ? left(r.month, whole) : "No target this month") + side("month"))) +
-    (eh && eh.month ? row("Empty handler this month", eh.month, eh.goal.month, "Only the days you were on it") : "") +
+    extra.map(([e, name]) => e.month ? row(name + " this month", e.month, e.goal.month, "Only the days you were on it") : "").join("") +
     `<small class="muted">Counted when the work order is finished.${r.quick ? r.all ? "" : ` ${r.quick} today not counted: done in under 1 minute.` : ""}</small>`;
 }
 function renderRunning(a) {
@@ -1843,7 +1859,10 @@ async function renderOrders() {
   chips($("oSizeChips"), SIZES, oSize, v => { oSize = v; bagsMode(); });
   chips($("oTermChips"), TERMINALS, oTerm, v => oTerm = v);
   bagsMode();
-  chips($("oTaskChips"), TASKS, oTask, v => { oTask = v; otherBox("oTaskOther", v); });
+  chips($("oTaskChips"), TASKS, oTask, v => {
+    oTask = v; otherBox("oTaskOther", v);
+    if (v === "Bagging" && oWhat !== TRUCK && oSize !== BAGS) { oSize = BAGS; chips($("oSizeChips"), SIZES, oSize, w => { oSize = w; bagsMode(); }); bagsMode(); }
+  });
   paintMachinePicker();
   renderDraft();
   const me = store.get("session"), clerk = me.role === "clerk";
@@ -2387,16 +2406,19 @@ function bagsMode() {
   $("oBagsBox").classList.toggle("hidden", !b);
   if (b && !$("oCommodity").value) $("oCommodity").value = "Sulphur";
 }
+// Sulphur bags: the order holds the total, because the target is counted in bags
+const bagTotal = () => Math.round(Number($("oBags").value)) * Math.round(Number($("oTrucks").value));
+function paintBags() { const n = bagTotal(); $("oBagSum").textContent = n > 0 ? `= ${n.toLocaleString("en-GB")} bags in total` : ""; }
 function addDraft() {
-  const no = $("oNo").value.trim().toUpperCase(), k = oWhat === TRUCK, isBags = !k && oSize === BAGS, bags = Math.round(Number($("oBags").value));
+  const no = $("oNo").value.trim().toUpperCase(), k = oWhat === TRUCK, isBags = !k && oSize === BAGS, bags = bagTotal();
   if (!no) return $("oErr").textContent = isBags ? "Enter the batch or truck ref for the bags." : k ? "Enter the truck number." : "Enter the container number.";
-  if (isBags && !(bags > 0)) return $("oErr").textContent = "Enter the number of bags.";
+  if (isBags && !(bags > 0)) return $("oErr").textContent = "Enter the bags per truck and the number of trucks.";
   if (draft.some(c => c.no === no)) return $("oErr").textContent = `${no} is already in this order.`;
   $("oErr").textContent = "";
   const t = taskName(oTask, "oTaskOther");
   if (!t) { $("oTaskOther").focus(); return $("oErr").textContent = "Type what the task is (you picked Other)."; }
   draft.push({ no, size: k ? TRUCK : oSize, commodity: $("oCommodity").value.trim().slice(0, 80), task: t, ...(isBags ? { bags } : {}) });
-  $("oNo").value = ""; $("oBags").value = ""; $("oNo").focus();
+  $("oNo").value = ""; $("oBags").value = $("oTrucks").value = ""; paintBags(); $("oNo").focus();
   renderDraft();
 }
 function removeDraft(i) { draft.splice(i, 1); renderDraft(); }
@@ -3363,8 +3385,10 @@ function setTab(t) {
 // The empty handler's target belongs to the machine: whoever drives it that day is measured against it, and that work
 // is left out of his own forklift or reach stacker target. (Work shared with forklifts on one timer stays with his own.)
 const EH = "Empty handler";
-const TG_KINDS = { "": "Forklift", R: "Reach stacker", E: EH, G: "Ground", M: "Machine", B: "Both", S: "Supervisor" }, TG_MIN = 60000;   // key = ending of that card's ids
-const TG_WHO = { "Forklift": "Forklift operators", "Reach stacker": "Reach stacker operators", [EH]: "Whoever drove it", "Ground": "Ground tally clerks", "Machine": "Machine tally clerks", "Both": "Tally clerks doing ground and machine", "Supervisor": "Supervisors" };
+// Sulphur bags moved by a forklift operator are counted in bags against their own target, not as one container of his 8.
+const BAGGING = "Sulphur bagging", isBags = c => c.size === BAGS && +c.bags > 0;
+const TG_KINDS = { "": "Forklift", R: "Reach stacker", E: EH, P: BAGGING, G: "Ground", M: "Machine", B: "Both", S: "Supervisor" }, TG_MIN = 60000;   // key = ending of that card's ids
+const TG_WHO = { "Forklift": "Forklift operators", "Reach stacker": "Reach stacker operators", [EH]: "Whoever drove it", [BAGGING]: "Forklift operators on sulphur bags", "Ground": "Ground tally clerks", "Machine": "Machine tally clerks", "Both": "Tally clerks doing ground and machine", "Supervisor": "Supervisors" };
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function targetRows(kind, jobs, from, to) {
   const days = report.targets && report.targets[kind];
@@ -3372,20 +3396,25 @@ function targetRows(kind, jobs, from, to) {
   const all = (report.countAll || []).includes(kind);
   let goal = 0, full = 0;                     // goal = up to and including today; full = the whole period
   for (const d = new Date(from); d.getTime() < to; d.setDate(d.getDate() + 1)) { full += days[d.getDay()]; if (d.getTime() <= Date.now()) goal += days[d.getDay()]; }
-  const hasEH = !!report.targets[EH], onEH = j => hasEH && j.equipment === EH, opKind = !!OP_KINDS[kind];
-  const team = kind === EH ? [...new Set(jobs.filter(onEH).map(j => j.operator))] : (report.drivers || []).filter(u => u.kind === kind).map(u => u.name);
-  const sumDays = set => [...set].reduce((s, k) => { const [y, m, d] = k.split("-"); return s + days[new Date(y, m - 1, d).getDay()]; }, 0), daysOf = l => new Set(l.flatMap(j => j.containers || []).map(c => dayKey(c.start)));
+  const opKind = !!OP_KINDS[kind], own = kind === EH || kind === BAGGING ? kind : "", kinds = Object.fromEntries((report.drivers || []).map(u => [u.name, u.kind]));
+  // Which target a container belongs to: sulphur bags, the empty handler, or "" = the operator's own
+  const side = (j, c) => report.targets[BAGGING] && kinds[j.operator] === "Forklift" && isBags(c) ? BAGGING : report.targets[EH] && j.equipment === EH ? EH : "";
+  const work = opKind || own ? jobs.flatMap(j => (j.containers || []).map(c => ({ ...c, who: j.operator, side: side(j, c) }))) : [];
+  // Bags are shared equally between the operators who worked the same load together
+  const crew = {}; if (own === BAGGING) work.forEach(c => (crew[c.no + "|" + c.start] ||= new Set()).add(c.who));
+  const team = own ? [...new Set(work.filter(c => c.side === own).map(c => c.who))] : (report.drivers || []).filter(u => u.kind === kind).map(u => u.name);
+  const daysOf = l => new Set(l.map(c => dayKey(c.start))), sumDays = set => [...set].reduce((s, k) => { const [y, m, d] = k.split("-"); return s + days[new Date(y, m - 1, d).getDay()]; }, 0);
   const list = team.map(name => {
     // An operator is credited with what he handled, a clerk with what he recorded, a supervisor with what was done on
     // orders he gave, as recorded by clerks. For clerks and supervisors a container shared by two operators counts once.
     const by = CLERK_TYPES[kind] ? "by" : kind === "Supervisor" ? "sup" : "";
-    const cs = by ? uniqC(jobs.filter(j => j[by] === name).flatMap(j => (j.containers || []).map(c => ({ ...c, rs: /Reach stacker/.test(j.equipment) })))) : jobs.filter(j => j.operator === name && (kind === EH ? onEH(j) : !onEH(j))).flatMap(j => j.containers || []), quick = cs.filter(c => net(c) < TG_MIN).length;
+    const cs = by ? uniqC(jobs.filter(j => j[by] === name).flatMap(j => (j.containers || []).map(c => ({ ...c, rs: /Reach stacker/.test(j.equipment) })))) : work.filter(c => c.who === name && c.side === own), quick = cs.filter(c => net(c) < TG_MIN).length;
     const good = all ? cs : cs.filter(c => net(c) >= TG_MIN);
-    // His goal: for the empty handler, only the days he was on it; for his own machine, not the days he was only on the empty handler
+    // His goal: for bags and the empty handler, only the days he was on them; for his own machine, not the days he was only on those
     let g = goal;
-    if (kind === EH) g = sumDays(daysOf(jobs.filter(j => j.operator === name && onEH(j))));
-    else if (opKind && hasEH) { const own = daysOf(jobs.filter(j => j.operator === name && !onEH(j))); g -= sumDays([...daysOf(jobs.filter(j => j.operator === name && onEH(j)))].filter(k => !own.has(k))); }
-    return { name, goal: g, away: opKind && g < goal, done: good.length, quick, days: new Set(good.map(c => dayKey(c.start))).size, rs: kind === "Supervisor" ? good.filter(c => c.rs).length : null };
+    if (own) g = sumDays(daysOf(cs));
+    else if (opKind) { const mine = daysOf(cs); g -= sumDays([...daysOf(work.filter(c => c.who === name && c.side))].filter(k => !mine.has(k))); }
+    return { name, goal: g, away: opKind && g < goal, done: kind === BAGGING ? Math.round(good.reduce((s, c) => s + c.bags / crew[c.no + "|" + c.start].size, 0)) : good.length, quick, days: new Set(good.map(c => dayKey(c.start))).size, rs: kind === "Supervisor" ? good.filter(c => c.rs).length : null };
   }).sort((a, b) => b.done - a.done || b.quick - a.quick || a.name.localeCompare(b.name));
   return { days, goal, full, list, all };
 }
@@ -3396,23 +3425,23 @@ function paintTargets(k, jobs, from, to) {
   const hit = t.list.filter(x => x.goal && x.done >= x.goal).length;
   $("tgSub" + k).textContent = TG_WHO[kind] + " · " + (from > Date.now() ? "this period hasn't started"
     : !t.goal ? `no target ${period === "Day" ? "on " + new Date(from).toLocaleDateString("en-GB", { weekday: "long" }) : "yet"}`
-    : kind === EH ? `${period === "Day" ? t.goal : Math.max(...t.days)} containers a day · ${hit} of ${t.list.length} on target`
+    : kind === EH || kind === BAGGING ? `${period === "Day" ? t.goal : Math.max(...t.days)} ${kind === EH ? "containers" : "bags"} a day${kind === BAGGING ? ", shared loads split equally" : ""} · ${hit} of ${t.list.length} on target`
     : `${t.goal} containers each${period !== "Day" && t.full !== t.goal ? ` by today (${t.full} for the whole ${period.toLowerCase()})` : ""} · ${hit} of ${t.list.length} on target`);
   $("tgList" + k).innerHTML = t.list.length ? t.list.map(x => {
     const ok = x.goal && x.done >= x.goal;
-    const sub = [x.away ? x.goal ? "days on the empty handler left out" : "on the empty handler" : "", x.rs === null ? "" : `ground ${x.done - x.rs} · machine ${x.rs}`, period !== "Day" ? `worked ${x.days} day${x.days === 1 ? "" : "s"}` : "", x.quick ? t.all ? `includes ${x.quick} logged in under 1 minute` : `${x.quick} not counted, under 1 minute` : ""].filter(Boolean).join(" · ");
+    const sub = [x.away ? x.goal ? "days on sulphur bags or the empty handler left out" : "on sulphur bags or the empty handler" : "", x.rs === null ? "" : `ground ${x.done - x.rs} · machine ${x.rs}`, period !== "Day" ? `worked ${x.days} day${x.days === 1 ? "" : "s"}` : "", x.quick ? t.all ? `includes ${x.quick} logged in under 1 minute` : `${x.quick} not counted, under 1 minute` : ""].filter(Boolean).join(" · ");
     return `<div class="tg ${ok ? "hit" : ""}"><span>${ok ? "✓ " : ""}${esc(x.name)}${sub ? `<br><small class="muted">${sub}</small>` : ""}</span>
       <span style="text-align:right;white-space:nowrap"><b>${x.done}</b>${x.goal ? ` <span class="muted">/ ${x.goal}</span> · <b>${pctOf(x.done, x.goal)}%</b>` : ""}</span>
       ${x.goal ? `<div class="bar"><i style="width:${Math.min(100, x.done / x.goal * 100)}%"></i></div>` : ""}</div>`;
-  }).join("") : `<p class="muted">${kind === EH ? "Nobody has finished work on the empty handler in this period." : "Nobody has this type yet."}</p>`;
+  }).join("") : `<p class="muted">${kind === EH ? "Nobody has finished work on the empty handler in this period." : kind === BAGGING ? "No forklift operator has finished sulphur bags in this period." : "Nobody has this type yet."}</p>`;
   if (!$("tgEdit" + k)) return;                 // the supervisor target is worked out, not typed in
   $("tgEdit" + k).classList.toggle("hidden", !(me.role === "manager" || me.role === "admin"));
   if (!$("tgEdit" + k).open || !$("tgDays" + k).children.length)       // don't overwrite figures being typed
-    $("tgDays" + k).innerHTML = [1, 2, 3, 4, 5, 6, 0].map(i => `<div><label>${DAYS[i]}</label><input type="number" inputmode="numeric" min="0" max="200" id="tg${k}-${i}" value="${t.days[i]}"></div>`).join("");
+    $("tgDays" + k).innerHTML = [1, 2, 3, 4, 5, 6, 0].map(i => `<div><label>${DAYS[i]}</label><input type="number" inputmode="numeric" min="0" max="999" id="tg${k}-${i}" value="${t.days[i]}"></div>`).join("");
 }
 async function saveTarget(k) {
   const v = DAYS.map((_, i) => $("tg" + k + "-" + i).value.trim());
-  if (v.some(x => !/^\d{1,3}$/.test(x) || +x > 200)) return $("tgErr" + k).textContent = "Each day needs a whole number from 0 to 200. Use 0 for no target.";
+  if (v.some(x => !/^\d{1,3}$/.test(x) || +x > 999)) return $("tgErr" + k).textContent = "Each day needs a whole number from 0 to 999. Use 0 for no target.";
   $("tgErr" + k).textContent = "Saving…"; $("tgSave" + k).disabled = true;
   try {
     const r = await api("saveTarget", { kind: TG_KINDS[k], days: v.map(Number) });
@@ -3719,7 +3748,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31g";
+const APP_VERSION = "2026-12-31h";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
