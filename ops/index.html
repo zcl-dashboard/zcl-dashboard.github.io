@@ -274,6 +274,7 @@
       <div class="muted" id="stopInfo" style="margin-top:4px"></div>
       <div class="timer" id="stopTimer" style="color:var(--stop)">00:00</div>
       <button class="big go" onclick="resumeWork()">▶ Resume all work</button>
+      <div id="swapAll"></div>
     </div>
     <div id="stopList"></div>
   </div>
@@ -701,7 +702,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-31c"></script>
+<script src="training.js?v=2026-12-31d"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -711,12 +712,19 @@ const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmr
 async function api(action, extra = {}, who = store.get("session")) {
   const r = TRAIN ? await window.ZCL_TRAIN.api(action, { name: who?.name, pin: who?.pin, ...extra })   // training: never the real Sheet
     : await (await fetch(API, { method: "POST", body: JSON.stringify({ action, name: who?.name, pin: who?.pin, ...extra }) })).json();
+  if (r && Array.isArray(r.orders)) r.orders.forEach(asFinished);
   if (r && r.ok === false && action !== "login" && BAD_SIGN_IN.test(r.error)) signInRejected(who);
   return r;
 }
 // The Sheet refused the name + PIN saved on this device (PIN changed on another device, reset, or the account
 // was renamed). Go straight to the sign-in page instead of repeating a warning. Running timers and work not
 // uploaded yet stay in the phone's storage: they carry on, and upload, once that person signs in again.
+// Containers finished on this device: an answer from the Sheet that is a moment behind must not bring the order back
+function asFinished(o) {
+  const d = store.get("doneHere", {})[o.id];
+  if (d && (Date.now() - d.at < 3600000 || store.get("jobs", []).some(j => !j.synced && j.orderId === o.id))) o.containers.forEach(c => { if (d.nos.includes(c.no)) c.done = true; });
+  if (o.containers.length && o.containers.every(c => c.done) && ["Assigned", "In progress", "Part done"].includes(o.status)) o.status = "Done";
+}
 const BAD_SIGN_IN = /^(Wrong (name or )?PIN|Unknown or inactive account)/i;
 function signInRejected(who) {
   const s = store.get("session");
@@ -1218,6 +1226,8 @@ async function sendToPhone(orderId) {
 // One order can have several teams running at once; each team has its own timer.
 const names = v => Array.isArray(v) ? v.filter(Boolean) : String(v || "").split(/\s*,\s*/).filter(Boolean);
 const teamOps = a => a.operators || names(a.operator);
+const ctrOps = (a, c) => c.ops || teamOps(a);                                   // who is on this container (it can be changed while it is stopped)
+const busyWith = a => [...new Set([...teamOps(a), ...a.open.flatMap(c => ctrOps(a, c))])];
 const teamMachines = a => a.machines || names(a.machine);
 const ticked = cls => [...document.querySelectorAll("." + cls + ":checked")].map(b => b.value);
 // A container given to a named operator belongs to the team he is in; unassigned ones are for anyone
@@ -1232,7 +1242,7 @@ function takenByOthers(a) {
 // Can these operators and machines start now? Returns the problem, or "" if fine.
 function teamProblem(ops, ms, also = { ops: [], ms: [] }) {
   const running = Object.values(getActives());
-  const busyOp = ops.find(n => running.some(a => teamOps(a).includes(n)) || also.ops.includes(n));
+  const busyOp = ops.find(n => running.some(a => busyWith(a).includes(n)) || also.ops.includes(n));
   if (busyOp) return `${busyOp} is already on a running work order — finish it first.`;
   const machines = store.get("machines", []);
   for (const n of ms) {
@@ -1315,7 +1325,7 @@ function startAssigned(orderId) {
   route();
 }
 // Live tab: one line per operator in the team
-function liveAll(a, done) { teamOps(a).forEach(n => pushLive(n, done ? null : { ...liveOf(a), operator: n })); }
+function liveAll(a, done) { busyWith(a).forEach(n => pushLive(n, done ? null : { ...liveOf(a), operator: n })); }
 
 // ---- Containers inside a work order ----
 // Tapped from the supervisor's list
@@ -1381,6 +1391,83 @@ function resumeWork() {
   api("stopNote", { id: a.orderId, resumed: true, minutes: (x.end - x.start) / 60000 }).catch(() => {});
   toast(`Work resumed after ${fmt(x.end - x.start)}.`);
 }
+// ---- Change the operator while a container, or the whole work order, is stopped ----
+// Clerk's phone: the clock carries on under the new name. Operator's own phone: the container goes to the other
+// operator's phone, and he starts his own clock there. A container counts for whoever finishes it.
+let swapNo = null, swapNames = null;               // container number, "*" = the whole work order
+const swapTeam = (a, no) => no === "*" ? teamOps(a) : ctrOps(a, openOne(a, no));
+async function swapAsk(no) {
+  swapNo = swapNo === no ? null : no; swapNames = null; route();
+  if (swapNo === null) return;
+  const a = getActive(), s = store.get("session");
+  if (isWorker(s.role)) {
+    try {
+      const r = await api("handOver", { id: a.orderId });
+      if (!r.ok) { swapNo = null; route(); return toast(/only work their own/.test(r.error) ? "Handing over from your phone is not switched on yet. Tell the clerk." : r.error); }
+      swapNames = r.operators;
+    } catch { swapNo = null; route(); return toast("No connection. You need signal to hand over."); }
+  } else {
+    if (!serverUsers.length) serverUsers = store.get("deskUsers", []);
+    const types = names(a.equipment), busy = new Set(Object.values(getActives()).flatMap(busyWith));
+    swapNames = (s.role === "clerk" ? crewPlusFree(s.name).filter(u => fitsClerk(s.name, u.kind)) : serverUsers.filter(u => u.active && u.role === "operator"))
+      .filter(u => !busy.has(u.name) && (!types.length || types.some(x => fitsMachine(u, x)))).map(u => u.name).sort();
+  }
+  if (swapNo === no) route();
+}
+function swapBox(a, no) {
+  const team = swapTeam(a, no), sel = (id, first, l) => `<select id="${id}" style="margin-top:8px"><option value="">${first}</option>${l.map(n => `<option>${esc(n)}</option>`).join("")}</select>`;
+  return `<button class="big ghost" data-no="${esc(no)}" onclick="swapAsk(this.dataset.no)">👷 Change operator</button>` + (swapNo !== no ? "" : !swapNames ? `<p class="muted">Loading operators…</p>`
+    : !swapNames.length ? `<p class="muted">No other operator is free for this machine.</p>`
+    : `<div style="text-align:left;margin-top:10px">${team.length > 1 && !isWorker(store.get("session").role) ? sel("swapFrom", "— who is leaving? —", team) : `<b>${esc(isWorker(store.get("session").role) ? store.get("session").name : team[0])} hands over to</b>`}
+      ${sel("swapTo", "— pick the new operator —", swapNames)}
+      <button class="big go" data-no="${esc(no)}" onclick="swapGo(this.dataset.no)">Change operator</button></div>`);
+}
+async function swapGo(no) {
+  const a = getActive(), s = store.get("session"), team = swapTeam(a, no), to = $("swapTo").value;
+  const from = isWorker(s.role) ? s.name : team.length > 1 ? $("swapFrom").value : team[0];
+  if (!from) return toast("Pick who is leaving.");
+  if (!to) return toast("Pick the new operator.");
+  if (isWorker(s.role)) return handOver(a, no, to);
+  const change = l => [...new Set(l.map(n => n === from ? to : n))], note = ` · operator ${from} → ${to}`, whole = no === "*" || a.open.length === 1;
+  const stop = no === "*" ? a.stop : openOne(a, no).stop;
+  stop.reason = (stop.reason + note).slice(0, 80);
+  (no === "*" ? a.open : [openOne(a, no)]).forEach(c => { c.ops = change(ctrOps(a, c)); });
+  if (whole) {                                     // nothing else is running: what comes next is the new operator's too
+    a.operators = change(teamOps(a)); a.operator = a.operators.join(" + "); (a.idle ||= {})[to] = "";
+    (a.plan || []).forEach(c => { if (c.op === from) c.op = to; });
+  }
+  swapNo = null; setActive(a);
+  const still = busyWith(a).includes(from), did = a.containers.some(c => (c.ops || []).includes(from));
+  if (!still) pushLive(from, null);
+  // The order follows: the new operator is on it, and the old one is off it unless he finished something
+  const orders = store.get("deskOrders", []), o = orders.find(x => x.id === a.orderId);
+  const l = [...new Set([...(o ? names(o.operator) : teamOps(a)).filter(n => n !== from || still || did), to])].join(", ");
+  if (o) { o.operator = l; store.set("deskOrders", orders); }
+  route(); liveAll(a);
+  toast(`${to} takes over from ${from}. Tap Resume when he starts.`);
+  try { const r = await api("setOperator", { id: a.orderId, operator: l }); if (!r.ok) toast("Changed here, but the order was not updated: " + r.error); } catch {}
+}
+async function handOver(a, no, to) {
+  const all = no === "*", cs = all ? a.open : [openOne(a, no)], nos = cs.map(c => c.no), me = store.get("session").name;
+  const rest = (a.plan || []).filter(c => forTeam(a, c) && !nos.includes(c.no) && !a.containers.some(x => x.no === c.no));
+  const stay = !all && (a.open.length > cs.length || rest.length > 0);     // he still has other containers here
+  const spent = cs.map(c => ({ no: c.no, minutes: Math.round((Date.now() - c.start - ctrOff(c)) / 60000) }));
+  try {
+    const r = await api("handOver", { id: a.orderId, to, stay, containers: spent, reason: (all ? a.stop : cs[0].stop).reason });
+    if (!r.ok) return toast(r.error);
+  } catch { return toast("No connection. Nothing was handed over, try again."); }
+  swapNo = null;
+  a.open = a.open.filter(c => !nos.includes(c.no)); a.stops = a.stops.filter(x => !nos.includes(x.no));
+  if (all) { a.stop = null; a.plan = a.plan.filter(c => a.containers.some(x => x.no === c.no)); } else (a.plan || []).forEach(c => { if (nos.includes(c.no)) c.op = to; });
+  settle(a);
+  store.set("myOrders", store.get("myOrders", []).filter(o => stay || o.id !== a.orderId).map(o => { if (o.id === a.orderId) o.containers.forEach(c => { if (nos.includes(c.no)) c.op = to; }); return o; }));
+  if (!stay) {
+    if (a.containers.length) finishWork(true);     // what he did finish is saved
+    else { removeActive(a.id); api("cancelStart", { id: a.orderId, wo: a.id, machines: teamMachines(a) }).catch(() => {}); route(); liveAll(a, true); }
+  } else { route(); liveAll(a); }
+  toast(`Handed over to ${to}. It is on his phone now.`);
+}
+
 // ---- One container's own Stop, Resume and Done ----
 let ctrPick = "";                                  // the container whose stop reasons are showing
 const openOne = (a, no) => a && a.open.find(c => c.no === no);
@@ -1403,14 +1490,20 @@ function ctrResume(no) {
   api("stopNote", { id: a.orderId, resumed: true, minutes: (x.end - x.start) / 60000 }).catch(() => {});
   toast(`${no} resumed after ${fmt(x.end - x.start)}.`);
 }
-function ctrDone(no) {
+const leftFor = (a, except) => { const t = takenByOthers(a); return (a.plan || []).filter(c => forTeam(a, c) && c.no !== except && !t.has(c.no) && !a.containers.some(x => x.no === c.no)).length; };
+function ctrDone(btn) {
+  const no = btn.dataset.no;
   const a = getActive(), c = openOne(a, no); if (!c) return;
   if (a.stop) return toast("Work is stopped. Tap ▶ Resume all work first.");
   if (c.stop) return toast(`${no} is stopped. Tap ▶ Resume on it first.`);
+  const last = a.open.length === 1 && !leftFor(a, no);      // nothing after this one: Done also finishes the work order
+  if (last && !armOrConfirm(btn, "Last one. Tap again to finish")) return;
   const end = Date.now(), { off, halt, stop, ...rest } = c;
-  a.containers.push({ ...rest, end, minutes: +((end - c.start - off) / 60000).toFixed(1), stopped: +(off / 60000).toFixed(2) });
+  a.containers.push({ ...rest, ops: ctrOps(a, c), end, minutes: +((end - c.start - off) / 60000).toFixed(1), stopped: +(off / 60000).toFixed(2) });
   a.open = a.open.filter(x => x !== c);
-  settle(a); route(); liveAll(a);
+  settle(a);
+  if (last) return finishWork(true);
+  route(); liveAll(a);
 }
 // Wrong container started: take it off, nothing is saved for it
 function ctrUndo(btn) {
@@ -1422,13 +1515,13 @@ function ctrUndo(btn) {
 function paintOpen(a) {
   $("openList").innerHTML = a.open.map((c, i) => `<div class="ctr ${c.stop || a.stop ? "off" : ""}">
       <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
-        <div style="min-width:0"><b style="overflow-wrap:anywhere">${esc(c.no)}</b><br><small class="muted">${c.size}${cmd(c)} · ${esc(c.task || "")} · started ${clock(c.start)}</small></div>
+        <div style="min-width:0"><b style="overflow-wrap:anywhere">${esc(c.no)}</b><br><small class="muted">${c.size}${cmd(c)} · ${esc(c.task || "")} · started ${clock(c.start)}</small>${c.ops && c.ops.join() !== teamOps(a).join() ? `<br><small>👷 ${esc(c.ops.join(" + "))}</small>` : ""}</div>
         <b class="ctrT" data-i="${i}" style="font-size:24px;font-variant-numeric:tabular-nums">00:00</b></div>
       ${c.stop ? `<p style="margin:8px 0 0;color:var(--stop);font-weight:600">⏸ Stopped ${clock(c.stop.start)} · ${esc(c.stop.reason)}</p>` : ""}
-      ${a.stop ? "" : c.stop ? `<button class="big go" data-no="${esc(c.no)}" onclick="ctrResume(this.dataset.no)">▶ Resume</button>`
+      ${a.stop ? "" : c.stop ? `<button class="big go" data-no="${esc(c.no)}" onclick="ctrResume(this.dataset.no)">▶ Resume</button>${swapBox(a, c.no)}`
       : `<div style="display:flex;gap:8px;margin-top:10px">
           <button class="big" style="margin:0;flex:1;background:var(--stop);color:#fff" data-no="${esc(c.no)}" onclick="ctrAsk(this.dataset.no)">⏸ Stop</button>
-          <button class="big go" style="margin:0;flex:1" data-no="${esc(c.no)}" onclick="ctrDone(this.dataset.no)">✓ Done</button></div>`}
+          <button class="big go" id="done-${i}" style="margin:0;flex:1" data-no="${esc(c.no)}" onclick="ctrDone(this)">✓ Done</button></div>`}
       ${!a.stop && !c.stop && ctrPick === c.no ? `<div style="margin-top:12px"><b>Why is ${esc(c.no)} stopping?</b>
         <div class="chips" style="margin-top:8px">${STOP_REASONS.map(r => `<button class="chip" data-no="${esc(c.no)}" onclick="ctrStop(this.dataset.no, this.textContent)">${r}</button>`).join("")}</div>
         <div id="ctrOther" class="hidden"><input id="ctrOtherTxt" placeholder="Type the reason" maxlength="80" style="margin-top:10px">
@@ -1442,6 +1535,7 @@ function paintStop(a) {
   $("stopOff").classList.toggle("hidden", on || !can);
   $("stopOn").classList.toggle("hidden", !on);
   pickStop(false);
+  $("swapAll").innerHTML = on && can ? swapBox(a, "*") : "";
   if (on) $("stopInfo").textContent = `${a.stop.reason}${a.stop.no ? " · on " + a.stop.no : ""} · since ${clock(a.stop.start)}`;
   const l = a.stops || [];
   $("stopList").innerHTML = l.length ? `<div style="display:flex;justify-content:space-between;margin-top:14px"><b>Stoppages</b><span class="muted">${l.length} · ${fmt(l.reduce((t, x) => t + x.end - x.start, 0))} in total</span></div>` +
@@ -1542,7 +1636,8 @@ function cancelStart() {
   route(); liveAll(a, true);
 }
 
-function finishWork() {
+// auto = nothing is left to do (the last container is done), so no second question and it ends when that container ended
+function finishWork(auto, quiet) {
   const a = getActive();
   if (!a) return;
   if (a.stop) return toast("Work is stopped. Tap ▶ Resume all work first.");
@@ -1552,10 +1647,12 @@ function finishWork() {
   const n = a.containers.length;
   const taken = takenByOthers(a);
   const notDone = (a.plan || []).filter(c => forTeam(a, c) && !a.containers.some(x => x.no === c.no) && !taken.has(c.no)).length;
-  if (!armOrConfirm(btn, notDone ? `${notDone} not done — tap again to finish` :
+  if (auto !== true && !armOrConfirm(btn, notDone ? `${notDone} not done — tap again to finish` :
       n ? `Tap again to finish (${count(a.containers)})` : "Breakdown, no containers — tap again to finish")) return;
-  btn.textContent = btn.dataset.label;
-  const end = Date.now();
+  if (btn.dataset.label) btn.textContent = btn.dataset.label;
+  const end = auto === true ? Math.max(...a.containers.map(c => c.end)) : Date.now();
+  const dh = store.get("doneHere", {}); Object.keys(dh).forEach(k => { if (Date.now() - dh[k].at > 7 * 86400000) delete dh[k]; });
+  dh[a.orderId] = { at: Date.now(), nos: [...new Set([...((dh[a.orderId] || {}).nos || []), ...a.containers.map(c => c.no)])] }; store.set("doneHere", dh);
   if (n) a.task = taskSummary(a.containers);
   // Update the cached order list: tick off done containers (shows right away, even offline)
   store.set("deskOrders", store.get("deskOrders", []).map(o => {
@@ -1572,15 +1669,17 @@ function finishWork() {
   delete a.plan;
   // One record per operator: each is credited with the team's containers. Reports count a container once
   // for the yard totals (same container + same start time = one container).
-  const ops = teamOps(a), off = stopMs(a), base = { ...a, end, minutes: +((end - a.start - off) / 60000).toFixed(1), stopped: +(off / 60000).toFixed(2), delay: $("delay").value, synced: false };
+  // If the operator was changed on the way, each one gets only the containers he finished.
+  const now = teamOps(a), ops = n ? [...new Set(a.containers.flatMap(c => c.ops || now))] : now, off = stopMs(a), base = { ...a, end, minutes: +((end - a.start - off) / 60000).toFixed(1), stopped: +(off / 60000).toFixed(2), delay: $("delay").value, synced: false };
   delete base.operators; delete base.idle; delete base.stop; delete base.open; delete base.halts; delete base.halt;
   const jobs = store.get("jobs", []);
   ops.forEach((op, i) => jobs.push({ ...base, id: ops.length > 1 ? `${a.id}-${i + 1}` : a.id, operator: op,
+    containers: a.containers.filter(c => (c.ops || now).includes(op)).map(({ ops: _, ...c }) => c),
     team: ops.length > 1 ? ops.join(" + ") : "", idleBefore: a.idle ? a.idle[op] : a.idleBefore }));
   store.set("jobs", jobs);
   removeActive(a.id); $("delay").value = "";
   toast(`Saved: ${a.operator} · ${count(a.containers)} · ${fmt(end - a.start - off)}${off ? ` · stopped ${fmt(off)}` : ""}`);
-  route(); liveAll(a, true); sync().then(() => { if (!$("newJob").classList.contains("hidden") || store.get("session")?.role === "clerk") loadMyTarget(); });
+  if (!quiet) route(); liveAll(a, true); sync().then(() => { if (!$("newJob").classList.contains("hidden") || store.get("session")?.role === "clerk") loadMyTarget(); });
 }
 
 // ---- Screens ----
@@ -1899,7 +1998,10 @@ function deskCard(x) {
 function paintClerkOrders(list) {
   $("apParts").classList.add("hidden"); $("apDay").classList.add("hidden");
   const open = list.filter(x => ["Assigned", "In progress", "Part done"].includes(x.status));
-  $("ordList").innerHTML = open.length ? inSections(open, ["working", "approved", "approve", "declined"], x => {
+  const y = new Date(); y.setHours(0, 0, 0, 0); y.setDate(y.getDate() - 1);
+  const here = new Set(Object.values(getActives()).map(a => a.orderId)), isOld = x => x.assigned < +y && !here.has(x.id);
+  const old = open.filter(isOld).sort((a, b) => b.assigned - a.assigned), wasOpen = $("oldOrd")?.open;
+  const card = x => {
     const left = x.containers.filter(c => !c.done), who = {};
     // Which operator has which container ("Give each container to an operator", or being worked now)
     Object.values(getActives()).filter(a => a.orderId === x.id).forEach(a => {
@@ -1920,7 +2022,10 @@ function paintClerkOrders(list) {
       ${commentBox(x)}
       ${teamPicker(x)}
     </div>`;
-  }) : `<p class="muted">No orders for you right now. Tap ↻ Refresh when the supervisor gives you one.</p>`;
+  };
+  $("ordList").innerHTML = (open.length > old.length ? inSections(open.filter(x => !isOld(x)), ["working", "approved", "approve", "declined"], card)
+      : `<p class="muted">No new orders for you right now. Tap ↻ Refresh when the supervisor gives you one.</p>`) +
+    (old.length ? `<details id="oldOrd" style="margin-top:14px" ${wasOpen ? "open" : ""}><summary style="cursor:pointer;padding:8px 0">Older orders still open (${old.length})</summary>${old.map(card).join("")}</details>` : "");
 }
 
 // ---- Clerk & operator pickers ----
@@ -1992,7 +2097,7 @@ function teamPicker(x) {
   if (!canRun() || !["Assigned", "In progress", "Part done"].includes(x.status)) return "";
   if (!approved(x)) return `<p class="muted" style="margin:10px 0 0">${x.approval === "Declined" ? "Declined by the Operations Manager — waiting for the supervisor." : "⏳ Waiting for the Operations Manager's approval before work can start."}</p>`;
   const running = Object.values(getActives()), mine = running.filter(a => a.orderId === x.id);
-  const busyOps = new Set(running.flatMap(teamOps)), busyMs = new Set(running.flatMap(teamMachines));
+  const busyOps = new Set(running.flatMap(busyWith)), busyMs = new Set(running.flatMap(teamMachines));
   const machines = store.get("machines", []);
   const orderMs = names(x.machine), types = orderMs.length ? orderMs.map(n => (machines.find(m => m.name === n) || {}).type).filter(Boolean) : names(x.equipment);
   // Operators: the ones the supervisor named, else the clerk's crew that can drive these machines
@@ -3395,11 +3500,18 @@ function renderSuper() {
   if (supTab === "records") renderRecords(jobs);
 }
 
+function closeDone(s) {
+  const open = store.get("open"), l = Object.values(getActives()).filter(a => (a.by === s.name || s.role === "admin") && (a.plan || []).length && a.containers.length && !a.open.length && !a.stop && !leftFor(a));
+  if (!l.length) return;
+  l.forEach(a => { store.set("open", a.id); finishWork(true, true); });
+  if (open && getActives()[open]) store.set("open", open);
+}
 function route() {
   clearInterval(tick);
   const s = store.get("session"), a = getActive();
   $("who").textContent = s ? s.name : "";
   if (!s) { fillLoginNames(); return show("login"); }
+  if (!s.mustChange) closeDone(s);
   if (s.mustChange) { setCpMode(false); show("changePin"); return $("newPin1").focus(); }
   document.querySelectorAll(".pin-btn").forEach(b => b.classList.toggle("hidden", s.role === "viewer"));   // shared office TV account keeps its PIN
   paintNoteBtn();
@@ -3529,7 +3641,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31c";
+const APP_VERSION = "2026-12-31d";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());

@@ -209,7 +209,7 @@
       // Operators sign in too. One who never chose a PIN starts with 1234 and must change it.
       // 1234 always works in training, so one trainee's new PIN never locks out the next one on a shared device.
       if (String(p.pin) !== "1234" && String(p.pin) !== String(me.pin)) return err("Wrong PIN.");
-      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "cancelStart", "stopNote", "myTarget", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
+      if (me.role === "operator" && ["login", "changePin", "myOrders", "startOrder", "cancelStart", "stopNote", "handOver", "myTarget", "live", "submit", "notifyKey"].indexOf(action) < 0) return err("Operators can only work their own orders.");
     }
     const by = me ? me.name : "";
     switch (action) {
@@ -403,6 +403,20 @@
           save();
         }
         return { ok: true };
+      }
+      case "handOver": {   // an operator gives his stopped container, or the rest of the order, to another operator
+        const o = db.orders.find(x => x.id === p.id); if (!o || !ops(o.operator).includes(me.name)) return err("Not your order.");
+        const eq = ops(o.equipment), l = db.users.filter(u => u.role === "operator" && u.active && u.name !== me.name && (!u.kind || eq.includes(u.kind))).map(u => u.name);
+        if (!p.to) return { ok: true, operators: l };
+        if (!l.includes(p.to)) return err("Pick another operator.");
+        const had = o.operator, nos = (p.containers || []).map(c => c.no);
+        o.operator = [...new Set([...ops(had).filter(n => p.stay || n !== me.name), p.to])].join(", ");
+        o.containers.forEach(c => { if (!c.done && (nos.includes(c.no) || (!p.stay && c.op === me.name))) c.op = ops(o.operator).length > 1 || c.op ? p.to : ""; });
+        if (!p.stay && !Object.values(db.live).some(a => a && a.orderId === o.id && a.operator !== me.name)) o.status = o.containers.some(c => c.done) ? "Part done" : "Assigned";
+        audit(by, "Change operator", o.id, "operator", had, o.operator, (p.containers || []).map(c => c.no + ": " + c.minutes + " min by " + by).join(", ") + " · " + (p.reason || ""));
+        notify([p.to], o.id, by + " handed order " + o.id + " (" + o.customer + ") to you. Open the app and press Begin when you start.", by);
+        notify(notIn(involved(o), [p.to]), o.id, by + " handed order " + o.id + " (" + o.customer + ") over to " + p.to + ".", by);
+        save(); return { ok: true };
       }
       case "orderComment": {
         const o = db.orders.find(x => x.id === p.id); if (!o) return err("Order not found.");
