@@ -704,7 +704,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-30b"></script>
+<script src="training.js?v=2026-12-31a"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1112,29 +1112,52 @@ function pushLive(operator, active) {
 // ---- Jobs ----
 // ---- Operator: my assigned orders ----
 async function loadMyOrders() {
-  paintMyOrders();                                    // cached list first (works offline)
+  const me = store.get("session")?.name;
+  if (store.get("myOrdersFor") !== me) { store.set("myOrders", []); store.set("myOrdersFor", me); $("myOrders").dataset.sig = ""; $("myOrders").innerHTML = `<p class="muted">Loading your orders…</p>`; }   // shared phone: never show the last person's list
+  else paintMyOrders();                               // cached list first (works offline)
   try {
     const r = await api("myOrders");
-    if (r.ok) { store.set("myOrders", r.orders); paintMyOrders(); }
+    if (store.get("session")?.name !== me) return;      // someone else signed in while this was loading
+    if (!r.ok) { $("jobErr").textContent = "Your orders didn't load: " + r.error; return; }
+    store.set("myOrders", r.orders); store.set("myOrdersFor", me); paintMyOrders();
   } catch { $("jobErr").textContent = "No connection — showing the last known orders."; return; }
   $("jobErr").textContent = "";
 }
 function paintMyOrders() {
   if ($("newJob").classList.contains("hidden")) return;
-  const list = store.get("myOrders", []);
-  $("myOrders").innerHTML = list.length ? list.map(o => {
-    const left = o.containers.filter(c => !c.done);
+  const me = store.get("session")?.name, box = $("myOrders");
+  // Only orders with something left for this operator (a container the clerk gave to someone else is not his)
+  const left = o => o.containers.filter(c => !c.done && (!c.op || c.op === me));
+  const list = store.get("myOrders", []).filter(o => left(o).length);
+  const sig = me + dayKey(Date.now()) + JSON.stringify(list);
+  if (box.dataset.sig === sig && box.innerHTML) return;       // nothing new: leave the screen (and any machine picked) alone
+  const picked = {}; box.querySelectorAll("select").forEach(x => picked[x.id] = x.value);
+  const wasOpen = !!box.querySelector("details[open]");
+  box.dataset.sig = sig;
+  // Today's and yesterday's orders first (yesterday for the night shift): not started, then started. Older ones are folded away.
+  const y = new Date(); y.setHours(0, 0, 0, 0); y.setDate(y.getDate() - 1);
+  const by = (a, b) => (a.status === "In progress") - (b.status === "In progress") || new Date(b.assigned).setHours(0, 0, 0, 0) - new Date(a.assigned).setHours(0, 0, 0, 0) || a.assigned - b.assigned;
+  const now = list.filter(o => o.assigned >= +y).sort(by), old = list.filter(o => o.assigned < +y).sort((a, b) => b.assigned - a.assigned);
+  const day = at => dayKey(at) === dayKey(Date.now()) ? "" : new Date(at).toLocaleDateString([], { day: "numeric", month: "short" }) + ", ";
+  const card = o => {
+    const l = left(o), ms = names(o.machine);
     return `<div class="card" style="background:var(--bg);margin:10px 0 0">
       <div style="display:flex;justify-content:space-between;gap:8px">
         <div><b style="font-size:17px">${esc(o.customer)}</b>${termTag(o)}<br>
-          <small class="muted">${left.length} container${left.length === 1 ? "" : "s"} · ${taskSummary(left)}</small><br>
-          <small class="muted">${esc(o.equipment)}${o.truck ? " · " + esc(o.truck) : ""} · assigned ${clock(o.assigned)}</small></div>
-        <span class="st ${o.status.split(" ")[0]}">${o.status}</span>
+          <small class="muted">${l.length} container${l.length === 1 ? "" : "s"} · ${taskSummary(l)}</small></div>
+        <span class="st ${o.status.split(" ")[0]}" style="align-self:flex-start">${o.status}</span>
       </div>
-      ${names(o.machine).length > 1 ? `<label>Your machine</label><select id="opm-${o.id}"><option value="">— pick the machine you are on —</option>${names(o.machine).map(n => `<option>${esc(n)}</option>`).join("")}</select>` : ""}
-      <button class="big go" style="margin-top:12px;padding:16px" onclick="opBegin('${o.id}')">▶ Begin</button>
+      <div style="margin-top:8px;font-weight:600;overflow-wrap:anywhere">${l.slice(0, 6).map(c => esc(c.no)).join(", ")}${l.length > 6 ? ` +${l.length - 6} more` : ""}</div>
+      <small class="muted">${esc(ms.length === 1 ? ms[0] : o.equipment)}${o.truck ? " · " + esc(o.truck) : ""} · given ${day(o.assigned)}${clock(o.assigned)}</small>
+      ${o.status === "In progress" ? `<p style="margin:8px 0 0;font-size:14px">Already started, maybe on the clerk's phone. Ask the clerk before you press Begin.</p>` : ""}
+      ${ms.length > 1 ? `<label>Your machine</label><select id="opm-${o.id}"><option value="">— pick the machine you are on —</option>${ms.map(n => `<option>${esc(n)}</option>`).join("")}</select>` : ""}
+      <button class="big ${o.status === "In progress" ? "ghost" : "go"}" style="margin-top:12px;padding:16px" onclick="opBegin('${o.id}')">▶ Begin</button>
     </div>`;
-  }).join("") : `<p class="muted">No orders assigned to you right now. Ask the data clerk, then tap ↻ Refresh.</p>`;
+  };
+  box.innerHTML = (now.length ? now.map(card).join("")
+      : `<p class="muted">No new orders for you right now. Ask the data clerk, then tap ↻ Refresh.</p>`) +
+    (old.length ? `<details style="margin-top:14px" ${wasOpen ? "open" : ""}><summary style="cursor:pointer;padding:8px 0">Older orders still open (${old.length})</summary>${old.map(card).join("")}</details>` : "");
+  Object.keys(picked).forEach(id => { if (picked[id] && $(id)) $(id).value = picked[id]; });
 }
 
 // Operator on his own phone: ▶ Begin starts his own timer on an order given to him
@@ -3432,7 +3455,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-30b";
+const APP_VERSION = "2026-12-31a";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
@@ -3441,6 +3464,8 @@ async function checkForUpdate() {
   } catch {}
 }
 setInterval(checkForUpdate, 5 * 60000);
+// An operator's own list looks for new orders every minute, with or without notifications turned on
+setInterval(() => { if (!document.hidden && isWorker(store.get("session")?.role) && !$("newJob").classList.contains("hidden")) loadMyOrders(); }, 60000);
 // The open Orders list looks for changes every minute, so a clerk sees an approval without tapping Refresh.
 // It waits while someone is ticking operators or typing.
 async function watchOrders() {
