@@ -129,8 +129,8 @@
   if (!db.crewByType) { db.crewByType = true; [["FL Ops 1", "Clerk Juma"], ["RS Ops 2", "Clerk Amina"]].forEach(([n, c]) => { const u = db.users.find(x => x.name === n); if (u) u.clerk = c; });
     db.orders = db.orders.filter(o => !o.practice || o.status !== "Assigned"); }
   if (!db.machines.some(x => x.type === "Empty handler")) db.machines.push({ ...db.machines[0], name: "Empty handler T1", type: "Empty handler", status: "Available", note: "" });   // practice data saved before 31 Dec
-  db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 40, 40, 40, 40, 40, 20], "Ground": [0, 20, 20, 20, 20, 20, 10], "Machine": [0, 40, 40, 40, 40, 40, 20], "Both": [0, 40, 40, 40, 40, 40, 20] }, db.targets);
-  const COUNT_ALL = ["Forklift", "Reach stacker", "Ground", "Machine", "Both", "Supervisor"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
+  db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 40, 40, 40, 40, 40, 20], "Empty handler": [0, 64, 64, 64, 64, 64, 32], "Ground": [0, 20, 20, 20, 20, 20, 10], "Machine": [0, 40, 40, 40, 40, 40, 20], "Both": [0, 40, 40, 40, 40, 40, 20] }, db.targets);
+  const COUNT_ALL = ["Forklift", "Reach stacker", "Empty handler", "Ground", "Machine", "Both", "Supervisor"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
   db.casuals = db.casuals || ["Casual 1", "Casual 2", "Casual 3", "Casual 4", "Casual 5"];
   db.drivers = db.drivers || [{ name: "Truck Driver 1", truck: "T 111 AAA", phone: "" }, { name: "Truck Driver 2", truck: "T 222 BBB", phone: "" }, { name: "Truck Driver 3", truck: "T 333 CCC", phone: "" }];
   db.trips = db.trips || [
@@ -364,15 +364,23 @@
       case "myTarget": {
         const who = targetOf(me), days = allTargets()[who]; if (!days) return { ok: true, days: null };
         const seen = new Set(), once = c => { const k = c.no + "|" + c.start; return me.role === "operator" || !seen.has(k) && !!seen.add(k); };   // clerks and supervisors get a shared container once
-        const cs = db.jobs.filter(j => (me.role === "clerk" ? j.by : me.role === "supervisor" ? supOf(j) : j.operator) === me.name).flatMap(j => (j.containers || []).map(c => ({ ...c, rs: /Reach stacker/.test(j.equipment) }))).filter(once).filter(c => c.start >= Math.min(p.week, p.month || p.week));
+        const cs0 = db.jobs.filter(j => (me.role === "clerk" ? j.by : me.role === "supervisor" ? supOf(j) : j.operator) === me.name).flatMap(j => (j.containers || []).map(c => ({ ...c, rs: /Reach stacker/.test(j.equipment), eh: j.equipment === "Empty handler" }))).filter(once).filter(c => c.start >= Math.min(p.week, p.month || p.week));
+        // Empty handler work is measured against the machine's own target (same rules as the real Sheet)
+        let eh; const cs = me.role === "operator" ? cs0.filter(c => !c.eh) : cs0;
+        if (me.role === "operator") {
+          const T = allTargets()["Empty handler"], key = c => new Date(c.start).toDateString(), sum = (l, d) => [...new Set(l)].reduce((s, k) => s + d[new Date(k).getDay()], 0);
+          eh = { days: T, goal: {}, off: {} };
+          [["today", p.day], ["week", p.week], ["month", p.month || p.week]].forEach(([k, at]) => { const e = cs0.filter(c => c.eh && c.start >= at), own = new Set(cs.filter(c => c.start >= at).map(key));
+            eh[k] = e.length; eh.goal[k] = sum(e.map(key), T); eh.off[k] = sum(e.map(key).filter(x => !own.has(x)), days); });
+        }
         const good = cs.filter(c => c.end - c.start - (c.stopped || 0) * MIN >= MIN), today = l => l.filter(c => c.start >= p.day).length;
         const all = COUNT_ALL.includes(who), n = all ? cs : good;
-        return { ok: true, days, today: today(n), week: n.filter(c => c.start >= p.week).length, month: p.month ? n.filter(c => c.start >= p.month).length : undefined, quick: today(cs) - today(good), all,
+        return { ok: true, days, eh, today: today(n), week: n.filter(c => c.start >= p.week).length, month: p.month ? n.filter(c => c.start >= p.month).length : undefined, quick: today(cs) - today(good), all,
           parts: me.role === "supervisor" ? Object.fromEntries([["today", p.day], ["week", p.week], ["month", p.month || p.week]].map(([k, t]) => { const l = n.filter(c => c.start >= t), m = l.filter(c => c.rs).length; return [k, [l.length - m, m]]; })) : undefined };
       }
       case "saveTarget": {
         if (me.role !== "manager" && me.role !== "admin") return err("Only the Operations Manager or an admin sets targets.");
-        audit(by, "Set target", ({ Forklift: "forklift operator", "Reach stacker": "RS operator" })[p.kind] || p.kind.toLowerCase() + " tally clerk", "containers per day, Sun to Sat", (db.targets[p.kind] || []).join(" / "), p.days.join(" / "));
+        audit(by, "Set target", ({ Forklift: "forklift operator", "Reach stacker": "RS operator", "Empty handler": "empty handler" })[p.kind] || p.kind.toLowerCase() + " tally clerk", "containers per day, Sun to Sat", (db.targets[p.kind] || []).join(" / "), p.days.join(" / "));
         db.targets[p.kind] = p.days; save(); return { ok: true, targets: db.targets };
       }
       case "transport": case "saveDriver": case "removeDriver": case "assignTrip": case "setTrip": return transport(action, p, me, by);

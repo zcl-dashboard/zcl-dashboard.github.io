@@ -520,6 +520,15 @@
         <button class="big go" id="tgSaveR" onclick="saveTarget('R')">Save target</button>
       </details>
     </div>
+    <div class="card needs-report" data-tabs="dash ops" id="tgCardE">
+      <b>🎯 Empty handler target</b><div class="muted" id="tgSubE" style="font-size:13px;margin:2px 0 6px"></div>
+      <div id="tgListE"></div>
+      <details id="tgEditE" class="no-tv" style="margin-top:12px"><summary class="muted" style="cursor:pointer">Change the empty handler target</summary>
+        <div id="tgDaysE" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:8px"></div>
+        <div class="err" id="tgErrE"></div>
+        <button class="big go" id="tgSaveE" onclick="saveTarget('E')">Save target</button>
+      </details>
+    </div>
     <div class="card needs-report" data-tabs="dash ops" id="tgCardG">
       <b>🎯 Ground tally clerk targets</b><div class="muted" id="tgSubG" style="font-size:13px;margin:2px 0 6px"></div>
       <div id="tgListG"></div>
@@ -711,7 +720,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-31f"></script>
+<script src="training.js?v=2026-12-31g"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1734,17 +1743,22 @@ function paintMyTarget(r) {
   $("myTg").classList.add("hidden"); $("myTgC").classList.add("hidden");
   box.classList.toggle("hidden", !(r && r.days));
   if (!r || !r.days) return;
-  const goal = r.days[new Date().getDay()], all = r.days.reduce((t, n) => t + n, 0);
+  // Operators: work on the empty handler has its own rows, and days spent only on it are taken off his own target
+  const eh = r.eh, off = k => eh ? eh.off[k] : 0, ehNow = eh && (eh.today || [...store.get("myOrders", []), ...Object.values(getActives())].some(o => o.equipment === "Empty handler"));
+  const goal = r.days[new Date().getDay()] - off("today"), all = r.days.reduce((t, n) => t + n, 0) - off("week");
   let whole = 0;                                 // the month's target: each working day of this calendar month added up
   for (const d = new Date(new Date().getFullYear(), new Date().getMonth(), 1), m = d.getMonth(); d.getMonth() === m; d.setDate(d.getDate() + 1)) whole += r.days[d.getDay()];
+  whole -= off("month");
   const row = (label, n, g, note) => `<div class="tg ${g && n >= g ? "hit" : ""}"><span>${label}<br><small class="muted">${note}</small></span>
     <span style="text-align:right"><b style="font-size:20px">${n}</b>${g ? ` <span class="muted">/ ${g}</span><br><b>${pctOf(n, g)}%</b>` : ""}</span>
     ${g ? `<div class="bar"><i style="width:${Math.min(100, pctOf(n, g))}%"></i></div>` : ""}</div>`;
   const side = k => r.parts ? ` · ground ${r.parts[k][0]}, machine ${r.parts[k][1]}` : "";      // supervisors: where it came from
   const left = (n, g) => n >= g ? "✓ Target reached" : `${g - n} to go`;
   box.innerHTML = `<b>🎯 Your target</b> <small class="muted">· containers${role === "clerk" ? " you recorded" : role === "supervisor" ? " done on your orders" : ""}</small>` +
-    row("Today", r.today, goal, (goal ? left(r.today, goal) : "No target today") + side("today")) + row("This week", r.week, all, (all ? left(r.week, all) : "No target this week") + side("week")) +
+    (ehNow ? row("Empty handler today", eh.today, eh.goal.today || eh.days[new Date().getDay()], left(eh.today, eh.goal.today || eh.days[new Date().getDay()])) : "") +
+    (off("today") ? "" : row("Today", r.today, goal, (goal ? left(r.today, goal) : "No target today") + side("today"))) + row("This week", r.week, all, (all ? left(r.week, all) : "No target this week") + side("week")) +
     (r.month === undefined ? "" : row("This month", r.month, whole, (whole ? left(r.month, whole) : "No target this month") + side("month"))) +
+    (eh && eh.month ? row("Empty handler this month", eh.month, eh.goal.month, "Only the days you were on it") : "") +
     `<small class="muted">Counted when the work order is finished.${r.quick ? r.all ? "" : ` ${r.quick} today not counted: done in under 1 minute.` : ""}</small>`;
 }
 function renderRunning(a) {
@@ -3346,8 +3360,11 @@ function setTab(t) {
 // report.targets = { Forklift: [Sun … Sat] }, report.drivers = active operators with their type.
 // A container finished in under a minute was logged after the work. It is always shown; whether it counts
 // is set per type on the server (report.countAll), for now yes for forklifts.
-const TG_KINDS = { "": "Forklift", R: "Reach stacker", G: "Ground", M: "Machine", B: "Both", S: "Supervisor" }, TG_MIN = 60000;   // key = ending of that card's ids
-const TG_WHO = { "Forklift": "Forklift operators", "Reach stacker": "Reach stacker operators", "Ground": "Ground tally clerks", "Machine": "Machine tally clerks", "Both": "Tally clerks doing ground and machine", "Supervisor": "Supervisors" };
+// The empty handler's target belongs to the machine: whoever drives it that day is measured against it, and that work
+// is left out of his own forklift or reach stacker target. (Work shared with forklifts on one timer stays with his own.)
+const EH = "Empty handler";
+const TG_KINDS = { "": "Forklift", R: "Reach stacker", E: EH, G: "Ground", M: "Machine", B: "Both", S: "Supervisor" }, TG_MIN = 60000;   // key = ending of that card's ids
+const TG_WHO = { "Forklift": "Forklift operators", "Reach stacker": "Reach stacker operators", [EH]: "Whoever drove it", "Ground": "Ground tally clerks", "Machine": "Machine tally clerks", "Both": "Tally clerks doing ground and machine", "Supervisor": "Supervisors" };
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function targetRows(kind, jobs, from, to) {
   const days = report.targets && report.targets[kind];
@@ -3355,14 +3372,20 @@ function targetRows(kind, jobs, from, to) {
   const all = (report.countAll || []).includes(kind);
   let goal = 0, full = 0;                     // goal = up to and including today; full = the whole period
   for (const d = new Date(from); d.getTime() < to; d.setDate(d.getDate() + 1)) { full += days[d.getDay()]; if (d.getTime() <= Date.now()) goal += days[d.getDay()]; }
-  const team = (report.drivers || []).filter(u => u.kind === kind).map(u => u.name);
+  const hasEH = !!report.targets[EH], onEH = j => hasEH && j.equipment === EH, opKind = !!OP_KINDS[kind];
+  const team = kind === EH ? [...new Set(jobs.filter(onEH).map(j => j.operator))] : (report.drivers || []).filter(u => u.kind === kind).map(u => u.name);
+  const sumDays = set => [...set].reduce((s, k) => { const [y, m, d] = k.split("-"); return s + days[new Date(y, m - 1, d).getDay()]; }, 0), daysOf = l => new Set(l.flatMap(j => j.containers || []).map(c => dayKey(c.start)));
   const list = team.map(name => {
     // An operator is credited with what he handled, a clerk with what he recorded, a supervisor with what was done on
     // orders he gave, as recorded by clerks. For clerks and supervisors a container shared by two operators counts once.
     const by = CLERK_TYPES[kind] ? "by" : kind === "Supervisor" ? "sup" : "";
-    const cs = by ? uniqC(jobs.filter(j => j[by] === name).flatMap(j => (j.containers || []).map(c => ({ ...c, rs: /Reach stacker/.test(j.equipment) })))) : jobs.filter(j => j.operator === name).flatMap(j => j.containers || []), quick = cs.filter(c => net(c) < TG_MIN).length;
+    const cs = by ? uniqC(jobs.filter(j => j[by] === name).flatMap(j => (j.containers || []).map(c => ({ ...c, rs: /Reach stacker/.test(j.equipment) })))) : jobs.filter(j => j.operator === name && (kind === EH ? onEH(j) : !onEH(j))).flatMap(j => j.containers || []), quick = cs.filter(c => net(c) < TG_MIN).length;
     const good = all ? cs : cs.filter(c => net(c) >= TG_MIN);
-    return { name, done: good.length, quick, days: new Set(good.map(c => dayKey(c.start))).size, rs: kind === "Supervisor" ? good.filter(c => c.rs).length : null };
+    // His goal: for the empty handler, only the days he was on it; for his own machine, not the days he was only on the empty handler
+    let g = goal;
+    if (kind === EH) g = sumDays(daysOf(jobs.filter(j => j.operator === name && onEH(j))));
+    else if (opKind && hasEH) { const own = daysOf(jobs.filter(j => j.operator === name && !onEH(j))); g -= sumDays([...daysOf(jobs.filter(j => j.operator === name && onEH(j)))].filter(k => !own.has(k))); }
+    return { name, goal: g, away: opKind && g < goal, done: good.length, quick, days: new Set(good.map(c => dayKey(c.start))).size, rs: kind === "Supervisor" ? good.filter(c => c.rs).length : null };
   }).sort((a, b) => b.done - a.done || b.quick - a.quick || a.name.localeCompare(b.name));
   return { days, goal, full, list, all };
 }
@@ -3370,17 +3393,18 @@ function paintTargets(k, jobs, from, to) {
   const kind = TG_KINDS[k], t = targetRows(kind, jobs, from, to), me = store.get("session");
   $("tgCard" + k).classList.toggle("no-target", !t);
   if (!t) return;
-  const hit = t.goal ? t.list.filter(x => x.done >= t.goal).length : 0;
+  const hit = t.list.filter(x => x.goal && x.done >= x.goal).length;
   $("tgSub" + k).textContent = TG_WHO[kind] + " · " + (from > Date.now() ? "this period hasn't started"
     : !t.goal ? `no target ${period === "Day" ? "on " + new Date(from).toLocaleDateString("en-GB", { weekday: "long" }) : "yet"}`
+    : kind === EH ? `${period === "Day" ? t.goal : Math.max(...t.days)} containers a day · ${hit} of ${t.list.length} on target`
     : `${t.goal} containers each${period !== "Day" && t.full !== t.goal ? ` by today (${t.full} for the whole ${period.toLowerCase()})` : ""} · ${hit} of ${t.list.length} on target`);
   $("tgList" + k).innerHTML = t.list.length ? t.list.map(x => {
-    const ok = t.goal && x.done >= t.goal;
-    const sub = [x.rs === null ? "" : `ground ${x.done - x.rs} · machine ${x.rs}`, period !== "Day" ? `worked ${x.days} day${x.days === 1 ? "" : "s"}` : "", x.quick ? t.all ? `includes ${x.quick} logged in under 1 minute` : `${x.quick} not counted, under 1 minute` : ""].filter(Boolean).join(" · ");
+    const ok = x.goal && x.done >= x.goal;
+    const sub = [x.away ? x.goal ? "days on the empty handler left out" : "on the empty handler" : "", x.rs === null ? "" : `ground ${x.done - x.rs} · machine ${x.rs}`, period !== "Day" ? `worked ${x.days} day${x.days === 1 ? "" : "s"}` : "", x.quick ? t.all ? `includes ${x.quick} logged in under 1 minute` : `${x.quick} not counted, under 1 minute` : ""].filter(Boolean).join(" · ");
     return `<div class="tg ${ok ? "hit" : ""}"><span>${ok ? "✓ " : ""}${esc(x.name)}${sub ? `<br><small class="muted">${sub}</small>` : ""}</span>
-      <span style="text-align:right;white-space:nowrap"><b>${x.done}</b>${t.goal ? ` <span class="muted">/ ${t.goal}</span> · <b>${pctOf(x.done, t.goal)}%</b>` : ""}</span>
-      ${t.goal ? `<div class="bar"><i style="width:${Math.min(100, x.done / t.goal * 100)}%"></i></div>` : ""}</div>`;
-  }).join("") : `<p class="muted">Nobody has this type yet.</p>`;
+      <span style="text-align:right;white-space:nowrap"><b>${x.done}</b>${x.goal ? ` <span class="muted">/ ${x.goal}</span> · <b>${pctOf(x.done, x.goal)}%</b>` : ""}</span>
+      ${x.goal ? `<div class="bar"><i style="width:${Math.min(100, x.done / x.goal * 100)}%"></i></div>` : ""}</div>`;
+  }).join("") : `<p class="muted">${kind === EH ? "Nobody has finished work on the empty handler in this period." : "Nobody has this type yet."}</p>`;
   if (!$("tgEdit" + k)) return;                 // the supervisor target is worked out, not typed in
   $("tgEdit" + k).classList.toggle("hidden", !(me.role === "manager" || me.role === "admin"));
   if (!$("tgEdit" + k).open || !$("tgDays" + k).children.length)       // don't overwrite figures being typed
@@ -3695,7 +3719,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31f";
+const APP_VERSION = "2026-12-31g";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
