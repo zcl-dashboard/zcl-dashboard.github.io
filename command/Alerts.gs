@@ -2,7 +2,7 @@
 /* ---------- Alerts by SMS and email (30 Dec 2026) ----------
 They go out from Google, not from the office, so a dead office line still gets a message out.
 The phone number, email and the Africa's Talking key live in Script Properties: never in the Sheet or in this file, which is public. */
-const ALERT_KINDS = ["down", "ticket", "flap", "silent", "threat"]; // a device not replying, a new ticket, an unstable connection, the office server gone quiet
+const ALERT_KINDS = ["down", "ticket", "flap", "silent", "threat", "newapp"]; // a device not replying, a new ticket, an unstable connection, the office server gone quiet, a security threat, an app new on a computer
 const SMS_HOUR_MAX = 20, FLAP_N = 3, FLAP_MS = 3600000, FLAP_QUIET_MS = 2 * 3600000, SILENT_MS = 15 * 60000, SMS_MAX = 459;
 let OUT_ = []; // lines waiting to go out at the end of this request, sent as one message
 function hm_(t) { return Utilities.formatDate(new Date(Number(t)), "Africa/Dar_es_Salaam", "HH:mm"); }

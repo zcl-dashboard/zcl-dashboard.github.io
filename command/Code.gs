@@ -23,9 +23,9 @@ const PC_KEEP = 1000, ACTIVE_MS = 15 * 60000;
 const O_COLS = ["IP", "MAC", "Maker", "Private card", "Seen by"]; /* other machines on the network now (cameras, phones...): Seen by is lan or internet */ const G_COLS = ["Key", "IP", "Name", "User", "Computer ID", "Down today", "Up today", "Down week", "Up week", "Down month", "Up month"]; // internet use in MB
 const P_COLS = ["Name", "Publisher", "Computers"]; // installed apps, with the IDs of the computers that have each one
 const R_COLS = ["App", "Rule", "By", "When"]; // Rule: must or no
-const K_COLS = ["App", "Computer ID", "Computer", "Choice", "By", "When", "ID", "Result"]; // Choice: remove, keep, or gone (was approved for removal and has left the computer). Result: what the computer said: ok, manual, failed or protected
-// Never removed automatically, whatever is approved. The script on the computers has the same list
-const PROTECTED = /kaspersky|check ?point|endpoint security|\btally|\bsage\b|glpi|\.net (framework|runtime|host|sdk|core)|windows desktop runtime|visual c\+\+|driver|chipset|firmware|bios|windows (sdk|defender|update)|microsoft update|edge webview|bitlocker|symantec|sql server/i;
+const K_COLS = ["App", "Computer ID", "Computer", "Choice", "By", "When", "ID", "Result"]; // Choice: remove, keep, block, new (turned up on that computer, waiting for Block or Let it stay) or gone (was approved for removal and has left the computer). Result: what the computer said: ok, manual, failed or protected
+// Never removed or blocked automatically, whatever is approved: every Microsoft and Adobe product, Sage and Tally are always allowed (Kenny, 30 Dec). The script on the computers has the same list
+const PROTECTED = /microsoft|adobe|acrobat|kaspersky|check ?point|endpoint security|\btally|\bsage\b|glpi|\.net (framework|runtime|host|sdk|core)|windows desktop runtime|visual c\+\+|driver|chipset|firmware|bios|windows (sdk|defender|update)|microsoft update|edge webview|bitlocker|symantec|sql server/i;
 const DEPS = ["Operations", "Finance", "HR", "Admin", "Technical", "Procurement", "Commercial", "IT", "Management"];
 const ROBOT = "Network alert"; // the name on tickets that the network opens by itself
 const TOKEN_SECS = 21600, MAX_FAILS = 5, LOCK_SECS = 900;
@@ -358,7 +358,7 @@ function push_(b) {
     const l = b.apps.slice(0, 5000).map(a => ({ Name: clean_(a.name, 150), Publisher: clean_(a.maker, 80), Computers: String(a.ids || "").replace(/[^\d,]/g, "").slice(0, 40000) })).filter(a => a.Name && a.Computers);
     // Nothing is written when nothing changed since last time
     const sum = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(l), Utilities.Charset.UTF_8));
-    if (sum !== p.getProperty("appsSum")) { fill_("Apps", P_COLS, l); appsGone_(l); p.setProperty("appsSum", sum); }
+    if (sum !== p.getProperty("appsSum")) { fill_("Apps", P_COLS, l); appsGone_(l); appsNew_(l); p.setProperty("appsSum", sum); }
   }
   if (Array.isArray(b.others)) fill_("Other devices", O_COLS, b.others.slice(0, 400).map(o => ({ IP: clean_(o.ip, 45), MAC: clean_(o.mac, 20), Maker: clean_(o.maker, 60), "Private card": o.private === true ? "yes" : "", "Seen by": o.how === "lan" ? "lan" : "internet" })).filter(o => o.IP || o.MAC)); hist_(p, now, devs, b); auditPush_(p, now, b); flaps_(drops, by, now); { const q = Number(p.getProperty("silentFrom")) || 0; if (q) { p.deleteProperty("silentFrom"); note_("silent", "The office server is sending again. It was silent from " + hm_(q) + " to " + hm_(now) + "."); } } p.setProperty("pushAt", String(now)); p.setProperty("remover", b.remover === true ? "1" : ""); flush_();
   let patch = []; try { patch = patchPush_(p, b); } catch (x) { console.error(x); } // Windows updates: Patches.gs
@@ -415,24 +415,53 @@ function words_(s) { return " " + String(s).toLowerCase().replace(/[^\p{L}\p{N}+
 function appIds_(v) { return String(v).split(",").map(Number).filter(Boolean); }
 function appRows_(n) { return sh_(n) ? rows_(n).filter(r => r.App !== "") : []; }
 // An approved removal is finished once the computer stops reporting the app. If it is installed again later, it needs a new decision.
+// A new app that leaves the computer before anyone decided needs no decision any more. A block stays, in case the app comes back
 function appsGone_(l) {
-  const K = appRows_("App decisions"); if (!K.some(k => k.Choice === "remove")) return;
+  const K = appRows_("App decisions"); if (!K.some(k => k.Choice === "remove" || k.Choice === "new")) return;
   const has = {}, seen = {}; l.forEach(a => appIds_(a.Computers).forEach(i => { seen[i] = 1; has[a.Name.toLowerCase() + "|" + i] = 1; }));
-  let hit = false; K.forEach(k => { if (k.Choice === "remove" && seen[k["Computer ID"]] && !has[String(k.App).toLowerCase() + "|" + k["Computer ID"]]) { k.Choice = "gone"; k.When = Date.now(); hit = true; } });
-  if (hit) fill_("App decisions", K_COLS, K);
+  let hit = false; const keep = K.filter(k => {
+    const off = (k.Choice === "remove" || k.Choice === "new") && seen[k["Computer ID"]] && !has[String(k.App).toLowerCase() + "|" + k["Computer ID"]];
+    if (off && k.Choice === "new") { hit = true; return false; }
+    if (off) { k.Choice = "gone"; k.When = Date.now(); hit = true; }
+    return true;
+  });
+  if (hit) fill_("App decisions", K_COLS, keep);
+}
+/* ---------- New apps (31 Dec 2026) ----------
+An app that turns up on a computer for the first time is never blocked by itself: it waits on the Apps page for Block or Let it stay, and an alert says so.
+"Apps seen" remembers every app and computer pair ever reported. The first time, everything already installed counts as seen, and so does everything on a computer seen for the first time.
+Servers and the always-allowed apps never wait. */
+const SEEN = "Apps seen", NEW_NOTE_MAX = 15, SEEN_MAX = 30000;
+function appsNew_(l) {
+  const now = {}; l.forEach(a => appIds_(a.Computers).forEach(i => now[a.Name.toLowerCase() + "|" + i] = [a.Name, i]));
+  const first = !sh_(SEEN), old = {}, pcs = {};
+  if (!first) rows_(SEEN).forEach(r => { const k = String(r.Key); if (k) { old[k] = 1; pcs[k.slice(k.lastIndexOf("|") + 1)] = 1; } });
+  const add = Object.keys(now).filter(k => !old[k]);
+  if (!add.length && !first) return;
+  fill_(SEEN, ["Key"], Object.keys(old).concat(add).slice(-SEEN_MAX).map(k => ({ Key: k })));
+  if (first) return;
+  const K = appRows_("App decisions"), has = {}, srv = {}, names = {};
+  K.forEach(k => { if (k.Choice !== "gone") has[String(k.App).toLowerCase() + "|" + k["Computer ID"]] = 1; });
+  if (sh_("Computers")) rows_("Computers").forEach(c => { names[c.ID] = String(c.Name); if (c.Kind === "Server") srv[c.ID] = 1; });
+  const fresh = add.map(k => now[k]).filter(([n, i]) => pcs[i] && !srv[i] && !PROTECTED.test(n) && !has[n.toLowerCase() + "|" + i]).slice(0, 500);
+  if (!fresh.length) return;
+  fresh.forEach(([n, i]) => K.push({ App: n, "Computer ID": i, Computer: names[i] || "", Choice: "new", By: "", When: Date.now(), ID: "", Result: "" }));
+  fill_("App decisions", K_COLS, K);
+  const l1 = fresh.slice(0, NEW_NOTE_MAX).map(([n, i]) => n + " on " + (names[i] || "computer " + i)), more = fresh.length - l1.length;
+  note_("newapp", (fresh.length > 1 ? "New apps found: " : "New app found: ") + l1.join("; ") + (more ? "; and " + more + " more" : "") + ". Nothing is blocked until you choose Block or Let it stay on the Apps page.");
 }
 // The approved removals for the office server to pass on, after noting what the computers reported
 function removals_(res) {
   const K = appRows_("App decisions"), srv = {}; let hit = false;
   if (sh_("Computers")) rows_("Computers").forEach(c => { if (c.Kind === "Server") srv[c.ID] = 1; });
   K.forEach(k => {
-    if (k.Choice !== "remove") return;
+    if (k.Choice !== "remove" && k.Choice !== "block") return;
     if (!k.ID) { k.ID = Utilities.getUuid(); hit = true; }
     const r = srv[k["Computer ID"]] || PROTECTED.test(k.App) ? "protected" : Object.prototype.hasOwnProperty.call(res, k.ID) && ["ok", "manual", "failed", "protected"].includes(res[k.ID]) ? res[k.ID] : k.Result || "";
     if (r !== (k.Result || "")) { k.Result = r; hit = true; }
   });
   if (hit) fill_("App decisions", K_COLS, K);
-  return K.filter(k => k.Choice === "remove" && k.Result !== "protected").map(k => ({ id: k.ID, app: String(k.App), pc: Number(k["Computer ID"]) }));
+  return K.filter(k => (k.Choice === "remove" || k.Choice === "block") && k.Result !== "protected").map(k => ({ id: k.ID, app: String(k.App), pc: Number(k["Computer ID"]), act: k.Choice }));
 }
 function apps_(me) {
   if (!isIT_(me)) return deny_();
@@ -450,7 +479,8 @@ function appRule_(me, b) {
 function appChoice_(me, b) {
   if (me.Role !== "admin") return deny_();
   const a = sh_("Apps") && rows_("Apps").find(x => same_(x.Name, b.app)), on = a ? appIds_(a.Computers) : [], pcs = (Array.isArray(b.pcs) ? b.pcs : []).map(Number).filter(i => on.includes(i));
-  if (!pcs.length || !["remove", "keep", ""].includes(b.choice)) return { ok: false, error: "That app is no longer on that computer." };
+  if (!pcs.length || !["remove", "keep", "block", ""].includes(b.choice)) return { ok: false, error: "That app is no longer on that computer." };
+  if (b.choice === "block" && PROTECTED.test(a.Name)) return { ok: false, error: "Microsoft, Adobe, Sage, Tally and the security programs are always allowed." };
   if (b.choice === "remove" && !appRows_("App rules").some(r => r.Rule === "no" && words_(a.Name).includes(words_(r.App)))) return { ok: false, error: "Put it on the Not allowed list first." };
   const names = {}; rows_("Computers").forEach(c => names[c.ID] = String(c.Name));
   const K = appRows_("App decisions").filter(k => k.Choice === "gone" || !same_(k.App, a.Name) || !pcs.includes(Number(k["Computer ID"])));

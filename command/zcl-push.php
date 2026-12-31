@@ -331,11 +331,11 @@ function jobResults(): array {
 function writeJobs(array $jobs, array $computers, array $updates): void {
     $names = []; foreach ($computers as $c) $names[$c['id']] = $c['name'];
     $t = "zcl-apps\t" . time();
-    // An update has a fourth field. Computers with the older script skip those lines
+    // An update or a block has a fourth field. Computers with the older script skip those lines
     foreach (array_merge(array_slice($jobs, 0, 1000), array_map(fn ($j) => ['up' => true] + $j, array_slice($updates, 0, 1000))) as $j) {
         $pc = $names[$j['pc'] ?? 0] ?? ''; $app = (string) ($j['app'] ?? '');
         if ($pc === '' || $app === '' || !preg_match('/^[0-9a-f-]{36}$/', $j['id'] ?? '') || preg_match('/[\t\r\n]/', $pc . $app)) continue;
-        $t .= "\n{$j['id']}\t$pc\t$app" . (isset($j['up']) ? "\tupdate" : '');
+        $t .= "\n{$j['id']}\t$pc\t$app" . (isset($j['up']) ? "\tupdate" : (($j['act'] ?? '') === 'block' ? "\tblock" : ''));
     }
     signed('list', $t);
 }

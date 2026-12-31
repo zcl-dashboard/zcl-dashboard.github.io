@@ -1,10 +1,10 @@
-# ZCL: removes or updates the applications that IT approved for THIS computer in the Command Centre (Apps and Security).
+# ZCL: removes, updates or blocks the applications that IT approved for THIS computer in the Command Centre (Apps and Security).
 # Runs as SYSTEM every hour, started by install-glpi-agent.cmd. Works on Windows 7 and later (PowerShell 2).
 # Safety: the list must carry the office server's signature and be fresh, name this computer and an application that is installed here.
-# Servers are never touched, and the applications in $Never are never removed. What happened is in C:\Windows\Temp\zcl-apps.log
+# Servers are never touched, and the applications in $Never are never removed or blocked (every Microsoft and Adobe product, Sage and Tally: Kenny, 30 Dec). What happened is in C:\Windows\Temp\zcl-apps.log
 param([string]$Dir = (Split-Path -Parent $MyInvocation.MyCommand.Path))
 $ErrorActionPreference = 'Stop'
-$Never = 'kaspersky|check ?point|endpoint security|\btally|\bsage\b|glpi|\.net (framework|runtime|host|sdk|core)|windows desktop runtime|visual c\+\+|driver|chipset|firmware|bios|windows (sdk|defender|update)|microsoft update|edge webview|bitlocker|symantec|sql server'
+$Never = 'microsoft|adobe|acrobat|kaspersky|check ?point|endpoint security|\btally|\bsage\b|glpi|\.net (framework|runtime|host|sdk|core)|windows desktop runtime|visual c\+\+|driver|chipset|firmware|bios|windows (sdk|defender|update)|microsoft update|edge webview|bitlocker|symantec|sql server'
 $Key = 'HKLM:\SOFTWARE\ZCL\Apps'
 
 function Log($t) { Add-Content -Path "$env:SystemRoot\Temp\zcl-apps.log" -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $t) }
@@ -24,14 +24,14 @@ function Read-Jobs([byte[]]$raw, [string]$xml, [string[]]$pc, [int64]$now) {
   $l = [Text.Encoding]::UTF8.GetString($body) -split "`n"
   if ($l[0] -notmatch '^zcl-apps\t(\d+)$') { throw 'The list has an unknown format.' }
   if ([Math]::Abs($now - [int64]$matches[1]) -gt 10800) { throw 'The list is too old (or the clock is wrong). Nothing was done.' }
-  $l | Select-Object -Skip 1 | ForEach-Object { $f = $_ -split "`t"; if (($f.Count -eq 3 -or ($f.Count -eq 4 -and $f[3] -eq 'update')) -and $f[0] -match '^[0-9a-f-]{36}$' -and $pc -contains $f[1]) { New-Object PSObject -Property @{ id = $f[0]; app = $f[2].Trim(); update = ($f.Count -eq 4) } } }
+  $l | Select-Object -Skip 1 | ForEach-Object { $f = $_ -split "`t"; if (($f.Count -eq 3 -or ($f.Count -eq 4 -and ($f[3] -eq 'update' -or $f[3] -eq 'block'))) -and $f[0] -match '^[0-9a-f-]{36}$' -and $pc -contains $f[1]) { New-Object PSObject -Property @{ id = $f[0]; app = $f[2].Trim(); update = ($f.Count -eq 4 -and $f[3] -eq 'update'); block = ($f.Count -eq 4 -and $f[3] -eq 'block') } } }
 }
 
 # Applications installed for the whole computer, from the same place as "Programs and Features"
 function Get-Installed {
   foreach ($r in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') {
     if (Test-Path $r) { Get-ChildItem $r | ForEach-Object { $p = Get-ItemProperty $_.PSPath; if ($p.DisplayName) {
-      New-Object PSObject -Property @{ name = ([string]$p.DisplayName).Trim(); key = $_.PSChildName; msi = ($p.WindowsInstaller -eq 1); ver = [string]$p.DisplayVersion; wow = ($r -match 'WOW6432Node'); quiet = [string]$p.QuietUninstallString; cmd = [string]$p.UninstallString } } } }
+      New-Object PSObject -Property @{ name = ([string]$p.DisplayName).Trim(); key = $_.PSChildName; msi = ($p.WindowsInstaller -eq 1); ver = [string]$p.DisplayVersion; wow = ($r -match 'WOW6432Node'); quiet = [string]$p.QuietUninstallString; cmd = [string]$p.UninstallString; loc = [string]$p.InstallLocation; icon = [string]$p.DisplayIcon } } } }
   }
 }
 # "C:\Program Files\X\un.exe" -a   or the same without quotes -> program and arguments
@@ -58,6 +58,61 @@ function Start-Quiet($c) {
 }
 function Tries($id) { if (Test-Path $Key) { [int](Get-ItemProperty $Key).$id } else { 0 } }
 function Set-Tries($id, $n) { if (-not (Test-Path $Key)) { [void](New-Item $Key -Force) }; Set-ItemProperty $Key $id $n }
+
+# ---------- Blocking (31 Dec 2026) ----------
+# A blocked app can't be opened: a Windows "software restriction" rule refuses every program in its own folder, and copies already running are closed.
+# Only the folder that belongs to that app is used, never Program Files itself, Windows or a shared folder. The rules this script made are listed under $Blocks,
+# so Undo in the Command Centre takes exactly those away again. With no folder of its own (for example an app installed for one user only), a person does it.
+$Safer = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers'
+$Blocks = 'HKLM:\SOFTWARE\ZCL\Apps\Blocks'
+$Shared = '^(common files|microsoft.*|windows.*|internet explorer|package cache|reference assemblies|dotnet|msbuild|installshield.*|installer|uninstall information|modifiablewindowsapps|windowsapps|kaspersky.*|checkpoint|check point|glpi.*|tally.*|sage.*|adobe.*|wazuh.*|ossec.*)$'
+function Under($x, $d) { $x = ([string]$x).Trim().Trim('"').TrimEnd('\'); $x -and ("$x\").StartsWith("$d\", 'OrdinalIgnoreCase') }
+function Own-Folder($a, $all) {
+  $c = @(); if ($a.loc) { $c += $a.loc }
+  if ($a.icon) { $i = ($a.icon -split ',')[0].Trim().Trim('"'); if ($i -match '\.exe$') { $c += Split-Path -Parent $i } }
+  foreach ($d in $c) {
+    $d = $d.Trim().Trim('"').TrimEnd('\'); if (-not $d -or $d -match '\.\.|/|%' -or -not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+    foreach ($r in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramData) {
+      if (-not $r -or -not $d.StartsWith("$r\", 'OrdinalIgnoreCase')) { continue }
+      if ($d.Substring($r.Length + 1).Split('\')[0] -match $Shared) { break }
+      # Never a folder that also holds another app, such as a maker's folder with several products in it
+      if ($all | Where-Object { $_.name -ne $a.name -and ((Under $_.loc $d) -or (Under ($(if ($_.icon -match '\.exe') { Split-Path -Parent (($_.icon -split ',')[0].Trim().Trim('"')) })) $d)) }) { break }
+      return $d
+    }
+  }
+}
+function Safer-Ready {
+  if ((Test-Path $Safer) -and $null -ne (Get-ItemProperty $Safer).DefaultLevel) { return } # a rule set that someone else made is left as it is
+  if (-not (Test-Path $Safer)) { [void](New-Item $Safer -Force) }
+  # Everything runs as usual (262144 = unrestricted), except what a rule names
+  [void](New-ItemProperty $Safer DefaultLevel -Value 262144 -PropertyType DWord -Force); [void](New-ItemProperty $Safer TransparentEnabled -Value 1 -PropertyType DWord -Force)
+  [void](New-ItemProperty $Safer PolicyScope -Value 0 -PropertyType DWord -Force)
+  [void](New-ItemProperty $Safer ExecutableTypes -Value @('ADE', 'ADP', 'BAS', 'BAT', 'CHM', 'CMD', 'COM', 'CPL', 'CRT', 'EXE', 'HLP', 'HTA', 'INF', 'INS', 'ISP', 'MDB', 'MDE', 'MSC', 'MSP', 'MST', 'OCX', 'PCD', 'PIF', 'REG', 'SCR', 'SHS', 'URL', 'VB', 'WSC') -PropertyType MultiString -Force)
+}
+function Block-Rule($id) { if (Test-Path $Blocks) { [string](Get-ItemProperty $Blocks).$id } else { '' } }
+function Do-Block($j) {
+  if ($j.app -match $Never) { Log "$($j.app): always allowed, not blocked."; Tell $j.id 'protected'; return }
+  $g = Block-Rule $j.id; if ($g -and (Test-Path "$Safer\0\Paths\$g")) { return } # done before
+  $all = @(Get-Installed); $a = @($all | Where-Object { $_.name -eq $j.app })
+  if (-not $a) { Log "$($j.app): not installed for the whole computer, so not blocked."; Tell $j.id 'manual'; return }
+  $d = Own-Folder $a[0] $all; if (-not $d) { Log "$($j.app): no folder of its own found, so not blocked."; Tell $j.id 'manual'; return }
+  Safer-Ready; $g = '{' + [guid]::NewGuid().ToString() + '}'; $k = "$Safer\0\Paths\$g"
+  [void](New-Item $k -Force); [void](New-ItemProperty $k ItemData -Value $d -PropertyType ExpandString -Force); [void](New-ItemProperty $k SaferFlags -Value 0 -PropertyType DWord -Force)
+  [void](New-ItemProperty $k Description -Value "ZCL Command Centre: $($j.app)" -PropertyType String -Force)
+  if (-not (Test-Path $Blocks)) { [void](New-Item $Blocks -Force) }; Set-ItemProperty $Blocks $j.id $g
+  Get-Process | ForEach-Object { try { $x = $_.Path; if ($x -and $x.StartsWith("$d\", 'OrdinalIgnoreCase')) { $_.Kill() } } catch {} }
+  Log "$($j.app): blocked, nothing in $d can be opened."; Tell $j.id 'ok'
+}
+# Blocks that IT took back (Undo or Let it stay) are lifted. Only called with a list whose signature was checked
+function Lift-Blocks($jobs) {
+  if (-not (Test-Path $Blocks)) { return }
+  $keep = @($jobs | Where-Object { $_ -and $_.block } | ForEach-Object { $_.id })
+  (Get-Item $Blocks).GetValueNames() | Where-Object { $_ -match '^[0-9a-f-]{36}$' -and $keep -notcontains $_ } | ForEach-Object {
+    $g = [string](Get-ItemProperty $Blocks).$_
+    if ($g -match '^\{[0-9a-f-]{36}\}$' -and (Test-Path "$Safer\0\Paths\$g")) { Remove-Item "$Safer\0\Paths\$g" -Recurse -Force; Log "Block lifted ($g)." }
+    Remove-ItemProperty $Blocks $_
+  }
+}
 
 function Do-Job($j) {
   $a = @(Get-Installed | Where-Object { $_.name -eq $j.app })
@@ -123,7 +178,8 @@ try {
   if (Is-Server) { exit 0 }
   $Server = (Get-Content (Join-Path $Dir 'zcl-apps-server.txt') | Select-Object -First 1).Trim()
   $jobs = @(Read-Jobs (Get-Bytes "$Server/list") ([IO.File]::ReadAllText((Join-Path $Dir 'zcl-apps-key.xml'))) @($env:COMPUTERNAME, [Net.Dns]::GetHostName()) (Unix-Now))
-  $done = $false; foreach ($j in $jobs) { if ($j) { if ($(if ($j.update) { Do-Update $j } else { Do-Job $j })) { $done = $true } } }
+  Lift-Blocks $jobs
+  $done = $false; foreach ($j in $jobs) { if ($j) { if ($j.block) { try { Do-Block $j } catch { Log "$($j.app): $($_.Exception.Message)" } } elseif ($(if ($j.update) { Do-Update $j } else { Do-Job $j })) { $done = $true } } }
   # Tell GLPI at once, so it leaves the list in the Command Centre
   $g = "$env:ProgramFiles\GLPI-Agent\glpi-agent.bat"; if ($done -and (Test-Path $g)) { Start-Process $g '--force' -WindowStyle Hidden -Wait }
 } catch { Log $_.Exception.Message; exit 1 }
