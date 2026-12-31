@@ -53,6 +53,7 @@
   .st.Cancelled { opacity: .5; }
   .st.Available { background: #10351f; color: var(--go); } .st.Inuse { background: #13304d; color: var(--pend, #8cc4ff); }
   .st.Breakdown { background: #3a1214; color: var(--stop); } .st.Service { background: #3b2d0c; color: var(--brand); }
+  textarea.ta { width: 100%; box-sizing: border-box; padding: 12px; font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; }
   .ctr { border: 1px solid var(--go); border-left-width: 5px; border-radius: 10px; padding: 14px; margin-top: 12px; } .ctr.off { border-color: var(--stop); }
   .undo { background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; padding: 10px 0 0; cursor: pointer; } button.plan:disabled { opacity: .45; }
   .plan { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left;
@@ -313,6 +314,7 @@
   <section id="super" class="hidden">
     <nav class="tabs" id="supTabs">
       <button data-tab="orders" onclick="setTab('orders')">📋 Orders</button>
+      <button data-tab="officers" onclick="setTab('officers')">🏢 ICD / CFS</button>
       <button data-tab="approvals" onclick="setTab('approvals')">✅ Approvals</button>
       <button data-tab="live" onclick="setTab('live')">● Live</button>
       <button data-tab="dash" onclick="setTab('dash')">📈 Dashboard</button>
@@ -326,6 +328,63 @@
 
     <!-- A tally clerk's or supervisor's own target -->
     <div data-tabs="orders"><div class="card hidden" id="myTgC"></div></div>
+
+    <!-- ICD / CFS OFFICERS: they record containers in and out and papers, then send the day's work;
+         the Operations Manager and supervisors approve it. Rules are in officers.js -->
+    <div class="card" data-tabs="officers">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b id="ofTitle">🏢 ICD and CFS</b><button class="chip" onclick="renderOfficers()">↻ Refresh</button></div>
+      <div id="ofStats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px"></div>
+      <div class="err" id="ofLoad"></div>
+    </div>
+    <div class="card of-judge" data-tabs="officers">
+      <b id="ofJudgeT">Day's work to approve</b><br><small class="muted">One approval is enough, from the Operations Manager or a supervisor.</small>
+      <div id="ofJudge"></div>
+    </div>
+    <div class="card of-edit" data-tabs="officers" id="ofMove">
+      <b>+ Record containers</b>
+      <div class="chips" id="ofTypeChips" style="margin-top:10px"></div>
+      <div id="ofSideBox"><label>ICD or CFS</label><div class="chips" id="ofSideChips"></div></div>
+      <label>Work order <small class="muted">(optional, fills in the containers)</small></label><select id="ofOrder" onchange="ofPickOrder()"></select>
+      <label>Container numbers <small class="muted">(paste a whole list if you have one)</small></label>
+      <textarea id="ofNos" class="ta" rows="2" autocapitalize="characters" placeholder="e.g. MSCU1234567, CMAU7654321" oninput="ofCount()"></textarea>
+      <small id="ofFound" class="muted"></small>
+      <div id="ofInOnly"><label>Size</label><div class="chips" id="ofSizeChips"></div></div>
+      <label>Customer</label><input id="ofCust" list="ofCusts" maxlength="80" placeholder="e.g. Practice Copper Ltd"><datalist id="ofCusts"></datalist>
+      <label>Truck number (optional)</label><input id="ofTruck" maxlength="40" placeholder="e.g. T123 ABC">
+      <label>Time <small class="muted">(leave it empty for now)</small></label><input id="ofAt" type="datetime-local">
+      <label>Note (optional)</label><input id="ofNote" maxlength="200">
+      <div class="err" id="ofErr"></div>
+      <button class="big go" id="ofSave" onclick="ofRecord()"></button>
+    </div>
+    <div class="card of-edit" data-tabs="officers" id="ofDayCard" style="border-left:5px solid var(--brand)">
+      <b>📤 My work of the day</b>
+      <label>Day</label><select id="ofDay" onchange="paintOfDay()"></select>
+      <div id="ofDayList"></div>
+      <div id="ofSendBox"><label>Note for the manager (optional)</label><input id="ofDayNote" maxlength="300">
+        <button class="big go" id="ofSend" onclick="ofSendDay()"></button></div>
+      <div class="err" id="ofDayErr"></div>
+      <div id="ofSent"></div>
+    </div>
+    <div class="card" data-tabs="officers">
+      <b>📄 Papers and release</b>
+      <details class="of-edit" id="ofNewPapers" style="margin-top:10px"><summary style="cursor:pointer">+ Open papers for a customer</summary>
+        <div id="ofPSideBox"><label>ICD or CFS</label><div class="chips" id="ofPSideChips"></div></div>
+        <label>Customer</label><input id="ofPCust" list="ofCusts" maxlength="80">
+        <label>Container numbers</label><textarea id="ofPNos" class="ta" rows="2" autocapitalize="characters"></textarea>
+        <label>Bill of lading number (optional)</label><input id="ofPRef" maxlength="60">
+        <div class="err" id="ofPErr"></div><button class="big go" id="ofPSave" onclick="ofNewPaper()">Open papers</button>
+      </details>
+      <div id="ofPapers"></div>
+    </div>
+    <div class="card" data-tabs="officers">
+      <b id="ofYardT">📦 In the yard now</b>
+      <input id="ofFind" style="margin-top:10px" placeholder="Search container, customer or truck" oninput="paintOfYard()">
+      <div id="ofYard" style="max-height:460px;overflow-y:auto"></div>
+    </div>
+    <div class="card" data-tabs="officers">
+      <b>📋 Work orders</b> <small class="muted">· open ones, and those of the last 7 days</small>
+      <div id="ofOrders"></div>
+    </div>
 
     <!-- TRANSPORT: the Transport Manager gives assignments to truck drivers; Operations Manager and supervisors look -->
     <div class="card" data-tabs="transport">
@@ -403,7 +462,7 @@
       <b>New order</b>
       <label>Customer</label>
       <select id="oCustomer"></select>
-      <details style="margin-top:8px">
+      <details id="custAdd" style="margin-top:8px">
         <summary class="muted" style="cursor:pointer">+ Add a new customer</summary>
         <input id="custName" placeholder="Customer name" style="margin-top:8px">
         <button class="chip" style="margin-top:8px" onclick="addCustomer()">Save customer</button>
@@ -710,6 +769,10 @@
         <label>Tally clerk type</label>
         <div class="chips" id="ckChips"></div>
       </div>
+      <div id="ofBox" class="hidden">
+        <label>Works at</label>
+        <div class="chips" id="ofKindChips"></div>
+      </div>
       <div id="clerkBox" class="hidden">
         <label>Operator type</label>
         <div class="chips" id="kindChips"></div>
@@ -733,7 +796,8 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-31i"></script>
+<script src="officers.js?v=2026-12-31j"></script>
+<script src="training.js?v=2026-12-31j"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -849,14 +913,17 @@ async function fillLoginNames() {
 }
 
 const TRANSPORT = "transport manager";
+const OFFICER = "officer", OFFICER_KINDS = { ICD: "ICD officer", CFS: "CFS officer", Both: "ICD and CFS officer" };
+const OFFICER_TABS = ["officers", "orders"];   // their own screen, and the orders of their side
+const isOfficer = () => store.get("session")?.role === OFFICER;
 const isBoss = r => r === "supervisor" || r === "admin";
 const isAdmin = () => store.get("session")?.role === "admin";
-const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "manager", TRANSPORT, "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
+const roleList = () => isAdmin() ? ["operator", "clerk", "supervisor", "manager", OFFICER, TRANSPORT, "viewer", "admin"] : ["operator", "clerk"];   // supervisors: clerks & operators only
 const canManage = u => isAdmin() || u.role === "clerk" || u.role === "operator";
 const canRun = () => ["clerk", "admin"].includes(store.get("session")?.role);   // who runs the timers
 const isWorker = r => r === "operator";            // operators sign in to press Start / Done on their own orders
 const CLERK_TABS = ["orders"];  // the clerk has one screen: his orders, Start / Finish
-const MANAGER_TABS = ["orders", "approvals", "live", "dash", "ops", "machines", "transport"];   // Operations Manager: approves orders, reads the reports
+const MANAGER_TABS = ["orders", "officers", "approvals", "live", "dash", "ops", "machines", "transport"];   // Operations Manager: approves orders, reads the reports
 const isManager = () => ["manager", "admin"].includes(store.get("session")?.role);   // who approves orders
 const approved = x => (x.approval || "Approved") === "Approved";   // orders from before the approval step count as approved
 const isDesk = r => r === "clerk" || isBoss(r);     // who can start/stop timers for operators
@@ -941,12 +1008,15 @@ async function setClerkType(b) {
     toast(`${u.name} is now a ${CLERK_TYPES[kind].toLowerCase()}.`); paintCrewClerks(); pickRole(newRole); paintUserList(); paintMachinePicker(); paintOperatorPicker();
   } catch (e) { u.kind = old; paintClerkTypes(); toast(e instanceof TypeError ? "No connection — not saved." : e.message || "Not saved."); }
 }
+let newOf = "ICD";
+function pickOf(label) { newOf = Object.keys(OFFICER_KINDS).find(k => OFFICER_KINDS[k] === label) || "ICD"; chips($("ofKindChips"), Object.values(OFFICER_KINDS), OFFICER_KINDS[newOf], pickOf); }
 function pickRole(v) {
   newRole = v; pickKind(OP_KINDS[newKind]);
   chips($("roleChips"), roleList(), newRole, pickRole);
   $("pinBox").classList.remove("hidden");   // operators sign in too, so everyone has a PIN
   $("clerkBox").classList.toggle("hidden", v !== "operator");
   $("ckBox").classList.toggle("hidden", v !== "clerk"); pickCk(CLERK_TYPES[newCk]);
+  $("ofBox").classList.toggle("hidden", v !== OFFICER); pickOf(OFFICER_KINDS[newOf]);
   const keep = $("uClerk").value;
   $("uClerk").innerHTML = `<option value="">— not assigned yet —</option>` + 
     clerkOptions(serverUsers.filter(u => u.role === "clerk" && u.active), u => u.name);
@@ -960,7 +1030,7 @@ async function saveUser() {
   if (existing && !armOrConfirm($("uSave"), `Tap again to update ${existing.name}`)) return;
   $("uErr").textContent = "Saving…";
   try {
-    const r = await api("saveUser", { user: { name, pin, role: newRole, clerk: newRole === "operator" ? clerk : "", kind: newRole === "operator" ? newKind : newRole === "clerk" ? newCk : "" } });
+    const r = await api("saveUser", { user: { name, pin, role: newRole, clerk: newRole === "operator" ? clerk : "", kind: newRole === "operator" ? newKind : newRole === "clerk" ? newCk : newRole === OFFICER ? newOf : "" } });
     if (!r.ok) return $("uErr").textContent = r.error;
     $("uErr").textContent = ""; $("uSave").textContent = "+ Save account"; $("uName").value = ""; $("uPin").value = ""; newCk = "";
     toast(r.updated ? `${name} updated${pin ? " — they'll choose a new PIN at next sign-in" : ""}.`
@@ -970,7 +1040,7 @@ async function saveUser() {
 }
 function editUser(i) {
   const u = serverUsers[i];
-  $("uName").value = u.name; $("uPin").value = ""; if (u.role === "clerk") newCk = u.kind || ""; else if (u.kind) newKind = u.kind; pickRole(u.role); $("uClerk").value = u.clerk || "";
+  $("uName").value = u.name; $("uPin").value = ""; if (u.role === "clerk") newCk = u.kind || ""; else if (u.role === OFFICER) newOf = u.kind || "ICD"; else if (u.kind) newKind = u.kind; pickRole(u.role); $("uClerk").value = u.clerk || "";
   $("uPin").focus();
   toast(u.role === "operator" ? `Change ${u.name}'s clerk, or set a new PIN, then Save.` : `Set a new PIN and/or role for ${u.name}, then Save.`);
 }
@@ -996,16 +1066,16 @@ function paintUserList() {
   const row = u => { const i = serverUsers.indexOf(u); return `
     <div class="job" style="align-items:center">
       <div style="${u.active ? "" : "opacity:.45"}">${u.name}<br>
-        <small class="muted">${u.active ? "active" : "deactivated"}${u.role === "operator" ? " · " + opLabel(u) + " · " + (u.clerk ? "under " + esc(u.clerk) : "⚠ no clerk yet") : ""}${u.role === "clerk" ? " · " + (CLERK_TYPES[u.kind] || "⚠ type not set") + " · crew: " + (crewOf(u.name).map(x => esc(x.name)).join(", ") || "none yet") : ""}</small></div>
+        <small class="muted">${u.active ? "active" : "deactivated"}${u.role === "operator" ? " · " + opLabel(u) + " · " + (u.clerk ? "under " + esc(u.clerk) : "⚠ no clerk yet") : ""}${u.role === OFFICER ? " · " + (OFFICER_KINDS[u.kind] || "⚠ ICD or CFS not set") : ""}${u.role === "clerk" ? " · " + (CLERK_TYPES[u.kind] || "⚠ type not set") + " · crew: " + (crewOf(u.name).map(x => esc(x.name)).join(", ") || "none yet") : ""}</small></div>
       <div style="display:flex;gap:6px">
         ${canManage(u) ? `<button class="chip" onclick="editUser(${i})">Edit</button>
         <button class="chip" onclick="toggleUser(${i})">${u.active ? "Deactivate" : "Activate"}</button>` : `<small class="muted">admin only</small>`}
       </div>
     </div>`; };
-  $("userList").innerHTML = ["admin", "manager", TRANSPORT, "supervisor", "clerk", "operator", "viewer"].map(role => {
+  $("userList").innerHTML = ["admin", "manager", OFFICER, TRANSPORT, "supervisor", "clerk", "operator", "viewer"].map(role => {
     const order = u => ["Ground", "Machine", "Both"].indexOf(u.kind) + 1 || 9;
     const list = serverUsers.filter(u => u.role === role); if (role === "clerk") list.sort((a, b) => order(a) - order(b));
-    return `<div class="role-h">${role === "manager" ? "operations manager" : role}s · ${list.filter(u => u.active).length} active</div>` +
+    return `<div class="role-h">${role === "manager" ? "operations manager" : role === OFFICER ? "ICD and CFS officer" : role}s · ${list.filter(u => u.active).length} active</div>` +
       (list.length ? list.map(row).join("") : `<p class="muted" style="margin:4px 0">None yet.</p>`);
   }).join("");
 }
@@ -1046,6 +1116,7 @@ async function login() {
   const creds = store.get("creds", {}); creds[name] = pin; store.set("creds", creds);
   $("opPin").value = ""; $("loginErr").textContent = "";
   apDay = ""; apOld = {}; apPart = "no";
+  if (role === OFFICER) supTab = "officers";
   if (role === "manager") supTab = "approvals";   // his main job: open there
   route(); sync(); noteKeyFor(name);
 }
@@ -1859,7 +1930,8 @@ const taskSummary = list => {
 async function renderOrders() {
   chips($("oWhatChips"), ["Container", TRUCK], oWhat, v => { oWhat = v; bagsMode(); $("oNo").focus(); });
   chips($("oSizeChips"), SIZES, oSize, v => { oSize = v; bagsMode(); });
-  chips($("oTermChips"), TERMINALS, oTerm, v => oTerm = v);
+  const terms = isOfficer() ? store.get("mySides", TERMINALS) : TERMINALS; if (terms.length === 1) oTerm = terms[0];
+  chips($("oTermChips"), terms, oTerm, v => oTerm = v);
   bagsMode();
   chips($("oTaskChips"), TASKS, oTask, v => {
     oTask = v; otherBox("oTaskOther", v);
@@ -2505,7 +2577,7 @@ function approvalBox(x) {
       <button class="big go" style="margin:0;padding:12px" onclick="decide('${x.id}','${stage}','Approved')">✓ ${stage === "start" ? "Approve" : "Verify"}</button>
       <button class="big stop" style="margin:0;padding:12px" onclick="decide('${x.id}','${stage}','Declined')">✗ Decline</button>
     </div></div>`;
-  if (x.approval === "Declined" && x.status === "Assigned" && isBoss(role)) html += `<button class="chip" style="margin-top:10px" onclick="resubmit('${x.id}')">↩ Send back to the Operations Manager</button>`;
+  if (x.approval === "Declined" && x.status === "Assigned" && (isBoss(role) || role === OFFICER)) html += `<button class="chip" style="margin-top:10px" onclick="resubmit('${x.id}')">↩ Send back to the Operations Manager</button>`;
   return html;
 }
 // The buttons lock on the first tap, and the order moves to its new section as soon as the Sheet confirms
@@ -3389,6 +3461,138 @@ async function removeDriver(b) {
 // ---- Supervisor tabs ----
 let supTab = store.get("supTab", "orders");
 const onOrders = () => supTab === "orders" || supTab === "approvals";   // both show the same orders, arranged differently
+// ---- ICD and CFS officers ----
+let ofData = null, ofType = "In", ofSide = "", ofPSide = "", ofSize = SIZES[0], ofBusy = false;
+const ofWhen = t => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " " + clock(t);
+const ofDayName = k => k === dayKey(Date.now()) ? "Today" : k === dayKey(Date.now() - 86400000) ? "Yesterday" : new Date(k + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+const ofLocked = x => { const s = ofData.sheets.find(y => y.id === x.sheet); return x.sheet && (!s || s.status !== "Declined"); };
+const ofMine = () => ofData.log.filter(x => x.by === ofData.me);
+const ofIcon = { In: "⬇ In", Out: "⬆ Out", Papers: "📄 Papers", Release: "✓ Released" };
+async function renderOfficers() {
+  try {
+    const r = await api("officer", { do: "data" });
+    if (!r.ok) { $("ofLoad").textContent = r.error === "Unknown action" ? "This is not switched on in the Sheet yet." : r.error; return; }
+    $("ofLoad").textContent = ""; ofData = r; if (isOfficer()) store.set("mySides", r.sides);
+    paintOfficers();
+  } catch { $("ofLoad").textContent = "No connection. This may be out of date."; }
+}
+function paintOfficers() {
+  const d = ofData, today = dayKey(Date.now()), one = d.sides.length === 1 ? d.sides[0] : "", n = ty => d.log.filter(x => x.type === ty && x.day === today).length;
+  $("ofTitle").textContent = "🏢 " + (one || "ICD and CFS");
+  $("ofStats").innerHTML = (one ? [["In the yard now", d.yard.length]] : d.sides.map(s => ["In the " + s + " now", d.yard.filter(x => x.side === s).length]))
+    .concat([["In today", n("In")], ["Out today", n("Out")], ["Ready to release", d.papers.filter(p => p.status !== "Released" && Object.keys(PAPERS).every(k => p.have[k])).length], ["Open orders", d.orders.filter(o => o.open).length]]).map(([a, b]) => stat(a, b)).join("");
+  const wait = d.sheets.filter(s => s.status === "Pending").length;
+  document.querySelector('#supTabs [data-tab="officers"]').textContent = "🏢 ICD / CFS" + (!isOfficer() && wait ? ` (${wait})` : "");
+  if (isOfficer()) { paintOfForm(); paintOfDays(); } else paintOfJudge();
+  paintOfPapers(); paintOfYard(); paintOfOrders();
+}
+function paintOfForm() {
+  const d = ofData, both = d.sides.length > 1; if (!both) ofSide = ofPSide = d.sides[0];
+  $("ofSideBox").classList.toggle("hidden", !both); $("ofPSideBox").classList.toggle("hidden", !both);
+  chips($("ofSideChips"), d.sides, ofSide, v => { ofSide = v; paintOfForm(); }); chips($("ofPSideChips"), d.sides, ofPSide, v => ofPSide = v);
+  chips($("ofTypeChips"), ["⬇ Came in", "⬆ Went out"], ofType === "In" ? "⬇ Came in" : "⬆ Went out", v => { ofType = /in$/.test(v) ? "In" : "Out"; paintOfForm(); });
+  chips($("ofSizeChips"), ["20ft", "40ft"], ofSize, v => ofSize = v); $("ofInOnly").classList.toggle("hidden", ofType === "Out");
+  const keep = $("ofOrder").value, l = d.orders.filter(o => !ofSide || o.side === ofSide).sort((a, b) => b.assigned - a.assigned);
+  $("ofOrder").innerHTML = `<option value="">No work order</option>` + l.map(o => `<option value="${esc(o.id)}">${esc(o.customer)} · ${o.containers.length} container${o.containers.length === 1 ? "" : "s"} · ${esc(o.status)} · ${esc(o.id)}</option>`).join("");
+  $("ofOrder").value = l.some(o => o.id === keep) ? keep : "";
+  $("ofCusts").innerHTML = [...new Set([...d.orders, ...d.yard, ...d.papers].map(x => x.customer).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join("");
+  ofCount();
+}
+const ofRead = v => { const s = splitNos(v); return s.nos.length ? s.nos : v.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean); };
+function ofCount() {
+  const v = $("ofNos").value, l = ofRead(v), s = splitNos(v);
+  $("ofFound").innerHTML = l.length > 1 || s.odd.length ? `<b>${l.length} container${l.length === 1 ? "" : "s"} found.</b>${s.odd.length ? ` <span style="color:var(--stop)">Check: ${esc(s.odd.join(", "))}</span>` : ""}` : "";
+  $("ofSave").textContent = `${ofType === "In" ? "⬇ Record" : "⬆ Record"} ${l.length > 1 ? l.length + " " : ""}${ofType === "In" ? "in" : "out"}`;
+}
+function ofPickOrder() {
+  const o = ofData.orders.find(x => x.id === $("ofOrder").value); if (!o) return;
+  $("ofNos").value = o.containers.map(c => c.no).join("\n"); $("ofCust").value = o.customer; if (o.truck) $("ofTruck").value = o.truck.slice(0, 40); ofCount();
+}
+// One request at a time; the button says what is happening, and nothing typed is lost if it fails
+async function ofDo(q, btn, err, done) {
+  if (ofBusy) return; ofBusy = true; const label = btn.textContent; btn.disabled = true; btn.textContent = "Saving…"; $(err).textContent = "";
+  try {
+    const r = await api("officer", q);
+    btn.textContent = label;
+    if (!r.ok) { $(err).textContent = r.error === "Unknown action" ? "This is not switched on in the Sheet yet." : r.error; return; }
+    done(r); await renderOfficers();
+  } catch { btn.textContent = label; $(err).textContent = "No connection. Refresh to see if it was saved before you try again."; }
+  finally { ofBusy = false; btn.disabled = false; }
+}
+function ofRecord() {
+  const l = ofRead($("ofNos").value), at = $("ofAt").value ? new Date($("ofAt").value).getTime() : 0;
+  if (!ofSide) return $("ofErr").textContent = "Pick ICD or CFS."; if (!l.length) return $("ofErr").textContent = "Enter at least one container number.";
+  ofDo({ do: "move", type: ofType, side: ofSide, containers: l, size: ofSize, customer: $("ofCust").value.trim(), truck: $("ofTruck").value.trim(), order: $("ofOrder").value, note: $("ofNote").value.trim(), at }, $("ofSave"), "ofErr", r => {
+    ["ofNos", "ofTruck", "ofAt", "ofNote", "ofOrder", "ofCust"].forEach(i => $(i).value = "");
+    toast(`${r.saved} container${r.saved === 1 ? "" : "s"} recorded ${ofType === "In" ? "in" : "out"}.`); $("ofErr").textContent = r.warn || "";
+  });
+}
+function ofOut(b) { ofType = "Out"; ofSide = b.dataset.side; $("ofOrder").value = ""; $("ofNos").value = b.dataset.no; $("ofCust").value = b.dataset.cust; paintOfForm(); goTo("ofMove"); }
+const ofLine = (x, tail = "") => `<div class="job" style="align-items:center"><span style="min-width:0;overflow-wrap:anywhere"><b>${ofIcon[x.type]}</b> ${esc(x.no)}<br><small class="muted">${[x.size, x.customer, x.truck, x.note].filter(Boolean).map(esc).join(" · ")} · ${clock(x.at)}</small></span>${tail}</div>`;
+const ofPill = s => `<span class="pill" style="color:${s.status === "Approved" ? "var(--go)" : s.status === "Declined" ? "var(--stop)" : "var(--wait)"}">${s.status === "Pending" ? "⏳ Waiting" : s.status === "Approved" ? "✓ Approved" : "✗ Declined"}</span>`;
+function paintOfDays() {
+  const today = dayKey(Date.now()), keep = $("ofDay").value, open = ofMine().filter(x => !ofLocked(x)), days = [...new Set([today, ...open.map(x => x.day)])].sort().reverse();
+  $("ofDay").innerHTML = days.map(k => `<option value="${k}">${ofDayName(k)}${k !== today ? " · not sent yet" : ""}</option>`).join(""); $("ofDay").value = days.includes(keep) ? keep : today;
+  paintOfDay();
+}
+function paintOfDay() {
+  const k = $("ofDay").value, l = ofMine().filter(x => x.day === k && !ofLocked(x)).sort((a, b) => b.at - a.at), ord = ofData.orders.filter(o => o.by === ofData.me && dayKey(o.assigned) === k), sent = ofData.sheets.filter(s => s.by === ofData.me).sort((a, b) => b.sent - a.sent);
+  const can = l.length || (ord.length && !sent.some(s => s.day === k && s.status !== "Declined"));
+  $("ofDayList").innerHTML = (l.map(x => ofLine(x, x.type === "In" || x.type === "Out" ? `<button class="chip" id="ofd-${esc(x.id)}" data-id="${esc(x.id)}" onclick="ofDrop(this)">✕</button>` : "")).join("") || `<p class="muted">${sent.some(s => s.day === k && s.status !== "Declined") ? "Nothing new since you sent it." : "Nothing recorded for this day yet."}</p>`) +
+    (ord.length ? `<p class="muted" style="font-size:14px">Also ${ord.length} work order${ord.length === 1 ? "" : "s"} you created that day.</p>` : "");
+  $("ofSendBox").classList.toggle("hidden", !can); if (!ofBusy) $("ofSend").textContent = `📤 Send ${ofDayName(k).toLowerCase()}'s work for approval`;
+  $("ofSent").innerHTML = sent.length ? `<div class="role-h">Sent</div>` + sent.slice(0, 10).map(s => `<div class="job" style="align-items:center"><span>${ofDayName(s.day)}<br><small class="muted">${s.count} record${s.count === 1 ? "" : "s"} · sent ${ofWhen(s.sent)}${s.decBy ? ` · ${esc(s.decBy)}${s.decNote ? ": " + esc(s.decNote) : ""}` : ""}</small></span>${ofPill(s)}</div>`).join("") : "";
+}
+function ofDrop(b) { if (armOrConfirm(b, "Remove?")) ofDo({ do: "drop", id: b.dataset.id }, b, "ofDayErr", () => toast("Removed.")); }
+function ofSendDay() { ofDo({ do: "send", day: $("ofDay").value, note: $("ofDayNote").value.trim() }, $("ofSend"), "ofDayErr", () => { $("ofDayNote").value = ""; toast("Sent for approval."); }); }
+function ofNewPaper() {
+  if (!ofPSide) return $("ofPErr").textContent = "Pick ICD or CFS.";
+  ofDo({ do: "papers", side: ofPSide, customer: $("ofPCust").value.trim(), containers: ofRead($("ofPNos").value), ref: $("ofPRef").value.trim(), have: {} }, $("ofPSave"), "ofPErr", () => { ["ofPCust", "ofPNos", "ofPRef"].forEach(i => $(i).value = ""); $("ofNewPapers").open = false; toast("Papers opened. Tick each one as it arrives."); });
+}
+function paintOfPapers() {
+  const typed = {}; document.querySelectorAll("#ofPapers .ofTo").forEach(i => { if (i.value) typed[i.id] = i.value; });
+  const edit = isOfficer(), keys = Object.keys(PAPERS), open = ofData.papers.filter(p => p.status !== "Released").sort((a, b) => keys.filter(k => b.have[k]).length - keys.filter(k => a.have[k]).length || a.at - b.at), gone = ofData.papers.filter(p => p.status === "Released").sort((a, b) => b.relAt - a.relAt);
+  const head = p => `<b>${esc(p.customer)}</b> <span class="pill">${esc(p.side)}</span><br><small class="muted" style="overflow-wrap:anywhere">📦 ${p.nos.map(esc).join(", ")}${p.ref ? " · B/L " + esc(p.ref) : ""}</small>`;
+  $("ofPapers").innerHTML = (open.map(p => { const miss = keys.filter(k => !p.have[k]), i = esc(p.id); return `<div class="job" style="display:block">
+      ${head(p)}<br><small style="color:${miss.length ? "var(--stop)" : "var(--go)"}">${miss.length ? "Missing: " + miss.map(k => PAPERS[k]).join(", ") : "✓ All papers in. Ready to release"}</small>
+      ${edit ? `<div class="chips" style="margin-top:8px">${keys.map(k => `<button class="chip ${p.have[k] ? "on" : ""}" aria-pressed="${p.have[k]}" data-id="${i}" data-k="${k}" onclick="ofTick(this)">${p.have[k] ? "✓ " : ""}${PAPERS[k]}</button>`).join("")}</div>
+      ${miss.length ? "" : `<input class="ofTo" id="to-${i}" placeholder="Released to (name or company)" maxlength="80" style="margin-top:10px"><button class="big go" data-id="${i}" onclick="ofRelease(this)">✓ Release</button>`}<div class="err" id="pe-${i}"></div>` : ""}</div>`; }).join("") || `<p class="muted">No open papers.</p>`) +
+    (gone.length ? `<details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Released in the last 14 days (${gone.length})</summary>${gone.map(p => `<div class="job" style="display:block">${head(p)}<br><small class="muted">Released to ${esc(p.to)} by ${esc(p.relBy)} · ${ofWhen(p.relAt)}</small></div>`).join("")}</details>` : "");
+  Object.keys(typed).forEach(id => { if ($(id)) $(id).value = typed[id]; });
+}
+function ofTick(b) { const p = ofData.papers.find(x => x.id === b.dataset.id); ofDo({ do: "papers", id: p.id, have: { ...p.have, [b.dataset.k]: !p.have[b.dataset.k] } }, b, "pe-" + p.id, () => {}); }
+function ofRelease(b) { const id = b.dataset.id; ofDo({ do: "release", id, to: $("to-" + id).value.trim() }, b, "pe-" + id, () => toast("Released.")); }
+function paintOfYard() {
+  const f = $("ofFind").value.trim().toLowerCase(), all = ofData ? ofData.yard : [], l = all.filter(x => !f || [x.no, x.customer, x.truck].join(" ").toLowerCase().includes(f)).sort((a, b) => a.at - b.at);
+  $("ofYardT").textContent = `📦 In the yard now · ${all.length}`; $("ofFind").classList.toggle("hidden", all.length < 6);
+  $("ofYard").innerHTML = l.slice(0, 200).map(x => `<div class="job" style="align-items:center"><span><b>${esc(x.no)}</b> <span class="pill">${esc(x.side)}</span><br><small class="muted">${[x.size, x.customer].filter(Boolean).map(esc).join(" · ")} · in ${ofWhen(x.at)} (${ago(x.at)})</small></span>
+    ${isOfficer() ? `<button class="chip" data-no="${esc(x.no)}" data-side="${esc(x.side)}" data-cust="${esc(x.customer)}" onclick="ofOut(this)">⬆ Out</button>` : ""}</div>`).join("") + (l.length > 200 ? `<p class="muted">Showing 200 of ${l.length}. Search to find the rest.</p>` : "") ||
+    `<p class="muted">${all.length ? "Nothing matches." : "No containers recorded in yet. The count starts from the first ones the officers record."}</p>`;
+}
+function paintOfOrders() {
+  const rank = o => o.open ? 0 : 1;
+  $("ofOrders").innerHTML = ofData.orders.slice().sort((a, b) => rank(a) - rank(b) || b.assigned - a.assigned).slice(0, 60).map(o => { const done = o.containers.filter(c => c.done).length; return `<div class="job"><span style="min-width:0;overflow-wrap:anywhere"><b>${esc(o.customer)}</b> <span class="pill">${esc(o.side)}</span><br><small class="muted">${done}/${o.containers.length} done · ${esc(o.operator || "no operator")} · given ${ofWhen(o.assigned)} by ${esc(o.by)}<br>📦 ${o.containers.slice(0, 5).map(c => (c.done ? "✅ " : "") + esc(c.no)).join(", ")}${o.containers.length > 5 ? " +" + (o.containers.length - 5) : ""}</small></span>
+    <span class="st ${o.status.split(" ")[0]}" style="align-self:flex-start">${o.open && o.approval === "Pending" ? "⏳ To approve" : o.approval === "Declined" ? "✗ Declined" : esc(o.status)}</span></div>`; }).join("") || `<p class="muted">No orders.</p>`;
+}
+function paintOfJudge() {
+  const box = $("ofJudge"), open = [...box.querySelectorAll("details[open]")].map(d => d.id), typed = [...box.querySelectorAll("textarea")].filter(x => x.value).map(x => [x.id, x.value]);
+  const wait = ofData.sheets.filter(s => s.status === "Pending").sort((a, b) => a.sent - b.sent), past = ofData.sheets.filter(s => s.status !== "Pending").sort((a, b) => b.decAt - a.decAt);
+  const body = s => { const l = ofData.log.filter(x => x.sheet === s.id).sort((a, b) => a.at - b.at), ord = ofData.orders.filter(o => o.by === s.by && dayKey(o.assigned) === s.day), n = ty => l.filter(x => x.type === ty).length;
+    return `<small class="muted">${n("In")} in · ${n("Out")} out · ${n("Papers")} papers updated · ${n("Release")} released${ord.length ? ` · ${ord.length} order${ord.length === 1 ? "" : "s"} created` : ""}</small>${s.note ? `<br><small>📝 ${esc(s.note)}</small>` : ""}
+      <details id="ofs-${esc(s.id)}" style="margin-top:6px"><summary class="muted" style="cursor:pointer">Show the records</summary>${l.map(x => ofLine(x)).join("")}${ord.map(o => `<div class="job"><span>📋 ${esc(o.customer)}<br><small class="muted">${esc(o.id)} · ${o.containers.length} containers · ${esc(o.status)}</small></span></div>`).join("")}</details>`; };
+  $("ofJudgeT").textContent = `Day's work to approve · ${wait.length}`;
+  box.innerHTML = (wait.map(s => { const i = esc(s.id); return `<div class="job" style="display:block"><b>${esc(s.by)}</b> · ${ofDayName(s.day)} <span class="pill">${esc(s.side)}</span><br>${body(s)}
+      <textarea id="ofn-${i}" class="ta" rows="1" placeholder="Reason (needed if you decline)" style="margin-top:8px"></textarea><div class="err" id="ofe-${i}"></div>
+      <div style="display:flex;gap:8px"><button class="big go" style="margin:0;padding:12px" data-id="${i}" data-d="Approved" onclick="ofDecide(this)">✓ Approve</button><button class="big stop" style="margin:0;padding:12px" data-id="${i}" data-d="Declined" onclick="ofDecide(this)">✗ Decline</button></div></div>`; }).join("") || `<p class="muted">Nothing is waiting for approval.</p>`) +
+    (past.length ? `<details id="ofPast" style="margin-top:12px"><summary class="muted" style="cursor:pointer">Already decided (${past.length})</summary>${past.map(s => `<div class="job" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><span><b>${esc(s.by)}</b> · ${ofDayName(s.day)}</span>${ofPill(s)}</div><small class="muted">by ${esc(s.decBy)} · ${ofWhen(s.decAt)}${s.decNote ? " · " + esc(s.decNote) : ""}</small><br>${body(s)}</div>`).join("")}</details>` : "");
+  open.forEach(id => { if ($(id)) $(id).open = true; }); typed.forEach(([id, v]) => { if ($(id)) $(id).value = v; });
+}
+function ofDecide(b) {
+  const id = b.dataset.id, note = $("ofn-" + id).value.trim();
+  if (b.dataset.d === "Declined" && note.length < 3) { $("ofn-" + id).focus(); return $("ofe-" + id).textContent = "Write why you are declining."; }
+  ofDo({ do: "decide", id, decision: b.dataset.d, note }, b, "ofe-" + id, () => toast(b.dataset.d === "Approved" ? "Approved." : "Declined. The officer can correct it and send it again."));
+}
+
 function setTab(t) {
   supTab = t; store.set("supTab", t);
   document.body.classList.toggle("wide", t === "dash");
@@ -3399,6 +3603,7 @@ function setTab(t) {
   if (t === "team") renderUsers();
   else if (t === "audit") renderAudit();
   else if (t === "transport") renderTransport();
+  else if (t === "officers") renderOfficers();
   else if (onOrders()) renderOrders();
   else if (t === "machines") { renderMachines(); renderSuper(); }
   else refreshSuper();  // fresh data each time a tab opens; also decides the trend card
@@ -3649,11 +3854,14 @@ function route() {
   document.querySelectorAll(".pin-btn").forEach(b => b.classList.toggle("hidden", s.role === "viewer"));   // shared office TV account keeps its PIN
   paintNoteBtn();
   if (isDesk(s.role) && a) { show("running"); return renderRunning(a); }
-  if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk" || s.role === "manager" || s.role === TRANSPORT) {
+  if (isBoss(s.role) || s.role === "viewer" || s.role === "clerk" || s.role === "manager" || s.role === TRANSPORT || s.role === OFFICER) {
     show("super");
+    document.querySelectorAll(".of-edit").forEach(b => b.classList.toggle("boss-hide", s.role !== OFFICER));
+    document.querySelectorAll(".of-judge").forEach(b => b.classList.toggle("boss-hide", s.role === OFFICER));
     document.querySelectorAll(".tr-edit").forEach(b => b.classList.toggle("boss-hide", s.role !== TRANSPORT && s.role !== "admin"));
     document.querySelectorAll(".admin-only").forEach(b => b.classList.toggle("hidden", s.role !== "admin"));
-    document.querySelectorAll(".boss-only").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role)));
+    document.querySelectorAll(".boss-only").forEach(b => b.classList.toggle("boss-hide", !isBoss(s.role) && !(s.role === OFFICER && b.matches("#newOrder, #newOrdBtn, #newOrder .boss-only"))));   // officers raise orders too
+    $("custAdd").classList.toggle("hidden", s.role === OFFICER);
     document.querySelectorAll(".admin-card").forEach(b => b.classList.toggle("boss-hide", s.role !== "admin"));
     // Clerk: only his orders, Live and machine status — no order form, reports or downloads
     document.querySelectorAll(".no-clerk").forEach(b => b.classList.toggle("boss-hide", s.role === "clerk"));
@@ -3665,12 +3873,14 @@ function route() {
     document.querySelectorAll("#supTabs button").forEach(b => {
       if (s.role === "viewer") b.classList.toggle("hidden", b.dataset.tab !== "dash");
       else if (s.role === "clerk") b.classList.toggle("hidden", !CLERK_TABS.includes(b.dataset.tab));
+      else if (s.role === OFFICER) b.classList.toggle("hidden", !OFFICER_TABS.includes(b.dataset.tab));
       else if (s.role === "manager") b.classList.toggle("hidden", !MANAGER_TABS.includes(b.dataset.tab));
       // Supervisor/admin: show every tab again — a clerk may have used this phone before
       else b.classList.toggle("hidden", b.classList.contains("admin-only") && s.role !== "admin");
     });
     if (s.role === "clerk" && !CLERK_TABS.includes(supTab)) supTab = "orders";
     if (s.role === "manager" && !MANAGER_TABS.includes(supTab)) supTab = "orders";
+    if (s.role === OFFICER && !OFFICER_TABS.includes(supTab)) supTab = "officers";
     if (s.role === "viewer" || wantTV) supTab = "dash";
     if (supTab === "records" && s.role !== "admin") supTab = "orders";
     if (s.role === TRANSPORT) supTab = "transport";
@@ -3745,7 +3955,7 @@ async function pollNotes() {
     store.set("notify", Object.assign(n, { since: Math.max(...r.items.map(i => i.at)) }));
     const s = store.get("session");   // bring the screen up to date with the news
     if (s && s.name === n.name) {
-      if (!$("super").classList.contains("hidden")) onOrders() ? watchOrders() : refreshSuper();
+      if (!$("super").classList.contains("hidden")) onOrders() ? watchOrders() : supTab === "officers" ? renderOfficers() : supTab === "transport" ? renderTransport() : refreshSuper();
       else if (!$("newJob").classList.contains("hidden")) loadMyOrders();
     }
   } catch {} finally { notePolling = false; }
@@ -3774,7 +3984,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31i";
+const APP_VERSION = "2026-12-31j";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
