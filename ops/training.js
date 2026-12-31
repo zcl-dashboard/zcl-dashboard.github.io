@@ -38,7 +38,7 @@
         u("RS Ops 2", "operator", { pin: "", clerk: "Clerk Amina", kind: "Reach stacker" })
       ],
       customers: ["Practice Copper Ltd", "Sample Mining Co", "Training Freight Ltd"],
-      machines: [m("Forklift T1", "Forklift"), m("Forklift T2", "Forklift"), m("RS T1", "Reach stacker"), m("RS T2", "Reach stacker")],
+      machines: [m("Forklift T1", "Forklift"), m("Forklift T2", "Forklift"), m("RS T1", "Reach stacker"), m("RS T2", "Reach stacker"), m("Empty handler T1", "Empty handler")],
       orders: [
         { id: "TRN-001", customer: "Practice Copper Ltd", clerk: "Clerk Amina", operator: "", equipment: "Reach stacker", machine: "RS T1", truck: "T 123 ABC",
           containers: [ctr("TRNU1000011", "20ft", "Stripping", "Fertiliser"), ctr("TRNU1000022", "20ft", "Stripping", "Fertiliser"), ctr("TRNU1000033", "40ft", "Stripping", "Machinery")],
@@ -128,6 +128,7 @@
   // Crews follow the clerk types: forklift operators under the ground clerk, reach stackers under the machine clerk
   if (!db.crewByType) { db.crewByType = true; [["FL Ops 1", "Clerk Juma"], ["RS Ops 2", "Clerk Amina"]].forEach(([n, c]) => { const u = db.users.find(x => x.name === n); if (u) u.clerk = c; });
     db.orders = db.orders.filter(o => !o.practice || o.status !== "Assigned"); }
+  if (!db.machines.some(x => x.type === "Empty handler")) db.machines.push({ ...db.machines[0], name: "Empty handler T1", type: "Empty handler", status: "Available", note: "" });   // practice data saved before 31 Dec
   db.targets = Object.assign({ "Forklift": [0, 8, 8, 8, 8, 8, 4], "Reach stacker": [0, 40, 40, 40, 40, 40, 20], "Ground": [0, 20, 20, 20, 20, 20, 10], "Machine": [0, 40, 40, 40, 40, 40, 20], "Both": [0, 40, 40, 40, 40, 40, 20] }, db.targets);
   const COUNT_ALL = ["Forklift", "Reach stacker", "Ground", "Machine", "Both", "Supervisor"];                     // every logged container counts, even under a minute   // containers per day, Sunday first
   db.casuals = db.casuals || ["Casual 1", "Casual 2", "Casual 3", "Casual 4", "Casual 5"];

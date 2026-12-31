@@ -711,7 +711,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-31e"></script>
+<script src="training.js?v=2026-12-31f"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -771,7 +771,7 @@ const TRUCK = "Truck";                   // the supervisor assigns containers or
 const count = l => { const k = l.filter(c => c.size === TRUCK).length, w = !k ? "container" : k === l.length ? "truck" : "item"; return `${l.length} ${w}${l.length === 1 ? "" : "s"}`; };
 const BAGS = "Sulphur bags";            // not a container: a batch / truck ref and a number of bags instead
 const TERMINALS = ["CFS", "ICD"];        // picked once per work order
-const EQUIPMENT = ["Forklift", "Reach stacker", "Crane", "Manual", "Other"];
+const EQUIPMENT = ["Forklift", "Reach stacker", "Empty handler", "Crane", "Manual", "Other"];
 
 // ---- Phone storage (survives refresh, phone lock, lost signal) ----
 // Training mode (?training) keeps its own copies under "train:" so practice never mixes with real work on this phone
@@ -2544,6 +2544,7 @@ const K = {
 };
 function machineType(t) {
   const x = nk(t);
+  if (/empty|handler/.test(x)) return "Empty handler";
   if (/reach|^rs$|stacker/.test(x)) return "Reach stacker";
   if (/fork|^fl$/.test(x)) return "Forklift";
   if (/crane/.test(x)) return "Crane";
@@ -3694,7 +3695,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31e";
+const APP_VERSION = "2026-12-31f";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
