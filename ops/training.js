@@ -164,7 +164,7 @@
   // Order status from its containers and from teams still running
   function restatus(o) {
     const running = Object.values(db.live).some(a => a && a.orderId === o.id);
-    if (o.status === "Cancelled") return;
+    if (o.status === "Cancelled" || o.check === "Closed") return;
     o.status = running ? "In progress" : o.containers.every(c => c.done) ? "Done" : o.containers.some(c => c.done) ? "Part done" : o.started ? "In progress" : "Assigned";
   }
 
@@ -403,6 +403,16 @@
           save();
         }
         return { ok: true };
+      }
+      case "closeOrders": {   // the Operations Manager ends orders that stayed open for hours
+        if (me.role !== "manager" && me.role !== "admin") return err("Only the Operations Manager ends orders.");
+        const closed = [];
+        (p.ids || []).forEach(id => { const o = db.orders.find(x => x.id === id);
+          if (!o || o.removed || !["Assigned", "In progress", "Part done"].includes(o.status) || now() - (o.started || o.approvalAt || o.assigned) < 4 * 60 * MIN) return;
+          audit(by, "Close order", id, "status", o.status, "Done", p.note || "ended by the manager"); Object.keys(db.live).forEach(k => { if (db.live[k] && db.live[k].orderId === id) delete db.live[k]; });
+          Object.assign(o, { status: "Done", check: "Closed", checkBy: by, checkAt: now(), checkNote: p.note || "" }); closed.push(id);
+          notify(notIn(involved(o), [me.name]), id, by + " closed order " + id + " (" + o.customer + ") as done.", by); });
+        save(); return { ok: true, closed };
       }
       case "handOver": {   // an operator gives his stopped container, or the rest of the order, to another operator
         const o = db.orders.find(x => x.id === p.id); if (!o || !ops(o.operator).includes(me.name)) return err("Not your order.");

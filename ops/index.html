@@ -388,6 +388,15 @@
         <button class="chip" id="apNext" onclick="moveApDay(1)" aria-label="Day after">›</button>
         <button class="chip" id="apToday" onclick="setApDay('')">Today</button>
       </div>
+      <details id="lateBox" class="hidden" style="margin:12px 0;padding:12px 14px;border:1px solid var(--line);border-left:5px solid var(--brand);border-radius:10px">
+        <summary style="cursor:pointer"><b id="lateTitle"></b></summary>
+        <p class="muted" style="margin:8px 0;font-size:14px">If the work is really finished, tick it and mark it as done. It leaves everyone's list and is recorded under your name. No containers or time are added for work that wasn't logged.</p>
+        <input id="lateFind" placeholder="Search customer, operator or container" oninput="paintLate()">
+        <button class="chip" id="lateAll" style="margin-top:8px" onclick="lateAll()"></button>
+        <div id="lateList" style="max-height:420px;overflow-y:auto;margin-top:6px"></div>
+        <input id="lateNote" placeholder="Note (optional), e.g. confirmed with the yard" maxlength="200" style="margin-top:10px">
+        <button class="big go" id="lateGo" onclick="closeOrders([...lateOn], this)"></button>
+      </details>
       <div id="ordList"></div>
     </div>
     <div class="card boss-only" id="newOrder" data-tabs="orders">
@@ -702,7 +711,7 @@
 <div id="toast" class="hidden" style="position:fixed;left:16px;right:16px;bottom:20px;max-width:448px;margin:0 auto;
   background:#1d3b53;color:#fff;font-weight:600;z-index:10000;padding:14px 16px;border-radius:12px;text-align:center;font-size:15px;
   box-shadow:0 6px 20px rgba(0,0,0,.4)"></div>
-<script src="training.js?v=2026-12-31d"></script>
+<script src="training.js?v=2026-12-31e"></script>
 <script>
 // ---- Connection to the Google Sheet backend (Apps Script web app) ----
 const API = "https://script.google.com/macros/s/AKfycbzJC8fX2mcOLFFerQx91rQtYTmrOpjK8UQ1bahy9DM33Egh1dVyQqUryFq9RN6BNEsjdg/exec";
@@ -1961,7 +1970,50 @@ function paintApprovals(list) {
     : `<p class="muted">${apPart === "no" ? "Nothing waiting. Every order has been approved."
       : old && !got ? "Loading…" : old && got.error ? esc(got.error) : apDay ? `No orders were approved on ${dayName}.` : "No orders approved yet today. Pick a date to see earlier ones."}</p>`;
 }
+// ---- Operations Manager (or admin): end an order that has stayed open for hours. The Sheet checks the same limit ----
+const LATE_HOURS = 4;
+const lateOn = new Set();
+const openSince = x => x.started || x.approvalAt || x.assigned;
+const isLate = x => isManager() && ["Assigned", "In progress", "Part done"].includes(x.status) && approved(x) && Date.now() - openSince(x) > LATE_HOURS * 3600000;
+const lateShown = () => {
+  const q = $("lateFind").value.trim().toLowerCase();
+  return store.get("deskOrders", []).filter(isLate).filter(x => !q || [x.customer, x.operator, x.clerk, x.id, ...x.containers.map(c => c.no)].join(" ").toLowerCase().includes(q)).sort((a, b) => openSince(a) - openSince(b));
+};
+function paintLate() {
+  const all = store.get("deskOrders", []).filter(isLate), l = lateShown();
+  [...lateOn].forEach(id => { if (!all.some(x => x.id === id)) lateOn.delete(id); });
+  $("lateBox").classList.toggle("hidden", !all.length);
+  $("lateTitle").textContent = `⏰ Open more than ${LATE_HOURS} hours · ${all.length}`;
+  $("lateAll").textContent = l.length && l.every(x => lateOn.has(x.id)) ? "Untick all" : `Tick all ${l.length}`;
+  $("lateList").innerHTML = l.map(x => tickBox("lateT", x.id, `<span style="min-width:0;overflow-wrap:anywhere">${esc(x.customer)} · ${esc(x.containers.slice(0, 3).map(c => c.no).join(", "))}${x.containers.length > 3 ? " +" + (x.containers.length - 3) : ""}<br><small class="muted">${esc(x.operator || "no operator")}${x.clerk ? " · clerk " + esc(x.clerk) : ""} · ${x.started ? "started " + nice(x.started) : "never started in the app, given " + nice(x.assigned)}</small></span>`,
+    lateOn.has(x.id), 'onchange="this.checked ? lateOn.add(this.value) : lateOn.delete(this.value); paintLateGo()"')).join("") || `<p class="muted">Nothing matches.</p>`;
+  paintLateGo();
+}
+function paintLateGo() {
+  const b = $("lateGo"); if (b.disabled) return;
+  delete b.dataset.label; armed = armed === "lateGo" ? null : armed;
+  b.textContent = lateOn.size ? `✓ Mark ${lateOn.size} as done` : "Tick the finished ones first"; b.style.opacity = lateOn.size ? "" : ".45";
+}
+function lateAll() {
+  const l = lateShown(), on = !l.every(x => lateOn.has(x.id));
+  l.forEach(x => on ? lateOn.add(x.id) : lateOn.delete(x.id)); paintLate();
+}
+async function closeOrders(ids, btn) {
+  if (!ids.length || btn.disabled || !armOrConfirm(btn, `Tap again: mark ${ids.length === 1 ? "it" : "all " + ids.length} as done`)) return;
+  btn.disabled = true; btn.textContent = "Saving…"; const note = $("lateNote").value.trim();
+  try {
+    const r = await api("closeOrders", { ids, note });
+    if (!r.ok) return toast(r.error === "Unknown action" ? "This is not switched on in the Sheet yet." : r.error);
+    const l = store.get("deskOrders", []), me = store.get("session").name;
+    l.forEach(x => { if (r.closed.includes(x.id)) Object.assign(x, { status: "Done", check: "Closed", checkBy: me, checkAt: Date.now(), checkNote: note }); });
+    store.set("deskOrders", l); ids.forEach(id => lateOn.delete(id)); $("lateNote").value = "";
+    toast(`${r.closed.length} order${r.closed.length === 1 ? "" : "s"} marked as done.`);
+    paintOrderList(l);
+  } catch { toast("No connection. Nothing was changed, try again."); }
+  finally { btn.disabled = false; delete btn.dataset.label; paintLate(); }
+}
 function paintDeskOrders(list) {
+    paintLate();
     const manager = store.get("session").role === "manager", ap = supTab === "approvals";
     const waiting = list.filter(x => x.status === "Assigned" && x.approval === "Pending").length;
     document.querySelector('#supTabs [data-tab="approvals"]').textContent = "✅ Approvals" + (waiting ? ` (${waiting})` : "");
@@ -1989,6 +2041,7 @@ function deskCard(x) {
         ${approvalBox(x)}
         ${commentBox(x)}
         ${teamPicker(x)}
+        ${isLate(x) ? `<button class="big go" id="end-${x.id}" style="margin-top:12px;padding:13px" onclick="closeOrders(['${x.id}'], this)">✓ End this task (done)</button>` : ""}
         ${x.status === "Assigned" && isAdmin() ? `<button class="chip" id="cx-${x.id}" style="margin-top:10px" onclick="cancelOrder('${x.id}')">Cancel order</button>` : ""}
         ${isAdmin() && !Object.values(getActives()).some(a => a.orderId === x.id) ? `<button class="chip" id="rm-${x.id}" style="margin-top:10px;border-color:var(--stop);color:var(--stop)" onclick="removeOrder('${x.id}')">🗑 Remove order</button>` : ""}
       </details>`;
@@ -1996,7 +2049,7 @@ function deskCard(x) {
 
 // ---- Clerk's screen: like the original operator screen — his open orders, each with a big Start ----
 function paintClerkOrders(list) {
-  $("apParts").classList.add("hidden"); $("apDay").classList.add("hidden");
+  $("apParts").classList.add("hidden"); $("apDay").classList.add("hidden"); $("lateBox").classList.add("hidden");
   const open = list.filter(x => ["Assigned", "In progress", "Part done"].includes(x.status));
   const y = new Date(); y.setHours(0, 0, 0, 0); y.setDate(y.getDate() - 1);
   const here = new Set(Object.values(getActives()).map(a => a.orderId)), isOld = x => x.assigned < +y && !here.has(x.id);
@@ -2370,7 +2423,7 @@ async function assignOrder() {
 // ---- Operations Manager: approve before work, check after ----
 function approvalTag(x) {
   const t = x.approval === "Pending" ? ["⏳ To approve", "var(--wait)"] : x.approval === "Declined" ? ["✗ Declined", "var(--stop)"]
-    : x.check === "Verified" ? ["✓ Checked", "var(--go)"] : x.check === "Declined" ? ["✗ Check declined", "var(--stop)"]
+    : x.check === "Closed" ? ["✓ Closed by manager", "var(--go)"] : x.check === "Verified" ? ["✓ Checked", "var(--go)"] : x.check === "Declined" ? ["✗ Check declined", "var(--stop)"]
     : x.status === "Done" && x.approvalBy ? ["⏳ To check", "var(--wait)"]
     : x.approval === "Approved" && x.approvalBy ? ["✓ Approved", "var(--go)"] : null;
   return t ? `<br><small style="color:${t[1]};font-weight:600">${t[0]}</small>` : "";
@@ -3641,7 +3694,7 @@ route(); sync();
 
 // ---- Self-update: phones keep the page open for days, so pull in new versions automatically ----
 // Everything (sign-in, running timers, unsaved work) lives in the phone's storage, so a reload loses nothing.
-const APP_VERSION = "2026-12-31d";
+const APP_VERSION = "2026-12-31e";
 async function checkForUpdate() {
   try {
     const html = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" }).then(r => r.text());
