@@ -1,6 +1,7 @@
 #!/bin/bash
 # ZCL: lets staff sign in to the Command Centre with their Windows username and password, from the office network only.
 #   First time:  sudo bash zcl-signin-setup.sh <domain controller address>
+#   Also gives staff a page to change their Windows password (/password), with reminders by email.
 #   Newer page:  the same line again. It keeps the key and certificates it already has.
 # Undo:  sudo rm /etc/nginx/conf.d/zcl-signin.conf && sudo systemctl reload nginx
 set -euo pipefail
@@ -41,19 +42,28 @@ if [ ! -f /etc/zcl-signin.crt ] || ! openssl x509 -in /etc/zcl-signin.crt -noout
   install -m 644 "$W/s.crt" /etc/zcl-signin.crt; install -m 600 "$W/s.key" /etc/zcl-signin.key; install -m 644 "$W/ca.pem" /opt/zcl/zcl-office.crt
 fi
 
-# 4. The key that lets this server open sign-ins. It is separate from the network key
-KEY=$(php -r '$c=json_decode((string)@file_get_contents("/etc/zcl-signin.json"),true);echo $c["key"]??"";'); ASKED=
+# 4a. The reading account for the password page. The domain controller script makes it and puts its password on the clipboard
+secret(){ # question -> ANSWER, hidden, and anything pasted twice is thrown away
+  ANSWER=; stty -echo 2>/dev/null || true; read -rp "$1" ANSWER </dev/tty || true; echo
+  while read -rs -t 1 -n 1000 _ </dev/tty; do :; done || true; }
+READER_PASS=$(php -r '$c=json_decode((string)@file_get_contents("/etc/zcl-signin.json"),true);echo $c["reader_pass"]??"";')
+if [ -z "$READER_PASS" ] || [ "${2:-}" = "--new-reader" ]; then
+  secret "1 of 2. Paste the password the domain controller put on your clipboard (starts with zcr-), then press Enter. It stays hidden: "; READER_PASS=$ANSWER
+  [[ $READER_PASS =~ ^zcr-[0-9A-Za-z]{40}$ ]] || stop "That is not the full password. Copy it again and run the same line."
+fi
+# 4b. The key that lets this server open sign-ins. It is separate from the network key
+KEY=$(php -r '$c=json_decode((string)@file_get_contents("/etc/zcl-signin.json"),true);echo $c["key"]??"";')
 if [ -z "$KEY" ] || [ "${2:-}" = "--new-key" ]; then
-  stty -echo 2>/dev/null || true; read -rp "Paste the sign-in key, then press Enter (it stays hidden): " KEY </dev/tty || true; echo; ASKED=1
-  while read -rs -t 1 -n 1000 _ </dev/tty; do :; done || true
+  secret "2 of 2. Paste the sign-in key from the Command Centre (starts with zcs-), then press Enter. It stays hidden: "; KEY=$ANSWER
   [[ $KEY =~ ^zcs-[0-9a-f]{64}$ ]] || stop "That is not a full sign-in key. Copy it again and run the same line."
 fi
-export KEY DCH DOM IP API HOME_URL
-php -r '[$h,$d]=[getenv("DCH"),getenv("DOM")];echo json_encode(["key"=>getenv("KEY"),"api"=>getenv("API"),"url"=>"https://".getenv("IP")."/","home"=>getenv("HOME_URL"),"dc_host"=>$h,"dc_cert"=>"/etc/zcl-dc.pem","netbios"=>strtoupper(explode(".",$d)[0]),"base"=>"DC=".str_replace(".",",DC=",$d)],JSON_UNESCAPED_SLASHES);' > "$W/conf"
+export READER_PASS KEY DCH DOM IP API HOME_URL
+php -r '[$h,$d]=[getenv("DCH"),getenv("DOM")];echo json_encode(["key"=>getenv("KEY"),"api"=>getenv("API"),"url"=>"https://".getenv("IP")."/","home"=>getenv("HOME_URL"),"dc_host"=>$h,"dc_cert"=>"/etc/zcl-dc.pem","netbios"=>strtoupper(explode(".",$d)[0]),"base"=>"DC=".str_replace(".",",DC=",$d),"reader"=>"zcl-reader","reader_pass"=>getenv("READER_PASS"),"pw_group"=>"ZCL Password 45 days","pw_days"=>45,"pw_min"=>10],JSON_UNESCAPED_SLASHES);' > "$W/conf"
 chown root:zclsignin "$W/conf"; chmod 640 "$W/conf"; chgrp zclsignin "$W"; chmod 710 "$W"
 R=$(runuser -u zclsignin -- env ZCL_SIGNIN_CONF="$W/conf" php /opt/zcl/signin/index.php --check-dc) || true
 # Many domain controllers refuse an anonymous hello but the encrypted line still works; only a connection problem matters
 [[ $R == "ok" || $R == *"credentials"* || $R == *"perations error"* || $R == *"trong"* ]] || stop "The encrypted line to the domain controller failed ($R)."
+R=$(runuser -u zclsignin -- env ZCL_SIGNIN_CONF="$W/conf" php /opt/zcl/signin/index.php --check-reader) || stop "The reading account did not work (${R#no: }). Run the same line with --new-reader at the end."
 R=$(runuser -u zclsignin -- env ZCL_SIGNIN_CONF="$W/conf" php /opt/zcl/signin/index.php --check-key) || stop "The Command Centre refused the key (${R#no: })"
 install -o root -g zclsignin -m 640 "$W/conf" /etc/zcl-signin.json
 
@@ -82,6 +92,7 @@ server {
   client_max_body_size 8k;
   allow 10.0.0.0/8; allow 172.16.0.0/12; allow 192.168.0.0/16; allow 127.0.0.1; deny all;
   location = / { limit_req zone=zclsignin burst=40 nodelay; include fastcgi_params; fastcgi_param SCRIPT_FILENAME /opt/zcl/signin/index.php; fastcgi_pass unix:/run/php/zcl-signin.sock; }
+  location = /password { limit_req zone=zclsignin burst=40 nodelay; include fastcgi_params; fastcgi_param SCRIPT_FILENAME /opt/zcl/signin/index.php; fastcgi_pass unix:/run/php/zcl-signin.sock; }
   location / { return 404; }
 }
 N
@@ -91,4 +102,10 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw 
 sleep 2
 S=$(curl -s -o /dev/null -w '%{http_code}' --cacert /opt/zcl/zcl-office.crt "https://$IP/" || true)
 [ "$S" = 200 ] || stop "The page is not answering yet (code $S). LibreNMS and GLPI are not affected."
-echo "READY. Sign-in page: https://$IP/"
+[ "$(curl -s -o /dev/null -w '%{http_code}' --cacert /opt/zcl/zcl-office.crt "https://$IP/password" || true)" = 200 ] || stop "The password page is not answering yet."
+# Who is due is checked twice a day. Each person gets at most two reminders per password: 5 days before and the day before
+printf '%s\n' '# ZCL: password reminders' '7 8,14 * * * zclsignin php /opt/zcl/signin/index.php --remind 2>&1 | logger -t zcl-passwords' > /etc/cron.d/zcl-passwords; chmod 644 /etc/cron.d/zcl-passwords
+runuser -u zclsignin -- php /opt/zcl/signin/index.php --remind || true
+echo; echo "Office certificate (not a secret). Copy everything between the lines:"; echo "-----------------"; echo "zco-$(openssl x509 -in /opt/zcl/zcl-office.crt -outform DER | base64 -w0)"; echo "-----------------"
+echo "Check code: $(openssl x509 -in /opt/zcl/zcl-office.crt -outform DER | sha256sum | cut -c1-8 | tr a-f A-F)"
+echo "READY. Sign-in page: https://$IP/   Password page: https://$IP/password"

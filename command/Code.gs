@@ -52,6 +52,7 @@ function doPost(e) {
     if (b.action === "push") return out_(push_(b));
     if (b.action === "secPush") return out_(secPush_(b)); // from the Wazuh server: Security.gs
     if (b.action === "adLogin") return out_(adLogin_(b));
+    if (b.action === "pwPush") return out_(pwPush_(b)); // password reminders: Passwords.gs
     if (b.action === "code") return out_(code_(b));
     if (b.action === "hello") { const p = PropertiesService.getScriptProperties(); return out_({ ok: true, ad: p.getProperty("adShow") === "1" ? p.getProperty("adUrl") : "" }); }
     const me = session_(b.token);
@@ -62,7 +63,7 @@ function doPost(e) {
     const A = { data: () => data_(me), newTicket: () => newTicket_(me, b.t || {}), ticket: () => ticket_(me, b),
       saveUser: () => saveUser_(me, b.u || {}), resetPin: () => resetPin_(me, b.name), toggleUser: () => toggleUser_(me, b.name), newKey: () => newKey_(me),
       setDep: () => setDep_(me, b.dep), setLogin: () => setLogin_(me, b), adKey: () => adKey_(me), adShow: () => adShow_(me, b.on),
-      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b), alerts: () => alerts_(me, b), alertTest: () => alertTest_(me), audit: () => audit_(me, b), depAdd: () => depAdd_(me, b), depDel: () => depDel_(me, b), patches: () => patches_(me), patchGo: () => patchGo_(me, b), weekly: () => weekly_(me, b), sec: () => sec_(me), secKey: () => secKey_(me), secFix: () => secFix_(me, b), secCheck: () => secCheck_(me, b) };
+      apps: () => apps_(me), appRule: () => appRule_(me, b), appChoice: () => appChoice_(me, b), pcSet: () => pcSet_(me, b), alerts: () => alerts_(me, b), alertTest: () => alertTest_(me), audit: () => audit_(me, b), depAdd: () => depAdd_(me, b), depDel: () => depDel_(me, b), patches: () => patches_(me), patchGo: () => patchGo_(me, b), weekly: () => weekly_(me, b), pw: () => pw_(me), pwTest: () => pwTest_(me, b), sec: () => sec_(me), secKey: () => secKey_(me), secFix: () => secFix_(me, b), secCheck: () => secCheck_(me, b) };
     return out_(Object.prototype.hasOwnProperty.call(A, b.action) ? A[b.action]() : { ok: false, error: "Unknown action." });
   } catch (err) { console.error(err); return out_({ ok: false, error: "Something went wrong. Try again in a moment." });
   } finally { try { lock.releaseLock(); } catch (x) {} }
