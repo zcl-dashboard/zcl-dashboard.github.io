@@ -99,6 +99,8 @@ function login_(b) {
   const u = user_(clean_(b.name));
   if (!u || u.Active !== true || !u["PIN hash"] || u["PIN hash"] !== hash_(u.Salt, clean_(b.pin, 20))) { c.put(key, String(fails + 1), LOCK_SECS); return { ok: false, error: "Wrong name or PIN." }; }
   c.remove(key);
+  // Once Windows sign-in is on the sign-in page, a PIN is only for IT: their way in when the office server is down
+  if (u.Role === "staff" && PropertiesService.getScriptProperties().getProperty("adShow") === "1") return { ok: false, error: "Staff sign in with their Windows username and password. Use the Sign in with Windows button." };
   return { ok: true, token: token_(u), mustChange: u["Must change PIN"] === true };
 }
 // The token carries part of the PIN hash, so changing or resetting a PIN signs out every other device
